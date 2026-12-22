@@ -1,0 +1,68 @@
+//! The words and symbols a file is made of.
+
+use crust_source::{Interner, Span, Symbol};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Token {
+    pub kind: TokenKind,
+    pub span: Span,
+    /// Whether this is the first token on its line.
+    pub starts_line: bool,
+}
+
+macro_rules! token_kinds {
+    ($($name:ident $text:literal)*) => {
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        pub enum TokenKind {
+            Ident(Symbol),
+            Int { value: u128, suffix: Option<Symbol> },
+            /// The text has its underscores removed.
+            Float { text: Symbol, suffix: Option<Symbol> },
+            /// Text between double quotes, without the quotes.
+            Str(Symbol),
+            $($name,)*
+            /// Something the lexer already reported.
+            Error,
+            Eof,
+        }
+
+        impl TokenKind {
+            /// The keyword or symbol that is written exactly like `text`.
+            pub(crate) fn fixed(text: &str) -> Option<TokenKind> {
+                match text {
+                    $($text => Some(TokenKind::$name),)*
+                    _ => None,
+                }
+            }
+
+            /// How error messages refer to this token.
+            pub fn describe(&self, names: &Interner) -> String {
+                match self {
+                    TokenKind::Ident(name) => format!("name `{}`", names.get(*name)),
+                    TokenKind::Int { .. } | TokenKind::Float { .. } => "a number".into(),
+                    TokenKind::Str(_) => "text".into(),
+                    $(TokenKind::$name => concat!("`", $text, "`").into(),)*
+                    TokenKind::Error => "an invalid token".into(),
+                    TokenKind::Eof => "end of file".into(),
+                }
+            }
+        }
+    };
+}
+
+token_kinds! {
+    As "as" Break "break" Continue "continue" Else "else" Extern "extern" False "false" Fn "fn" If "if"
+    Let "let" Mut "mut" Pub "pub" Return "return" True "true" While "while"
+
+    LeftParen "(" RightParen ")" LeftBrace "{" RightBrace "}" LeftBracket "[" RightBracket "]"
+    Comma "," Semicolon ";" Colon ":" Arrow "->" Dot "." Hash "#" Question "?"
+
+    Plus "+" Minus "-" Star "*" Slash "/" Percent "%"
+    And "&" Or "|" Caret "^" Not "!" ShiftLeft "<<" ShiftRight ">>" AndAnd "&&" OrOr "||"
+    EqualEqual "==" NotEqual "!=" Less "<" LessEqual "<=" Greater ">" GreaterEqual ">="
+    Equal "=" PlusEqual "+=" MinusEqual "-=" StarEqual "*=" SlashEqual "/=" PercentEqual "%="
+    AndEqual "&=" OrEqual "|=" CaretEqual "^=" ShiftLeftEqual "<<=" ShiftRightEqual ">>="
+}
+
+/// The length of the longest symbol, such as `<<=`.
+pub(crate) const LONGEST_SYMBOL: usize = 3;
