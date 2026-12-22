@@ -1,0 +1,112 @@
+//! Tidies a body after the checks: fewer blocks and jumps, with the same meaning.
+
+use crust_source::{Id, IdVec};
+
+use crate::mir::*;
+
+/// Skips blocks that only jump on, joins blocks that always run one after the other, and drops blocks that
+/// nothing reaches. Also removes `Declare`. Blocks keep their order and are renumbered.
+pub fn simplify(body: &mut Body) {
+    let mut blocks: Vec<Block> = std::mem::take(&mut body.blocks).into_iter().collect();
+    for block in &mut blocks {
+        block.statements.retain(|statement| !matches!(statement.kind, StatementKind::Declare(_)));
+    }
+    skip_empty_blocks(&mut blocks);
+    join_blocks(&mut blocks);
+    body.blocks = keep_reachable(blocks);
+}
+
+/// Makes every jump to a block that only jumps on go straight to its destination.
+fn skip_empty_blocks(blocks: &mut [Block]) {
+    #[derive(Clone, Copy)]
+    enum Destination {
+        Unknown,
+        /// On the path being followed. Meeting it again means the path is an endless loop.
+        OnPath,
+        Known(BlockId),
+    }
+    let mut destinations = vec![Destination::Unknown; blocks.len()];
+    let mut path = Vec::new();
+    for start in 0..blocks.len() {
+        let mut at = start;
+        let end = loop {
+            if let Destination::Known(end) = destinations[at] {
+                break end;
+            }
+            let next = match blocks[at].terminator.kind {
+                TerminatorKind::Goto(next) if blocks[at].statements.is_empty() => next,
+                _ => break BlockId::from_index(at),
+            };
+            if let Destination::OnPath = destinations[at] {
+                break BlockId::from_index(at);
+            }
+            destinations[at] = Destination::OnPath;
+            path.push(at);
+            at = next.index();
+        };
+        destinations[at] = Destination::Known(end);
+        for block in path.drain(..) {
+            destinations[block] = Destination::Known(end);
+        }
+    }
+    for block in blocks {
+        block.terminator.kind.for_each_target_mut(|target| {
+            if let Destination::Known(end) = destinations[target.index()] {
+                *target = end;
+            }
+        });
+    }
+}
+
+/// Whether each block can be reached from the start.
+fn reachable(blocks: &[Block]) -> Vec<bool> {
+    let mut reached = vec![false; blocks.len()];
+    let mut open = vec![BlockId::ENTRY];
+    while let Some(id) = open.pop() {
+        if !std::mem::replace(&mut reached[id.index()], true) {
+            open.extend(blocks[id.index()].terminator.kind.targets());
+        }
+    }
+    reached
+}
+
+/// Joins a block with the next one when the first always jumps there and nothing else does.
+fn join_blocks(blocks: &mut [Block]) {
+    let reached = reachable(blocks);
+    let mut jumps_to = vec![0; blocks.len()];
+    jumps_to[BlockId::ENTRY.index()] = 1;
+    for (block, _) in blocks.iter().zip(&reached).filter(|(_, reached)| **reached) {
+        block.terminator.kind.targets().for_each(|target| jumps_to[target.index()] += 1);
+    }
+    for index in 0..blocks.len() {
+        while let TerminatorKind::Goto(next) = blocks[index].terminator.kind
+            && reached[index]
+            && next.index() != index
+            && jumps_to[next.index()] == 1
+        {
+            let next = &mut blocks[next.index()];
+            let mut statements = std::mem::take(&mut next.statements);
+            let unreachable = Terminator { kind: TerminatorKind::Unreachable, span: next.terminator.span };
+            let terminator = std::mem::replace(&mut next.terminator, unreachable);
+            blocks[index].statements.append(&mut statements);
+            blocks[index].terminator = terminator;
+        }
+    }
+}
+
+fn keep_reachable(blocks: Vec<Block>) -> IdVec<BlockId, Block> {
+    let reached = reachable(&blocks);
+    let mut kept = 0;
+    let new_ids: Vec<_> = reached
+        .iter()
+        .map(|reached| {
+            kept += usize::from(*reached);
+            BlockId::from_index(kept.saturating_sub(1))
+        })
+        .collect();
+    let renumber = |(mut block, _): (Block, bool)| {
+        block.terminator.kind.for_each_target_mut(|target| *target = new_ids[target.index()]);
+        block
+    };
+    blocks.into_iter().zip(reached).filter(|(_, reached)| *reached).map(renumber).collect()
+}

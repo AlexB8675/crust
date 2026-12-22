@@ -55,6 +55,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "crust_mir"
+version = "0.1.0"
+dependencies = [
+ "crust_diagnostics",
+ "crust_expand",
+ "crust_hir",
+ "crust_resolve",
+ "crust_source",
+ "crust_syntax",
+ "crust_typeck",
+ "insta",
+]
+
+[[package]]
 name = "crust_resolve"
 version = "0.1.0"
 dependencies = [

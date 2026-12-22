@@ -1,0 +1,72 @@
+---
+source: compiler/crust_mir/src/tests.rs
+expression: "mir(SUM, DEBUG)"
+---
+extern fn putchar(_1: i32) -> i32;
+
+fn sum_to(_1: i32) -> i32 {
+    let _0: i32;      // return value
+    let _1: i32;      // n
+    let mut _2: i32;  // total
+    let mut _3: i32;  // i
+    let _4: bool;
+    let _5: bool;
+    let _6: bool;
+
+    bb0: {
+        _2 = 0_i32;
+        _3 = 1_i32;
+        goto -> bb1;
+    }
+
+    bb1: {
+        _4 = _3 <= _1;
+        if _4 -> bb3 else bb2;
+    }
+
+    bb2: {
+        _0 = _2;
+        return;
+    }
+
+    bb3: {
+        _5 = overflows(_2 + _3);
+        assert !_5, "overflow in addition" -> bb4;
+    }
+
+    bb4: {
+        _2 = _2 + _3;
+        _6 = overflows(_3 + 1_i32);
+        assert !_6, "overflow in addition" -> bb5;
+    }
+
+    bb5: {
+        _3 = _3 + 1_i32;
+        goto -> bb1;
+    }
+}
+
+fn main() -> i32 {
+    let _0: i32;  // return value
+    let _1: i32;
+    let _2: i32;
+    let _3: bool;
+
+    bb0: {
+        _1 = putchar(79_i32) -> bb1;
+    }
+
+    bb1: {
+        _2 = sum_to(8_i32) -> bb2;
+    }
+
+    bb2: {
+        _3 = overflows(_2 + 6_i32);
+        assert !_3, "overflow in addition" -> bb3;
+    }
+
+    bb3: {
+        _0 = _2 + 6_i32;
+        return;
+    }
+}

@@ -1,0 +1,20 @@
+[package]
+name = "crust_mir"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+crust_diagnostics.workspace = true
+crust_hir.workspace = true
+crust_resolve.workspace = true
+crust_source.workspace = true
+crust_syntax.workspace = true
+crust_typeck.workspace = true
+
+[dev-dependencies]
+crust_expand.workspace = true
+insta.workspace = true

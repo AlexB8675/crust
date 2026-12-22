@@ -17,6 +17,7 @@ all = { level = "warn", priority = -1 }
 crust_diagnostics = { path = "compiler/crust_diagnostics" }
 crust_expand = { path = "compiler/crust_expand" }
 crust_hir = { path = "compiler/crust_hir" }
+crust_mir = { path = "compiler/crust_mir" }
 crust_resolve = { path = "compiler/crust_resolve" }
 crust_source = { path = "compiler/crust_source" }
 crust_syntax = { path = "compiler/crust_syntax" }
