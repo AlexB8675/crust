@@ -1,0 +1,22 @@
+[package]
+name = "crust_codegen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+crust_hir.workspace = true
+crust_mir.workspace = true
+crust_resolve.workspace = true
+crust_source.workspace = true
+crust_typeck.workspace = true
+llvm-sys.workspace = true
+
+[dev-dependencies]
+crust_diagnostics.workspace = true
+crust_expand.workspace = true
+crust_mono.workspace = true
+crust_syntax.workspace = true

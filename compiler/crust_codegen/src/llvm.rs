@@ -1,0 +1,448 @@
+//! A small layer over LLVM's C interface. This is the only file with `unsafe` code.
+//!
+//! [`Session`] owns everything. The other types are handles to things inside it. They are private to this
+//! crate, which uses each one only with the session that made it, and only while that session lives. The
+//! `SAFETY` comments rely on this. LLVM's rules about types are checked by [`Session::verify`].
+
+#![allow(unsafe_code)]
+#![warn(clippy::undocumented_unsafe_blocks)]
+
+use std::ffi::{CStr, CString, c_char};
+use std::ptr;
+
+use llvm_sys::analysis::*;
+use llvm_sys::core::*;
+use llvm_sys::error::*;
+use llvm_sys::prelude::*;
+use llvm_sys::target::*;
+use llvm_sys::target_machine::*;
+use llvm_sys::transforms::pass_builder::*;
+use llvm_sys::*;
+
+use crate::{CodegenError, Options, Profile};
+
+/// The names of the processors that LLVM groups by what they can do. `native` is this computer's own.
+const CPUS: [&str; 4] = ["x86-64", "x86-64-v2", "x86-64-v3", "x86-64-v4"];
+
+const NO_NAME: *const c_char = c"".as_ptr();
+
+#[derive(Clone, Copy)]
+#[repr(transparent)]
+pub struct Type(LLVMTypeRef);
+
+#[derive(Clone, Copy)]
+#[repr(transparent)]
+pub struct Value(LLVMValueRef);
+
+#[derive(Clone, Copy)]
+pub struct Block(LLVMBasicBlockRef);
+
+#[derive(Clone, Copy)]
+pub struct Function {
+    value: LLVMValueRef,
+    ty: LLVMTypeRef,
+}
+
+/// What an attribute belongs to.
+pub enum Place {
+    Function,
+    Return,
+    /// Counted from 0.
+    Param(usize),
+}
+
+/// One LLVM module, and what is needed to fill it and to turn it into machine code.
+pub struct Session {
+    context: LLVMContextRef,
+    module: LLVMModuleRef,
+    builder: LLVMBuilderRef,
+    machine: LLVMTargetMachineRef,
+}
+
+pub fn llvm_version() -> (u32, u32, u32) {
+    let (mut major, mut minor, mut patch) = (0, 0, 0);
+    // SAFETY: LLVM writes one number to each pointer.
+    unsafe { LLVMGetVersion(&mut major, &mut minor, &mut patch) };
+    (major, minor, patch)
+}
+
+/// Copies a text that LLVM has allocated, and frees it.
+///
+/// # Safety
+/// `text` must come from an LLVM function whose result is freed with `LLVMDisposeMessage`.
+unsafe fn take_text(text: *mut c_char) -> String {
+    // SAFETY: the caller passes a valid text that nothing else frees.
+    unsafe {
+        let copy = CStr::from_ptr(text).to_string_lossy().into_owned();
+        LLVMDisposeMessage(text);
+        copy
+    }
+}
+
+fn c_string(text: &str) -> CString {
+    CString::new(text).expect("names have no zero bytes")
+}
+
+/// The name and the features of a processor, as LLVM wants them.
+fn find_cpu(name: &str) -> Result<(CString, CString), CodegenError> {
+    if name == "native" {
+        // SAFETY: both functions return a new text.
+        let (cpu, features) =
+            unsafe { (take_text(LLVMGetHostCPUName()), take_text(LLVMGetHostCPUFeatures())) };
+        return Ok((c_string(&cpu), c_string(&features)));
+    }
+    // LLVM would end the whole compiler for a name it doesn't know.
+    if !CPUS.contains(&name) {
+        let known = CPUS.join(", ");
+        return Err(CodegenError::Llvm(format!("unknown processor `{name}`; use {known} or native")));
+    }
+    Ok((c_string(name), c_string("")))
+}
+
+fn create_machine(options: &Options) -> Result<LLVMTargetMachineRef, CodegenError> {
+    let (cpu, features) = find_cpu(&options.cpu)?;
+    let level = match options.profile {
+        Profile::Debug => LLVMCodeGenOptLevel::LLVMCodeGenLevelNone,
+        Profile::Release => LLVMCodeGenOptLevel::LLVMCodeGenLevelAggressive,
+    };
+    let (reloc, model) = (LLVMRelocMode::LLVMRelocDefault, LLVMCodeModel::LLVMCodeModelDefault);
+    // SAFETY: the texts live until the end of the block, and LLVM copies what it keeps. `target` is only used
+    // once LLVM has filled it in.
+    let machine = unsafe {
+        LLVMInitializeX86TargetInfo();
+        LLVMInitializeX86Target();
+        LLVMInitializeX86TargetMC();
+        LLVMInitializeX86AsmPrinter();
+        let triple = LLVMGetDefaultTargetTriple();
+        let (mut target, mut message) = (ptr::null_mut(), ptr::null_mut());
+        if LLVMGetTargetFromTriple(triple, &mut target, &mut message) != 0 {
+            LLVMDisposeMessage(triple);
+            return Err(CodegenError::Llvm(take_text(message)));
+        }
+        let machine =
+            LLVMCreateTargetMachine(target, triple, cpu.as_ptr(), features.as_ptr(), level, reloc, model);
+        LLVMDisposeMessage(triple);
+        machine
+    };
+    if machine.is_null() {
+        return Err(CodegenError::Llvm("LLVM can't generate code for this computer".into()));
+    }
+    Ok(machine)
+}
+
+impl Session {
+    pub fn new(options: &Options) -> Result<Self, CodegenError> {
+        let machine = create_machine(options)?;
+        // SAFETY: everything created here is kept in the session, or freed at once.
+        unsafe {
+            let context = LLVMContextCreate();
+            let module = LLVMModuleCreateWithNameInContext(c"crust".as_ptr(), context);
+            let triple = LLVMGetTargetMachineTriple(machine);
+            LLVMSetTarget(module, triple);
+            LLVMDisposeMessage(triple);
+            let layout = LLVMCreateTargetDataLayout(machine);
+            LLVMSetModuleDataLayout(module, layout);
+            LLVMDisposeTargetData(layout);
+            Ok(Self { context, module, builder: LLVMCreateBuilderInContext(context), machine })
+        }
+    }
+
+    // Types and constants
+
+    pub fn int_type(&self, bits: u32) -> Type {
+        // SAFETY: the context is alive.
+        Type(unsafe { LLVMIntTypeInContext(self.context, bits) })
+    }
+
+    pub fn float_type(&self, bits: u32) -> Type {
+        // SAFETY: the context is alive.
+        Type(unsafe {
+            match bits {
+                32 => LLVMFloatTypeInContext(self.context),
+                _ => LLVMDoubleTypeInContext(self.context),
+            }
+        })
+    }
+
+    pub fn pointer_type(&self) -> Type {
+        // SAFETY: the context is alive.
+        Type(unsafe { LLVMPointerTypeInContext(self.context, 0) })
+    }
+
+    pub fn void_type(&self) -> Type {
+        // SAFETY: the context is alive.
+        Type(unsafe { LLVMVoidTypeInContext(self.context) })
+    }
+
+    pub fn type_of(&self, value: Value) -> Type {
+        // SAFETY: the value belongs to this session.
+        Type(unsafe { LLVMTypeOf(value.0) })
+    }
+
+    /// An integer of at most 64 bits, which must fit the type.
+    pub fn int(&self, ty: Type, value: i128, signed: bool) -> Value {
+        // SAFETY: the type belongs to this session.
+        Value(unsafe { LLVMConstInt(ty.0, value as u64, signed.into()) })
+    }
+
+    pub fn float(&self, ty: Type, value: f64) -> Value {
+        // SAFETY: the type belongs to this session.
+        Value(unsafe { LLVMConstReal(ty.0, value) })
+    }
+
+    /// The address of a constant text. It doesn't end with a zero byte.
+    pub fn text(&self, text: &str) -> Value {
+        // SAFETY: LLVM copies the text, and the new constant belongs to the module.
+        unsafe {
+            let content = LLVMConstStringInContext2(self.context, text.as_ptr().cast(), text.len(), 1);
+            let global = LLVMAddGlobal(self.module, LLVMTypeOf(content), NO_NAME);
+            LLVMSetInitializer(global, content);
+            LLVMSetGlobalConstant(global, 1);
+            LLVMSetLinkage(global, LLVMLinkage::LLVMPrivateLinkage);
+            LLVMSetUnnamedAddress(global, LLVMUnnamedAddr::LLVMGlobalUnnamedAddr);
+            LLVMSetAlignment(global, 1);
+            Value(global)
+        }
+    }
+
+    // Functions
+
+    /// The function with this name, which is declared if it doesn't exist yet.
+    pub fn function(&self, name: &str, params: &[Type], ret: Type) -> Function {
+        let name = c_string(name);
+        // SAFETY: `Type` has the layout of an LLVM type, and LLVM only reads the list.
+        unsafe {
+            let params_start = params.as_ptr().cast::<LLVMTypeRef>().cast_mut();
+            let ty = LLVMFunctionType(ret.0, params_start, params.len() as u32, 0);
+            let mut value = LLVMGetNamedFunction(self.module, name.as_ptr());
+            if value.is_null() {
+                value = LLVMAddFunction(self.module, name.as_ptr(), ty);
+            }
+            Function { value, ty }
+        }
+    }
+
+    /// A function that is built into LLVM, for these types.
+    pub fn intrinsic(&self, name: &str, types: &[Type]) -> Function {
+        // SAFETY: `Type` has the layout of an LLVM type, and LLVM only reads the name and the list.
+        unsafe {
+            let id = LLVMLookupIntrinsicID(name.as_ptr().cast(), name.len());
+            debug_assert_ne!(id, 0, "LLVM has no `{name}`");
+            let types_start = types.as_ptr().cast::<LLVMTypeRef>().cast_mut();
+            let value = LLVMGetIntrinsicDeclaration(self.module, id, types_start, types.len());
+            Function { value, ty: LLVMGlobalGetValueType(value) }
+        }
+    }
+
+    /// Hides a function from the linker, so that LLVM may change or remove it.
+    pub fn make_internal(&self, function: Function) {
+        // SAFETY: the function belongs to this session.
+        unsafe { LLVMSetLinkage(function.value, LLVMLinkage::LLVMInternalLinkage) };
+        self.add_common_attributes(function);
+    }
+
+    /// Adds what is true for every generated function: it never unwinds, and Windows can still walk the stack.
+    pub fn add_common_attributes(&self, function: Function) {
+        self.add_attribute(function, Place::Function, "nounwind", 0);
+        self.add_attribute(function, Place::Function, "uwtable", 2);
+    }
+
+    pub fn add_attribute(&self, function: Function, place: Place, name: &str, value: u64) {
+        let index = match place {
+            Place::Function => LLVMAttributeFunctionIndex,
+            Place::Return => LLVMAttributeReturnIndex,
+            Place::Param(index) => index as u32 + 1,
+        };
+        // SAFETY: LLVM only reads the name, and the function belongs to this session.
+        unsafe {
+            let kind = LLVMGetEnumAttributeKindForName(name.as_ptr().cast(), name.len());
+            debug_assert_ne!(kind, 0, "LLVM has no attribute `{name}`");
+            let attribute = LLVMCreateEnumAttribute(self.context, kind, value);
+            LLVMAddAttributeAtIndex(function.value, index, attribute);
+        }
+    }
+
+    pub fn param(&self, function: Function, index: usize) -> Value {
+        // SAFETY: the function belongs to this session, and callers only ask for parameters it has.
+        Value(unsafe { LLVMGetParam(function.value, index as u32) })
+    }
+
+    // Blocks
+
+    /// Adds a block at the end of a function.
+    pub fn block(&self, function: Function, name: &str) -> Block {
+        let name = c_string(name);
+        // SAFETY: the function belongs to this session.
+        Block(unsafe { LLVMAppendBasicBlockInContext(self.context, function.value, name.as_ptr()) })
+    }
+
+    /// Adds the instructions that follow to the end of this block.
+    pub fn continue_in(&self, block: Block) {
+        // SAFETY: the block belongs to this session.
+        unsafe { LLVMPositionBuilderAtEnd(self.builder, block.0) };
+    }
+
+    pub fn jump(&self, to: Block) {
+        // SAFETY: the block belongs to this session.
+        unsafe { LLVMBuildBr(self.builder, to.0) };
+    }
+
+    pub fn branch(&self, cond: Value, then: Block, otherwise: Block) {
+        // SAFETY: the value and the blocks belong to this session.
+        unsafe { LLVMBuildCondBr(self.builder, cond.0, then.0, otherwise.0) };
+    }
+
+    pub fn return_value(&self, value: Value) {
+        // SAFETY: the value belongs to this session.
+        unsafe { LLVMBuildRet(self.builder, value.0) };
+    }
+
+    pub fn return_nothing(&self) {
+        // SAFETY: the builder is alive.
+        unsafe { LLVMBuildRetVoid(self.builder) };
+    }
+
+    pub fn unreachable(&self) {
+        // SAFETY: the builder is alive.
+        unsafe { LLVMBuildUnreachable(self.builder) };
+    }
+
+    // Instructions
+
+    /// Reserves memory for one value until the function returns.
+    pub fn allocate(&self, ty: Type) -> Value {
+        // SAFETY: the type belongs to this session.
+        Value(unsafe { LLVMBuildAlloca(self.builder, ty.0, NO_NAME) })
+    }
+
+    pub fn load(&self, ty: Type, from: Value) -> Value {
+        // SAFETY: the type and the address belong to this session.
+        Value(unsafe { LLVMBuildLoad2(self.builder, ty.0, from.0, NO_NAME) })
+    }
+
+    pub fn store(&self, value: Value, to: Value) {
+        // SAFETY: both values belong to this session.
+        unsafe { LLVMBuildStore(self.builder, value.0, to.0) };
+    }
+
+    pub fn call(&self, function: Function, args: &[Value]) -> Value {
+        // SAFETY: `Value` has the layout of an LLVM value, and LLVM only reads the list.
+        unsafe {
+            let args_start = args.as_ptr().cast::<LLVMValueRef>().cast_mut();
+            let count = args.len() as u32;
+            Value(LLVMBuildCall2(self.builder, function.ty, function.value, args_start, count, NO_NAME))
+        }
+    }
+
+    /// One field of a value that has several.
+    pub fn extract(&self, value: Value, index: u32) -> Value {
+        // SAFETY: the value belongs to this session.
+        Value(unsafe { LLVMBuildExtractValue(self.builder, value.0, index, NO_NAME) })
+    }
+
+    pub fn binary(&self, op: LLVMOpcode, left: Value, right: Value) -> Value {
+        // SAFETY: both values belong to this session, and callers only pass operators with two operands.
+        Value(unsafe { LLVMBuildBinOp(self.builder, op, left.0, right.0, NO_NAME) })
+    }
+
+    pub fn cast(&self, op: LLVMOpcode, value: Value, to: Type) -> Value {
+        // SAFETY: the value and the type belong to this session, and callers only pass conversions.
+        Value(unsafe { LLVMBuildCast(self.builder, op, value.0, to.0, NO_NAME) })
+    }
+
+    pub fn compare_ints(&self, op: LLVMIntPredicate, left: Value, right: Value) -> Value {
+        // SAFETY: both values belong to this session.
+        Value(unsafe { LLVMBuildICmp(self.builder, op, left.0, right.0, NO_NAME) })
+    }
+
+    pub fn compare_floats(&self, op: LLVMRealPredicate, left: Value, right: Value) -> Value {
+        // SAFETY: both values belong to this session.
+        Value(unsafe { LLVMBuildFCmp(self.builder, op, left.0, right.0, NO_NAME) })
+    }
+
+    pub fn negate(&self, value: Value) -> Value {
+        // SAFETY: the value belongs to this session.
+        Value(unsafe { LLVMBuildNeg(self.builder, value.0, NO_NAME) })
+    }
+
+    pub fn negate_float(&self, value: Value) -> Value {
+        // SAFETY: the value belongs to this session.
+        Value(unsafe { LLVMBuildFNeg(self.builder, value.0, NO_NAME) })
+    }
+
+    /// Flips every bit.
+    pub fn not(&self, value: Value) -> Value {
+        // SAFETY: the value belongs to this session.
+        Value(unsafe { LLVMBuildNot(self.builder, value.0, NO_NAME) })
+    }
+
+    // The finished module
+
+    /// Lets LLVM check that the module follows its rules. A failure is a mistake in this crate.
+    pub fn verify(&self) -> Result<(), CodegenError> {
+        let mut message = ptr::null_mut();
+        // SAFETY: LLVM always sets the message when it returns the status.
+        let (failed, message) = unsafe {
+            let action = LLVMVerifierFailureAction::LLVMReturnStatusAction;
+            let failed = LLVMVerifyModule(self.module, action, &mut message);
+            (failed != 0, take_text(message))
+        };
+        if failed { Err(CodegenError::Llvm(format!("invalid LLVM IR: {message}"))) } else { Ok(()) }
+    }
+
+    pub fn optimize(&self, profile: Profile) -> Result<(), CodegenError> {
+        let passes = match profile {
+            Profile::Debug => c"default<O0>",
+            Profile::Release => c"default<O3>",
+        };
+        // SAFETY: the module and the machine are alive, and the options are freed after their last use.
+        // `LLVMGetErrorMessage` frees the error.
+        unsafe {
+            let options = LLVMCreatePassBuilderOptions();
+            let error = LLVMRunPasses(self.module, passes.as_ptr(), self.machine, options);
+            LLVMDisposePassBuilderOptions(options);
+            if error.is_null() {
+                return Ok(());
+            }
+            let text = LLVMGetErrorMessage(error);
+            let message = CStr::from_ptr(text).to_string_lossy().into_owned();
+            LLVMDisposeErrorMessage(text);
+            Err(CodegenError::Llvm(message))
+        }
+    }
+
+    pub fn ir(&self) -> String {
+        // SAFETY: the function returns a new text.
+        unsafe { take_text(LLVMPrintModuleToString(self.module)) }
+    }
+
+    /// Turns the module into the content of an object file.
+    pub fn object(&self) -> Result<Vec<u8>, CodegenError> {
+        let (mut message, mut buffer) = (ptr::null_mut(), ptr::null_mut());
+        let kind = LLVMCodeGenFileType::LLVMObjectFile;
+        // SAFETY: LLVM sets the message if it fails, and the buffer if it doesn't. The content is copied before
+        // the buffer is freed.
+        unsafe {
+            let (machine, module) = (self.machine, self.module);
+            if LLVMTargetMachineEmitToMemoryBuffer(machine, module, kind, &mut message, &mut buffer) != 0 {
+                return Err(CodegenError::Llvm(take_text(message)));
+            }
+            let start = LLVMGetBufferStart(buffer).cast::<u8>();
+            let object = std::slice::from_raw_parts(start, LLVMGetBufferSize(buffer)).to_vec();
+            LLVMDisposeMemoryBuffer(buffer);
+            Ok(object)
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // SAFETY: the session owns all four, and frees them once, the context after what is inside it.
+        unsafe {
+            LLVMDisposeBuilder(self.builder);
+            LLVMDisposeModule(self.module);
+            LLVMContextDispose(self.context);
+            LLVMDisposeTargetMachine(self.machine);
+        }
+    }
+}

@@ -14,13 +14,16 @@ unsafe_code = "deny"
 all = { level = "warn", priority = -1 }
 
 [workspace.dependencies]
+crust_codegen = { path = "compiler/crust_codegen" }
 crust_diagnostics = { path = "compiler/crust_diagnostics" }
 crust_expand = { path = "compiler/crust_expand" }
 crust_hir = { path = "compiler/crust_hir" }
 crust_mir = { path = "compiler/crust_mir" }
+crust_mono = { path = "compiler/crust_mono" }
 crust_resolve = { path = "compiler/crust_resolve" }
 crust_source = { path = "compiler/crust_source" }
 crust_syntax = { path = "compiler/crust_syntax" }
 crust_typeck = { path = "compiler/crust_typeck" }
 insta = "1.49.0"
+llvm-sys = { version = "231", features = ["no-llvm-linking", "disable-alltargets-init"] }
 rustc-hash = "2.1.5"
