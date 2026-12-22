@@ -20,5 +20,6 @@ crust_hir = { path = "compiler/crust_hir" }
 crust_resolve = { path = "compiler/crust_resolve" }
 crust_source = { path = "compiler/crust_source" }
 crust_syntax = { path = "compiler/crust_syntax" }
+crust_typeck = { path = "compiler/crust_typeck" }
 insta = "1.49.0"
 rustc-hash = "2.1.5"

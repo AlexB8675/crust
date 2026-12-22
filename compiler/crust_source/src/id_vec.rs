@@ -56,8 +56,18 @@ impl<I: Id, T> IdVec<I, T> {
         self.items.is_empty()
     }
 
+    pub fn iter(&self) -> std::slice::Iter<'_, T> {
+        self.items.iter()
+    }
+
     pub fn iter_enumerated(&self) -> impl DoubleEndedIterator<Item = (I, &T)> + ExactSizeIterator {
         self.items.iter().enumerate().map(|(index, item)| (I::from_index(index), item))
+    }
+}
+
+impl<I, T> FromIterator<T> for IdVec<I, T> {
+    fn from_iter<Items: IntoIterator<Item = T>>(items: Items) -> Self {
+        Self { items: items.into_iter().collect(), id: PhantomData }
     }
 }
 
@@ -94,6 +104,7 @@ mod tests {
         let second = items.push("second");
         items[first] = "changed";
         assert_eq!((items[first], items[second], items.len()), ("changed", "second", 2));
+        assert_eq!(items.iter().collect::<IdVec<ExampleId, _>>()[second], &"second");
         let listed: Vec<_> = items.iter_enumerated().map(|(id, item)| (id.index(), *item)).collect();
         assert_eq!(listed, [(0, "changed"), (1, "second")]);
     }

@@ -81,6 +81,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "crust_typeck"
+version = "0.1.0"
+dependencies = [
+ "crust_diagnostics",
+ "crust_expand",
+ "crust_hir",
+ "crust_resolve",
+ "crust_source",
+ "crust_syntax",
+ "rustc-hash",
+]
+
+[[package]]
 name = "encode_unicode"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

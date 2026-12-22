@@ -1,0 +1,232 @@
+use crust_diagnostics::Code::*;
+use crust_diagnostics::{Code, Diagnostic, Diagnostics};
+use crust_expand::expand;
+use crust_hir::{lower, verify};
+use crust_resolve::resolve;
+use crust_source::{Interner, SourceMap};
+use crust_syntax::{lex, parse};
+
+use crate::check;
+
+struct Checked {
+    /// The name and final type of every variable, in order.
+    locals: Vec<(String, String)>,
+    errors: Vec<Diagnostic>,
+}
+
+fn checked(source: &str) -> Checked {
+    let (mut sources, mut names, mut out) =
+        (SourceMap::default(), Interner::default(), Diagnostics::default());
+    let id = sources.add("test.crust".into(), source.into());
+    let tokens = lex(id, &sources, &mut names, &mut out);
+    let expanded = expand(parse(&tokens, &names, &mut out), &mut out);
+    let resolutions = resolve(&expanded.file, &names, &mut out);
+    let program = lower(&expanded, &resolutions, &names, &mut out);
+    verify(&program).unwrap();
+    let typed = check(&program, &names, &mut out);
+    let mut locals = Vec::new();
+    for (id, function) in program.fns.iter_enumerated() {
+        let (Some(body), Some(types)) = (&function.body, &typed.bodies[id]) else { continue };
+        for (local, ty) in types.locals.iter_enumerated() {
+            locals.push((names.get(body.locals[local].name.name).to_string(), typed.types.name(*ty)));
+        }
+    }
+    Checked { locals, errors: out.into_sorted() }
+}
+
+fn codes(source: &str) -> Vec<Code> {
+    checked(source).errors.iter().map(|error| error.code).collect()
+}
+
+/// The type of the last variable with this name, in a program without errors.
+fn type_of(source: &str, name: &str) -> String {
+    let checked = checked(source);
+    assert!(checked.errors.is_empty(), "{source}: {:?}", checked.errors);
+    checked.locals.iter().rfind(|(local, _)| local == name).unwrap().1.clone()
+}
+
+/// The only error of a program.
+fn error(source: &str) -> Diagnostic {
+    let mut errors = checked(source).errors;
+    assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+    errors.remove(0)
+}
+
+fn help(source: &str) -> String {
+    error(source).help.unwrap_or_default()
+}
+
+#[test]
+fn literals_take_their_type_from_use() {
+    assert_eq!(type_of("fn f(a: u8) { let x = 1; a + x; }", "x"), "u8");
+    assert_eq!(type_of("fn f() { let x = 1; }", "x"), "i32");
+    assert_eq!(type_of("fn f() { let x = 1.0; }", "x"), "f64");
+    assert_eq!(type_of("fn f(a: i64) { let x; x = a; }", "x"), "i64");
+    assert_eq!(type_of("fn f(a: f32) { let x = 1.0; x < a; }", "x"), "f32");
+    assert_eq!(type_of("fn f() -> u16 { let x = 1; let y = x; y }", "x"), "u16");
+    assert_eq!(type_of("fn g(a: i8) { } fn f() { let x = 1 + 2 * 3; g(x); }", "x"), "i8");
+    assert_eq!(type_of("fn f(p: bool) -> u64 { let x = if p { 1 } else { 2 }; x }", "x"), "u64");
+    assert_eq!(type_of("fn f() { let x = { let y = 1u8; y }; }", "x"), "u8");
+    assert_eq!(type_of("fn f() { let x = 1 << 2u8; }", "x"), "i32");
+    assert_eq!(type_of("fn f() { let x = { }; }", "x"), "()");
+}
+
+#[test]
+fn errors() {
+    for (source, want) in [
+        ("fn f() -> i32 { true }", vec![E0300]),
+        ("fn f(a: i32, b: i64) { a + b; }", vec![E0300]),
+        ("fn f() { if 1 { } }", vec![E0300]),
+        ("fn f() -> i32 { if true { 1 } }", vec![E0300]),
+        ("fn f() -> i32 { if true { 1 } else { false } }", vec![E0300]),
+        ("fn f() { let x = if true { 1 } else { false }; x; }", vec![E0300]),
+        ("fn f() { if true { 1 } }", vec![E0300]),
+        ("fn f() { while true { 1 } }", vec![E0300]),
+        ("fn f() -> i32 { 1; }", vec![E0300]),
+        ("fn f() -> i32 { }", vec![E0300]),
+        ("fn f() -> i32 { return; }", vec![E0300]),
+        ("fn f() { return 1; }", vec![E0300]),
+        ("fn f() { let x: bool = 1; let y: i32 = 1.5; }", vec![E0300, E0300]),
+        ("fn f() { let mut x = 1; x = true; x = 2; }", vec![E0300]),
+        ("fn f() { 1 && true; true || 1; }", vec![E0300, E0300]),
+        ("fn f() { f; }", vec![E0300]),
+        ("fn g(a: i32) { } fn f() { g(); }", vec![E0301]),
+        ("fn g(a: i32) { } fn f() { g(1, true); }", vec![E0301]),
+        ("fn g(a: i32) { } fn f() { g(true); }", vec![E0300]),
+        ("fn f() { let x; }", vec![E0304]),
+        ("fn f() { let x; let y = x; y; }", vec![E0304]),
+        ("fn f() { true + false; }", vec![E0305]),
+        ("fn f() { true + 1; }", vec![E0305]),
+        ("fn f() { 1 + true; }", vec![E0300]),
+        ("fn f() { -1u8; }", vec![E0305]),
+        ("fn f() { let x: u8 = -1; }", vec![E0305]),
+        ("fn f() { !1.0; }", vec![E0305]),
+        ("fn f() { 1.0 & 2.0; }", vec![E0305]),
+        ("fn f() { 1.5 << 1; 1 << 1.5; }", vec![E0305, E0305]),
+        ("fn f() { true < false; let u = { }; u == u; }", vec![E0305, E0305]),
+        ("fn f() { let mut x = true; x += true; }", vec![E0305]),
+        ("fn f() { let x; x = true; x + x; }", vec![E0305]),
+        ("fn f() { 1.5 as bool; }", vec![E0306]),
+        ("fn f() { 1 as bool; true as f64; 1 as (); }", vec![E0306; 3]),
+        ("fn f() { let x = 1; x(); }", vec![E0309]),
+        ("fn f() { 1(2); }", vec![E0309]),
+    ] {
+        assert_eq!(codes(source), want, "{source}");
+    }
+}
+
+#[test]
+fn an_unknown_type_causes_no_further_errors() {
+    for source in [
+        "fn f() { let x = nope; x + 1; x(); -x; !x; x as bool; if x { } x = true; }",
+        "fn f() -> i32 { nope }",
+        "fn f() { nope(1, true); let y = nope(2); y + 1.5; }",
+        "fn f() { let x: nope = 1; x + true; }",
+        "fn g(a: nope) -> nope { } fn f() { g(1) + g(true); }",
+        "fn f(a: i32, b: i64) { let x = a + b; x(); x + 1.5; let y: bool = x; }",
+    ] {
+        assert_eq!(codes(source).len(), if source.contains("-> nope") { 2 } else { 1 }, "{source}");
+    }
+}
+
+#[test]
+fn allowed() {
+    for source in [
+        "fn f(a: i32, b: u8) { a << b; a >> 1u64; }",
+        "fn f(a: bool, b: bool) { a == b; a != b; a & b; a | b; a ^ b; !a; }",
+        "fn f(a: f64) { a % 2.0; -a; a >= 1.0; }",
+        "fn f(a: i32) { a as f32; a as u8; 1.5 as i32; true as u8; 1.5f32 as f64; a as i32; }",
+        "extern \"C\" { fn put(c: i32) -> i32; } fn f() -> i32 { put(65) }",
+        "fn f() -> i32 { return 1 }",
+        "fn f() { { 1; } }",
+        "fn f() { let x: (); x = { }; }",
+    ] {
+        assert_eq!(codes(source), [], "{source}");
+    }
+}
+
+#[test]
+fn number_edges() {
+    let good = "fn f() { -2147483648; -128i8; 255u8; 18446744073709551615u64; -9223372036854775808i64; }";
+    assert_eq!(codes(good), []);
+    let bad = "fn f() { 2147483648; -129i8; 300u8; 18446744073709551616u64; }";
+    assert_eq!(codes(bad), [E0308; 4]);
+    assert_eq!(codes("fn f() { 1e400; 1e39f32; 1e39; 3.4e38f32; }"), [E0308, E0308]);
+    assert_eq!(codes("fn f() { -(128i8); -(-128i8); }"), [], "the value is checked where it is negated");
+    assert_eq!(codes("fn f(a: i8) { a - 128; }"), [E0308]);
+}
+
+#[test]
+fn a_converted_literal_takes_the_new_type() {
+    assert_eq!(codes("fn f() { 3000000000 as u32; (1 << 40) as u64; -1 as u8; -1 as i64; }"), []);
+    assert_eq!(codes("fn f() { 300 as u8; }"), [E0308]);
+}
+
+#[test]
+fn diverging_code_fits_any_type() {
+    for source in [
+        "fn f(a: bool) -> i32 { if a { return 1; } else { 2 } }",
+        "fn f() -> i32 { while true { } return 1; }",
+        "fn f(a: bool) -> i32 { if a { return 1; } else { return 2; } }",
+        "fn g(a: i32) { } fn f() -> i32 { g(return 1); }",
+        "fn f() -> i32 { let x: i32 = return 1; x }",
+        "fn f() -> i32 { let x = return 1; }",
+        "fn f() -> i32 { 1 + return 2 }",
+        "fn f() -> i32 { (return 2) + 1 }",
+        "fn f(a: bool) { while a { let x = if a { break } else { 1u8 }; x + 1; } }",
+        "fn f(a: bool) -> bool { a && return true }",
+    ] {
+        assert_eq!(codes(source), [], "{source}");
+    }
+    assert_eq!(codes("fn f(a: bool) -> i32 { if a { return 1; } }"), [E0300], "the end can be reached");
+    assert_eq!(codes("fn f(a: bool) -> i32 { while a { return 1; } }"), [E0300], "the loop may never run");
+}
+
+#[test]
+fn mismatch_points_at_both_sides() {
+    let mismatch = error("fn f() -> i32 { true }");
+    assert_eq!(mismatch.message, "expected `i32`, found `bool`");
+    assert_eq!((mismatch.primary.span.start, mismatch.primary.text.as_str()), (16, "this is `bool`"));
+    let because = &mismatch.secondary[0];
+    assert_eq!((because.span.start, because.text.as_str()), (10, "expected `i32` because of this"));
+
+    let branches = error("fn f(p: bool) { let x = if p { 1 } else { false }; }");
+    assert_eq!(branches.message, "expected a whole number, found `bool`");
+    assert_eq!((branches.primary.span.start, branches.secondary[0].span.start), (42, 31));
+}
+
+#[test]
+fn a_dropped_value_is_explained() {
+    let dropped = error("fn f() -> i32 { 1; }");
+    assert_eq!((dropped.primary.span.start, dropped.primary.text.as_str()), (16, "the `;` drops this value"));
+    assert_eq!(dropped.help.as_deref(), Some("remove the `;` after it"));
+    let missing = error("fn f() -> i32 { }");
+    assert_eq!((missing.primary.span.start, missing.primary.span.end), (16, 17));
+}
+
+#[test]
+fn helpful_suggestions() {
+    for (source, want) in [
+        ("fn f(a: i32) -> i64 { a }", "convert it with `a as i64`"),
+        ("fn g() -> i32 { 1 } fn f() -> i64 { g() }", "convert it with `as i64`"),
+        ("fn f(a: i32, b: i64) { a + b; }", "convert it with `a as i64`"),
+        ("fn f(a: i64, b: i32) { a + b; }", "convert it with `b as i64`"),
+        ("fn f() { let x: f64 = 1; }", "write `1.0`"),
+        ("fn f(a: i32) { if a = 1 { } }", "write `==` to compare"),
+        ("fn f() { 1 as bool; }", "compare it instead, such as `value != 0`"),
+        ("fn f() { let x; }", "write its type, such as `let x: i32`"),
+        ("fn f() { 2147483648; }", "give it a larger type: `2147483648i64`"),
+        ("fn f() { f; }", "call it with `f()`"),
+        ("fn f() -> i32 { if true { 1 } }", "add an `else`"),
+    ] {
+        assert_eq!(help(source), want, "{source}");
+    }
+}
+
+#[test]
+fn argument_count_is_explained() {
+    let wrong = error("fn g(a: i32) { } fn f() { g(); }");
+    assert_eq!(wrong.message, "`g` takes 1 argument, but 0 were given");
+    assert_eq!((wrong.primary.span.start, wrong.secondary[0].span.start), (26, 3));
+    assert_eq!(error("fn g() { } fn f() { g(1); }").message, "`g` takes 0 arguments, but 1 was given");
+}
