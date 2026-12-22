@@ -108,6 +108,7 @@ fn errors() {
         ("fn f() { let x; x = true; x + x; }", vec![E0305]),
         ("fn f() { 1.5 as bool; }", vec![E0306]),
         ("fn f() { 1 as bool; true as f64; 1 as (); }", vec![E0306; 3]),
+        ("fn f() { true as bool; let u = { }; u as (); 1 as i32; }", vec![]),
         ("fn f() { let x = 1; x(); }", vec![E0309]),
         ("fn f() { 1(2); }", vec![E0309]),
     ] {

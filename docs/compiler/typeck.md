@@ -52,7 +52,7 @@ allowed, and whether a number fits. They are collected during the walk and check
 | `<<` `>>` | integers; the right side can be any integer type |
 | `==` `!=` | numbers and `bool` |
 
-- `as` converts between number types, and from `bool` to an integer.
+- `as` converts between number types, from `bool` to an integer, and from any type to itself.
 - A number converted with `as` takes the new type from the start: `3000000000 as u32` is fine, and
   `300 as u8` is an error. A negative number converted to an unsigned type is different: `-1 as u8`
   converts an `i32` and gives 255.

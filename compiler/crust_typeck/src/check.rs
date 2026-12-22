@@ -226,6 +226,7 @@ impl<'a> Checker<'a> {
                 let from = finish(from);
                 let is_allowed = match (from, to) {
                     (Type::Error | Type::Never, _) | (_, Type::Error) => true,
+                    (from, to) if from == to => true,
                     (Type::Bool, to) => matches!(to, Type::Int(_)),
                     (from, to) => from.is_number() && to.is_number(),
                 };
