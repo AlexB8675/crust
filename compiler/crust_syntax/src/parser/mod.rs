@@ -57,7 +57,7 @@ struct Parser<'a> {
     node_count: u32,
     /// How many expressions we are inside of.
     depth: u32,
-    /// The height of the highest finished tree inside the current expression.
+    /// The height of the highest tree finished in the current call of `nested`.
     height: u32,
     recovery: Recovery,
 }

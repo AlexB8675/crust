@@ -32,9 +32,10 @@ tree that mirrors the source. Names and types mean nothing yet.
 **Parsing** is recursive descent for items and statements, and precedence climbing for operators. It never
 goes back over tokens it has read, so a correct file takes time proportional to its length.
 
-**Depth.** `nested` counts how deep the recursion is, and `grow` counts how high the tree has become where
-a loop builds it, as in `a + b + c`. Their sum is checked, so many long chains inside each other are caught
-too. Past the limit, the rest of the function body is skipped with a single E0105.
+**Depth.** `nested` counts how deep the recursion is, and `expr` counts how high the tree has become, which
+matters where a loop builds it, as in `a + b + c`. Their sum is checked, so many long chains inside each
+other are caught too. Statements next to each other don't add up. Past the limit, the rest of the function
+body is skipped with a single E0105.
 
 ### Precedence
 

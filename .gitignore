@@ -1,3 +1,5 @@
 /target
+# Programs built by `crust build`, but not the source folders called `build`.
 build/
+!compiler/*/src/build/
 *.snap.new

@@ -218,6 +218,23 @@ fn deep_nesting_is_an_error_not_a_crash() {
 }
 
 #[test]
+fn a_long_function_is_not_a_deep_one() {
+    for statement in
+        ["a = 1; ", "a += b * 2; ", "let x = -a as i32; ", "f(a); ", "if a { b } ", "{ a = 1; } "]
+    {
+        assert_eq!(codes(&format!("fn f() {{ {} }}", statement.repeat(5_000))), [], "{statement}");
+    }
+    let arguments = "a = b + 1, ".repeat(5_000);
+    assert_eq!(codes(&format!("fn f() {{ g({arguments}); }}")), []);
+}
+
+#[test]
+fn parentheses_do_not_add_height() {
+    let source = format!("fn f() {{ {}a{} }}", "(1 + ".repeat(900), ")".repeat(900));
+    assert_eq!(codes(&source), []);
+}
+
+#[test]
 fn long_chains_inside_deep_nesting_add_up() {
     // Each level is shallow on its own, but the finished tree would be 10,000 levels high.
     let level = " + 1".repeat(100);

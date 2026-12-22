@@ -143,9 +143,10 @@ impl ExprKind {
             | ExprKind::Loop { body: only } => {
                 visit(*only);
             }
+            // The right side of an assignment comes before the place.
             ExprKind::Binary { left: first, right: second, .. }
-            | ExprKind::Assign { place: first, value: second }
-            | ExprKind::AssignOp { place: first, value: second, .. } => {
+            | ExprKind::Assign { value: first, place: second }
+            | ExprKind::AssignOp { value: first, place: second, .. } => {
                 visit(*first);
                 visit(*second);
             }

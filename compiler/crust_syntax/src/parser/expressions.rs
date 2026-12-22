@@ -83,12 +83,17 @@ fn starts_expression(kind: TokenKind) -> bool {
 }
 
 impl Parser<'_> {
+    /// Creates a node on top of the finished ones in the current frame, and checks the height of the tree.
     fn expr(&mut self, kind: ExprKind, span: Span) -> Expr {
+        self.height += 1;
+        if self.depth + self.height > MAX_DEPTH {
+            self.too_deep();
+        }
         Expr { id: self.node(), kind, span }
     }
 
-    /// Runs `parse` one level deeper. Every recursive call goes through here, so that both the
-    /// recursion of the parser and the height of the tree stay below [`MAX_DEPTH`].
+    /// Runs `parse` one level deeper, with a height of its own. Every recursive call goes through here,
+    /// so that both the recursion of the parser and the height of the tree stay below [`MAX_DEPTH`].
     pub(super) fn nested(&mut self, parse: impl FnOnce(&mut Self) -> Expr) -> Expr {
         if self.depth >= MAX_DEPTH {
             self.too_deep();
@@ -98,67 +103,57 @@ impl Parser<'_> {
         self.depth += 1;
         let expr = parse(self);
         self.depth -= 1;
-        self.height = height_before.max(self.height + 1);
+        self.height = height_before.max(self.height);
         expr
-    }
-
-    /// Counts a node that was put on top of a finished tree, as each `+` in `a + b + c` is.
-    fn grow(&mut self) {
-        self.height += 1;
-        if self.depth + self.height > MAX_DEPTH {
-            self.too_deep();
-        }
     }
 
     /// Reads any expression, assignments included.
     pub(super) fn expression(&mut self) -> Expr {
-        let place = self.binary(0);
-        let kind = self.peek().kind;
-        let op = compound_assignment(kind);
-        if op.is_none() && kind != TokenKind::Equal {
-            return place;
-        }
-        self.advance();
-        let value = self.nested(Self::expression);
-        self.grow();
-        let span = place.span.to(value.span);
-        let (place, value) = (Box::new(place), Box::new(value));
-        let kind = match op {
-            Some(op) => ExprKind::AssignOp { op, place, value },
-            None => ExprKind::Assign { place, value },
-        };
-        self.expr(kind, span)
+        self.nested(|parser| {
+            let place = parser.binary(0);
+            let kind = parser.peek().kind;
+            let op = compound_assignment(kind);
+            if op.is_none() && kind != TokenKind::Equal {
+                return place;
+            }
+            parser.advance();
+            let value = parser.expression();
+            let span = place.span.to(value.span);
+            let (place, value) = (Box::new(place), Box::new(value));
+            let kind = match op {
+                Some(op) => ExprKind::AssignOp { op, place, value },
+                None => ExprKind::Assign { place, value },
+            };
+            parser.expr(kind, span)
+        })
     }
 
     /// Reads operands joined by operators that bind at least as tightly as `minimum`.
     fn binary(&mut self, minimum: u8) -> Expr {
-        self.nested(|parser| {
-            let mut left = parser.cast();
-            let mut comparisons = 0;
-            while let Some((op, precedence)) = infix(parser.peek().kind)
-                && precedence >= minimum
-            {
-                let operator = parser.advance().span;
-                if matches!(op, Infix::Binary(op) if op.is_comparison()) {
-                    comparisons += 1;
-                    if comparisons == 2 {
-                        parser.chained_comparison(operator);
-                    }
+        let mut left = self.cast();
+        let mut comparisons = 0;
+        while let Some((op, precedence)) = infix(self.peek().kind)
+            && precedence >= minimum
+        {
+            let operator = self.advance().span;
+            if matches!(op, Infix::Binary(op) if op.is_comparison()) {
+                comparisons += 1;
+                if comparisons == 2 {
+                    self.chained_comparison(operator);
                 }
-                let right = parser.binary(precedence + 1);
-                parser.grow();
-                let span = left.span.to(right.span);
-                let (first, second) = (Box::new(left), Box::new(right));
-                let kind = match op {
-                    Infix::Binary(op) if op.is_comparison() && comparisons > 1 => ExprKind::Error,
-                    Infix::Binary(op) => ExprKind::Binary { op, left: first, right: second },
-                    Infix::And => ExprKind::And(first, second),
-                    Infix::Or => ExprKind::Or(first, second),
-                };
-                left = parser.expr(kind, span);
             }
-            left
-        })
+            let right = self.nested(|parser| parser.binary(precedence + 1));
+            let span = left.span.to(right.span);
+            let (first, second) = (Box::new(left), Box::new(right));
+            let kind = match op {
+                Infix::Binary(op) if op.is_comparison() && comparisons > 1 => ExprKind::Error,
+                Infix::Binary(op) => ExprKind::Binary { op, left: first, right: second },
+                Infix::And => ExprKind::And(first, second),
+                Infix::Or => ExprKind::Or(first, second),
+            };
+            left = self.expr(kind, span);
+        }
+        left
     }
 
     fn chained_comparison(&mut self, operator: Span) {
@@ -175,7 +170,6 @@ impl Parser<'_> {
         let mut value = self.unary();
         while self.eat(TokenKind::As) {
             let ty = self.ty();
-            self.grow();
             let span = value.span.to(ty.span());
             value = self.expr(ExprKind::Cast { value: Box::new(value), ty }, span);
         }
@@ -190,7 +184,6 @@ impl Parser<'_> {
         };
         let start = self.advance().span;
         let operand = self.nested(Self::unary);
-        self.grow();
         let span = start.to(operand.span);
         self.expr(ExprKind::Unary { op, operand: Box::new(operand) }, span)
     }
@@ -202,7 +195,6 @@ impl Parser<'_> {
             let open = self.position;
             self.advance();
             let args = self.list(open, "an argument", starts_expression, Self::expression);
-            self.grow();
             let span = self.span_from(callee.span);
             callee = self.expr(ExprKind::Call { callee: Box::new(callee), args }, span);
         }
