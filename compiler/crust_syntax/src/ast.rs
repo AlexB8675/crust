@@ -167,6 +167,20 @@ impl BinaryOp {
         }
     }
 
+    /// How tightly the operator binds. Higher binds tighter. `||` is 1 and `&&` is 2.
+    pub fn precedence(self) -> u8 {
+        use BinaryOp::*;
+        match self {
+            Eq | Ne | Lt | Le | Gt | Ge => 3,
+            BitOr => 4,
+            BitXor => 5,
+            BitAnd => 6,
+            Shl | Shr => 7,
+            Add | Sub => 8,
+            Mul | Div | Rem => 9,
+        }
+    }
+
     pub fn is_comparison(self) -> bool {
         use BinaryOp::*;
         matches!(self, Eq | Ne | Lt | Le | Gt | Ge)

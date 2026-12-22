@@ -1,0 +1,19 @@
+[package]
+name = "crust_hir"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+crust_diagnostics.workspace = true
+crust_expand.workspace = true
+crust_resolve.workspace = true
+crust_source.workspace = true
+crust_syntax.workspace = true
+rustc-hash.workspace = true
+
+[dev-dependencies]
+insta.workspace = true

@@ -15,34 +15,31 @@ enum Infix {
     Or,
 }
 
-/// The precedence of the comparison operators, which can't be chained.
-const COMPARISON: u8 = 3;
-
 /// The operator a token stands for, and how tightly it binds. Higher binds tighter.
 fn infix(kind: TokenKind) -> Option<(Infix, u8)> {
     use BinaryOp::*;
-    let (op, precedence) = match kind {
+    let op = match kind {
         TokenKind::OrOr => return Some((Infix::Or, 1)),
         TokenKind::AndAnd => return Some((Infix::And, 2)),
-        TokenKind::EqualEqual => (Eq, COMPARISON),
-        TokenKind::NotEqual => (Ne, COMPARISON),
-        TokenKind::Less => (Lt, COMPARISON),
-        TokenKind::LessEqual => (Le, COMPARISON),
-        TokenKind::Greater => (Gt, COMPARISON),
-        TokenKind::GreaterEqual => (Ge, COMPARISON),
-        TokenKind::Or => (BitOr, 4),
-        TokenKind::Caret => (BitXor, 5),
-        TokenKind::And => (BitAnd, 6),
-        TokenKind::ShiftLeft => (Shl, 7),
-        TokenKind::ShiftRight => (Shr, 7),
-        TokenKind::Plus => (Add, 8),
-        TokenKind::Minus => (Sub, 8),
-        TokenKind::Star => (Mul, 9),
-        TokenKind::Slash => (Div, 9),
-        TokenKind::Percent => (Rem, 9),
+        TokenKind::EqualEqual => Eq,
+        TokenKind::NotEqual => Ne,
+        TokenKind::Less => Lt,
+        TokenKind::LessEqual => Le,
+        TokenKind::Greater => Gt,
+        TokenKind::GreaterEqual => Ge,
+        TokenKind::Or => BitOr,
+        TokenKind::Caret => BitXor,
+        TokenKind::And => BitAnd,
+        TokenKind::ShiftLeft => Shl,
+        TokenKind::ShiftRight => Shr,
+        TokenKind::Plus => Add,
+        TokenKind::Minus => Sub,
+        TokenKind::Star => Mul,
+        TokenKind::Slash => Div,
+        TokenKind::Percent => Rem,
         _ => return None,
     };
-    Some((Infix::Binary(op), precedence))
+    Some((Infix::Binary(op), op.precedence()))
 }
 
 /// The operator in a compound assignment such as `+=`.
@@ -142,11 +139,11 @@ impl Parser<'_> {
                 && precedence >= minimum
             {
                 let operator = parser.advance().span;
-                if precedence == COMPARISON {
+                if matches!(op, Infix::Binary(op) if op.is_comparison()) {
                     comparisons += 1;
-                }
-                if comparisons == 2 && precedence == COMPARISON {
-                    parser.chained_comparison(operator);
+                    if comparisons == 2 {
+                        parser.chained_comparison(operator);
+                    }
                 }
                 let right = parser.binary(precedence + 1);
                 parser.grow();

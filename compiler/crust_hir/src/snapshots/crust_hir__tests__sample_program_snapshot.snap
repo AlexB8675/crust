@@ -1,0 +1,24 @@
+---
+source: compiler/crust_hir/src/tests.rs
+expression: "hir(include_str!(\"../../../tests/run/sum.crust\"))"
+---
+extern fn putchar(c: i32) -> i32;
+
+fn sum_to(n: i32) -> i32 {
+    let mut total = 0;
+    let mut i = 1;
+    loop {
+        if i <= n {
+            total += i;
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    total
+}
+
+fn main() -> i32 {
+    putchar(79);
+    sum_to(8) + 6
+}
