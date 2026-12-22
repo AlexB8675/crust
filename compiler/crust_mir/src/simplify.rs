@@ -5,11 +5,11 @@ use crust_source::{Id, IdVec};
 use crate::mir::*;
 
 /// Skips blocks that only jump on, joins blocks that always run one after the other, and drops blocks that
-/// nothing reaches. Also removes `Declare`. Blocks keep their order and are renumbered.
+/// nothing reaches. Also removes the marks for the checks. Blocks keep their order and are renumbered.
 pub fn simplify(body: &mut Body) {
     let mut blocks: Vec<Block> = std::mem::take(&mut body.blocks).into_iter().collect();
     for block in &mut blocks {
-        block.statements.retain(|statement| !matches!(statement.kind, StatementKind::Declare(_)));
+        block.statements.retain(|statement| matches!(statement.kind, StatementKind::Assign { .. }));
     }
     skip_empty_blocks(&mut blocks);
     join_blocks(&mut blocks);

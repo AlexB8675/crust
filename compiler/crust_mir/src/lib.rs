@@ -2,8 +2,10 @@
 //!
 //! See `docs/compiler/mir.md`.
 
+mod bit_set;
 mod build;
 mod graph;
+mod init_check;
 mod mir;
 mod print;
 mod simplify;
@@ -11,8 +13,10 @@ mod simplify;
 mod tests;
 mod verify;
 
+pub use bit_set::BitSet;
 pub use build::{BuildOptions, build};
 pub use graph::print_graph;
+pub use init_check::check_initialized;
 pub use mir::*;
 pub use print::print_mir;
 pub use simplify::simplify;

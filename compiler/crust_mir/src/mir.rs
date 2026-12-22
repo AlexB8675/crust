@@ -2,7 +2,7 @@
 
 use crust_hir::{BinaryOp, UnaryOp};
 use crust_resolve::FnId;
-use crust_source::{IdVec, Ident, Span};
+use crust_source::{Id, IdVec, Ident, Span};
 use crust_typeck::{Signature, Type, TypeId, Types};
 
 crust_source::define_id!(
@@ -60,14 +60,19 @@ pub struct Statement {
     pub span: Span,
 }
 
+/// Only `Assign` does anything. The others mark what the source does to its variables, for the checks, and
+/// `simplify` removes them.
 pub enum StatementKind {
     Assign {
         target: Slot,
         value: Rvalue,
     },
-    /// A `let` inside a loop runs again: the variable has no value until it is assigned.
-    /// Only the checks need this, and `simplify` removes it.
+    /// A `let` without a value: from here on, the variable has none.
     Declare(Slot),
+    /// The source uses the value of a variable.
+    Read(Slot),
+    /// The source has just assigned to a variable. The first value in `let x = 1;` is not marked.
+    Change(Slot),
 }
 
 /// A value that needs no computation.
@@ -146,6 +151,29 @@ impl PanicKind {
 }
 
 impl Body {
+    /// The blocks that can be reached, in an order where each one comes before the blocks it leads to,
+    /// except where a loop jumps back.
+    pub fn reverse_postorder(&self) -> Vec<BlockId> {
+        let mut seen = vec![false; self.blocks.len()];
+        seen[BlockId::ENTRY.index()] = true;
+        let mut order = Vec::new();
+        let mut path = vec![(BlockId::ENTRY, self.blocks[BlockId::ENTRY].terminator.kind.targets())];
+        while let Some((block, targets)) = path.last_mut() {
+            match targets.next() {
+                Some(target) if !std::mem::replace(&mut seen[target.index()], true) => {
+                    path.push((target, self.blocks[target].terminator.kind.targets()));
+                }
+                Some(_) => {}
+                None => {
+                    order.push(*block);
+                    path.pop();
+                }
+            }
+        }
+        order.reverse();
+        order
+    }
+
     /// The type of an operand. Its slot must exist.
     pub fn type_of(&self, operand: &Operand, types: &Types) -> Type {
         match operand {

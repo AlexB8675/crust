@@ -50,7 +50,9 @@ impl Verifier<'_> {
     fn block(&self, block: &Block) -> Result<(), String> {
         for statement in &block.statements {
             match &statement.kind {
-                StatementKind::Declare(slot) => _ = self.slot(*slot)?,
+                StatementKind::Declare(slot) | StatementKind::Read(slot) | StatementKind::Change(slot) => {
+                    self.slot(*slot)?;
+                }
                 StatementKind::Assign { target, value } => {
                     let (target, value) = (self.slot(*target)?, self.rvalue(value)?);
                     self.same(value, target)?;

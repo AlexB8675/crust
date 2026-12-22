@@ -1,4 +1,4 @@
-use crust_diagnostics::Diagnostics;
+use crust_diagnostics::{Diagnostic, Diagnostics};
 use crust_expand::expand;
 use crust_hir::lower;
 use crust_resolve::{FnId, resolve};
@@ -18,8 +18,8 @@ struct Built {
     names: Interner,
 }
 
-/// Builds a program without errors, and simplifies it.
-fn built(source: &str, options: BuildOptions) -> Built {
+/// Builds a program without errors, but doesn't simplify it.
+fn unsimplified(source: &str, options: BuildOptions) -> Built {
     let (mut sources, mut names, mut out) =
         (SourceMap::default(), Interner::default(), Diagnostics::default());
     let id = sources.add("test.crust".into(), source.into());
@@ -30,11 +30,24 @@ fn built(source: &str, options: BuildOptions) -> Built {
     let mut typed = check(&hir, &names, &mut out);
     let errors = out.into_sorted();
     assert!(errors.is_empty(), "{source}: {errors:?}");
-    let mut program = build(&hir, &mut typed, options);
-    assert_eq!(verify(&program, &typed.types), Ok(()), "{source}");
-    simplify_all(&mut program);
+    let program = build(&hir, &mut typed, options);
     assert_eq!(verify(&program, &typed.types), Ok(()), "{source}");
     Built { program, typed, names }
+}
+
+fn built(source: &str, options: BuildOptions) -> Built {
+    let mut built = unsimplified(source, options);
+    simplify_all(&mut built.program);
+    assert_eq!(verify(&built.program, &built.typed.types), Ok(()), "{source}");
+    built
+}
+
+/// What `check_initialized` reports for a program that has no other errors.
+pub(crate) fn check_errors(source: &str) -> Vec<Diagnostic> {
+    let built = unsimplified(source, RELEASE);
+    let mut out = Diagnostics::default();
+    check_initialized(&built.program, &built.names, &mut out);
+    out.into_sorted()
 }
 
 fn simplify_all(program: &mut Program) {
@@ -199,7 +212,10 @@ fn code_after_return_is_dropped() {
 #[test]
 fn operands_are_evaluated_left_to_right() {
     let calls = "fn g() -> i32 { 1 } fn h() -> i32 { 2 } fn k(a: i32, b: i32) { }";
-    assert_in_order(&blocks(&format!("{calls} fn f() {{ g() + h(); }}"), RELEASE), &["g()", "h()", " + "]);
+    assert_in_order(
+        &blocks(&format!("{calls} fn f() -> i32 {{ g() + h() }}"), RELEASE),
+        &["g()", "h()", " + "],
+    );
     assert_in_order(&blocks(&format!("{calls} fn f() {{ k(g(), h()); }}"), RELEASE), &["g()", "h()", "k("]);
 
     // The first `x` is read before the assignment changes it.
@@ -212,9 +228,29 @@ fn operands_are_evaluated_left_to_right() {
 }
 
 #[test]
+fn dropped_values_are_not_computed_but_still_checked() {
+    let text = blocks("fn f(a: i32) { a + 1; 7 / a; }", RELEASE);
+    assert!(!text.contains("_1 + 1") && !text.contains("7_i32 / _1"), "{text}");
+    assert_in_order(&text, &["_1 == 0_i32", "\"division by zero\"", "return;"]);
+    assert_in_order(&blocks("fn f(a: i32) { a + 1; }", DEBUG), &["overflows(_1 + 1_i32)", "assert"]);
+}
+
+#[test]
 fn the_right_side_of_an_assignment_comes_first() {
     let text = blocks("fn f() { let mut x = 1; x += { x = 5; 1 }; }", RELEASE);
     assert_in_order(&text, &["_1 = 1_i32;", "_1 = 5_i32;", "_1 = _1 + "]);
+}
+
+#[test]
+fn marks_for_the_checks_are_removed() {
+    let source = "fn f() -> i32 { let x; x = 1; x }";
+    let built = unsimplified(source, RELEASE);
+    let before = print_mir(&built.program, &built.typed.types, &built.names);
+    assert_in_order(&before, &["declare _1;", "_1 = 1_i32;", "change _1;", "read _1;", "_0 = _1;"]);
+    assert_eq!(
+        blocks(source, RELEASE),
+        "    bb0: {\n        _1 = 1_i32;\n        _0 = _1;\n        return;\n    }\n"
+    );
 }
 
 #[test]

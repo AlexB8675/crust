@@ -19,7 +19,7 @@ pub struct BuildOptions {
 
 /// Builds every function of a program that has no errors.
 ///
-/// The result still has `Declare` statements and one block per step of control flow. Run
+/// The result still has marks for the checks, and one block per step of control flow. Run
 /// [`check_initialized`](crate::check_initialized) on it, then [`simplify`](crate::simplify).
 pub fn build(program: &hir::Program, typed: &mut Typed, options: BuildOptions) -> Program {
     let common = CommonTypes {

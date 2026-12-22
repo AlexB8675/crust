@@ -53,23 +53,24 @@ impl Builder<'_> {
             ExprKind::Call { callee, args } => self.call_into(target, *callee, args, self.type_of(id), span),
             ExprKind::Let { local, init } => {
                 let slot = self.slot_of(*local);
-                if !self.loops.is_empty() {
-                    self.statement(StatementKind::Declare(slot), span);
-                }
-                if let Some(init) = init {
-                    self.expr_into(Some(slot), *init);
+                match init {
+                    Some(init) => self.expr_into(Some(slot), *init),
+                    None => self.statement(StatementKind::Declare(slot), span),
                 }
             }
             ExprKind::Assign { place, value } => {
                 let slot = self.place(*place);
                 self.expr_into(Some(slot), *value);
+                self.statement(StatementKind::Change(slot), span);
             }
             ExprKind::AssignOp { op, place, value } => {
                 // The right side runs before the variable is read.
                 let right = self.operand(*value);
                 let slot = self.place(*place);
+                self.statement(StatementKind::Read(slot), self.span(*place));
                 let value = self.arithmetic(*op, Operand::Slot(slot), right, span);
                 self.assign(slot, value, span);
+                self.statement(StatementKind::Change(slot), span);
             }
             ExprKind::Break => self.goto(self.innermost_loop().exit, span),
             ExprKind::Continue => self.goto(self.innermost_loop().start, span),
@@ -87,8 +88,9 @@ impl Builder<'_> {
             | ExprKind::Binary { .. }
             | ExprKind::Cast { .. } => {
                 let value = self.rvalue(id);
-                let target = target.unwrap_or_else(|| self.temporary(self.type_of(id)));
-                self.assign(target, value, span);
+                if let Some(target) = target {
+                    self.assign(target, value, span);
+                }
             }
             ExprKind::Fn(_) | ExprKind::Error => unreachable!("only programs without errors are built"),
         }
@@ -180,7 +182,11 @@ impl Builder<'_> {
             return constant;
         }
         match &body.exprs[id].kind {
-            ExprKind::Local(local) => Operand::Slot(self.slot_of(*local)),
+            ExprKind::Local(local) => {
+                let slot = self.slot_of(*local);
+                self.statement(StatementKind::Read(slot), self.span(id));
+                Operand::Slot(slot)
+            }
             ExprKind::Block { stmts, tail: Some(tail) } => {
                 for &stmt in stmts {
                     self.expr_into(None, stmt);

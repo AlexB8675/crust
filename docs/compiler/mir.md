@@ -13,7 +13,7 @@ what code generation reads.
 | `Body` | The slots and blocks of one function. |
 | `Slot` | A place that holds one value. `_0` is the return value, then come the parameters, the variables and the temporaries. |
 | `Block` | Statements that run in order, and a terminator. `bb0` is where the function starts. |
-| `Statement` | `Assign` stores an `Rvalue` in a slot. `Declare` marks where a `let` inside a loop runs. |
+| `Statement` | `Assign` stores an `Rvalue` in a slot. `Declare`, `Read` and `Change` mark what the source does to a variable, for the checks below. |
 | `Operand` | A slot or a constant. |
 | `Rvalue` | One computation on operands. It never fails and has no effects. |
 | `Terminator` | What happens at the end of a block: jump, choose, call, check, or return. |
@@ -55,16 +55,48 @@ Dividing by zero and shifting too far have no result at all, so a check always c
 
 Checks that a constant makes unnecessary are left out: `n / 2` has none.
 
+A value that nobody uses isn't computed, but its checks stay: `7 / a;` still panics when `a` is 0.
+
+## Initialization and mutability
+
+`check_initialized` runs right after building and reports two errors:
+
+- **E0303**: a variable is read where it might not have a value.
+- **E0307**: a variable without `mut` is assigned where it might already have one. Parameters always do.
+
+A variable that gets its value in its `let` has one wherever it can be used, so only variables declared
+without a value need an analysis. For those, the check follows every path through the function and keeps
+two sets for each block: the variables that have a value on **every** path to it, and the ones that have a
+value on **some** path. Where paths meet, the first set keeps what all of them agree on, and the second
+takes everything. A read needs the variable in the first set, and an assignment to a variable without
+`mut` needs it to be missing from the second. This is why
+
+```crust
+fn main() {
+    let x: i32;
+    while true { x = 1; }
+}
+```
+
+is an error: the second time around, `x` already has a value.
+
+The marks `Declare`, `Read` and `Change` say exactly where the source declares, uses and assigns a
+variable. The stores alone don't: `x = if a { 1 } else { 2 }` is one assignment but two stores.
+
 ## Simplifying
 
 `simplify` makes jumps skip blocks that only jump on, joins blocks that always run one after the other,
-and drops blocks that nothing reaches.
+and drops blocks that nothing reaches. It also removes the marks, so it runs after the checks.
 
 ## Algorithms
 
 Building is one walk over the HIR. Whether an expression contains an assignment is worked out for all of
-them in one pass beforehand. Simplifying and verifying visit each block a fixed number of times. All of it
-takes time proportional to the function.
+them in one pass beforehand. Simplifying and verifying visit each block a fixed number of times. All of
+this takes time proportional to the function.
+
+The initialization check always continues with the earliest open block in reverse postorder. Without loops
+it visits each block once; a loop body is visited again only while something changes. The sets have one bit
+for each variable declared without a value, so they are nearly always empty or very small.
 
 ## Printers
 

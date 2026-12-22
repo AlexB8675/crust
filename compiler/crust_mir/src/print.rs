@@ -80,6 +80,8 @@ impl Printer<'_> {
                 format!("_{} = {};", target.index(), self.rvalue(value))
             }
             StatementKind::Declare(slot) => format!("declare _{};", slot.index()),
+            StatementKind::Read(slot) => format!("read _{};", slot.index()),
+            StatementKind::Change(slot) => format!("change _{};", slot.index()),
         }
     }
 
