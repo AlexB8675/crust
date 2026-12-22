@@ -1,0 +1,11 @@
+[package]
+name = "crust_diagnostics"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+crust_source.workspace = true

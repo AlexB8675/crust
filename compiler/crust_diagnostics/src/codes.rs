@@ -1,0 +1,58 @@
+//! The code of every error, each with a page in `docs/errors/`.
+
+macro_rules! codes {
+    ($($code:ident)*) => {
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+        pub enum Code {
+            $($code),*
+        }
+
+        impl Code {
+            pub const ALL: &[Code] = &[$(Code::$code),*];
+
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $(Code::$code => stringify!($code)),*
+                }
+            }
+
+            /// The page shown by `crust explain`.
+            pub fn explanation(self) -> &'static str {
+                match self {
+                    $(Code::$code => include_str!(concat!("../../../docs/errors/", stringify!($code), ".md"))),*
+                }
+            }
+        }
+    };
+}
+
+codes! {
+    E0001 E0002 E0003
+    E0100 E0101 E0102 E0103 E0105
+    E0200 E0201 E0202 E0203 E0205 E0206
+    E0300 E0301 E0303 E0304 E0305 E0306 E0307 E0308 E0309
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_code_has_an_explanation() {
+        for code in Code::ALL {
+            let page = code.explanation();
+            assert!(page.len() > 80, "{} is too short", code.as_str());
+            assert!(
+                page.starts_with(&format!("# {}: ", code.as_str())),
+                "{} has the wrong title",
+                code.as_str()
+            );
+            assert_eq!(
+                page.matches("```crust").count(),
+                2,
+                "{} needs a wrong and a corrected example",
+                code.as_str()
+            );
+        }
+    }
+}
