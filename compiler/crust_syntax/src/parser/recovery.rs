@@ -1,0 +1,229 @@
+//! Reporting syntax errors, and finding the place to continue from.
+//!
+//! The goal is one error per mistake. Two rules do most of the work: nothing is reported twice at the
+//! same token, and a bracket whose partner exists is always closed there, whatever is in between.
+
+use std::cell::OnceCell;
+
+use crust_diagnostics::{Code, Diagnostic};
+use crust_source::Span;
+
+use super::{MAX_DEPTH, Parser};
+use crate::token::{Token, TokenKind};
+
+#[derive(Default)]
+pub(super) struct Recovery {
+    /// The index of the token where the last error was reported.
+    last_error: Option<usize>,
+    /// How many errors there were, including those that weren't shown.
+    pub(super) count: usize,
+    /// For each opening bracket, the index of its closing one. Built at the first error that needs it.
+    partners: OnceCell<Vec<Option<usize>>>,
+    /// The `{` of the function body being parsed.
+    pub(super) body: usize,
+    /// Set when a function body is nested too deeply. The rest of the body is then skipped.
+    pub(super) gave_up: bool,
+}
+
+impl Parser<'_> {
+    /// Reports an error at the next token, unless it already has one or the lexer reported it.
+    fn error_here(&mut self, diagnostic: Diagnostic) {
+        if !self.has_error_here() && !self.at(TokenKind::Error) {
+            self.out.push(diagnostic);
+        }
+        self.recovery.count += 1;
+        self.recovery.last_error = Some(self.position);
+    }
+
+    pub(super) fn has_error_here(&self) -> bool {
+        self.recovery.last_error == Some(self.position)
+    }
+
+    /// Reports that the next token isn't one of those that could be here.
+    pub(super) fn unexpected(&mut self, expected: &str) {
+        self.unexpected_with_help(expected, None);
+    }
+
+    pub(super) fn unexpected_with_help(&mut self, expected: &str, help: Option<&str>) {
+        let found = self.peek();
+        let message = format!("expected {expected}, found {}", found.kind.describe(self.names));
+        let mut diagnostic = Diagnostic::error(Code::E0100, found.span, message);
+        diagnostic.help = help.map(String::from);
+        self.error_here(diagnostic);
+    }
+
+    /// Reads the bracket that closes `open`, the index of an opening one.
+    ///
+    /// If something else is here but the closing bracket exists, skips to it. If it doesn't exist,
+    /// reports the opening bracket and stays here, as if the closing one had been read.
+    pub(super) fn close(&mut self, open: usize, expected: &str) {
+        let close = closing(self.tokens[open].kind);
+        if self.recovery.gave_up || self.eat(close) {
+            return;
+        }
+        if let Some(partner) = self.partner(open)
+            && partner >= self.position
+        {
+            self.unexpected(expected);
+            self.position = partner + 1;
+            return;
+        }
+        let close = close.describe(self.names);
+        let diagnostic = Diagnostic::error(
+            Code::E0102,
+            self.tokens[open].span,
+            format!("{} is never closed", self.tokens[open].kind.describe(self.names)),
+        )
+        .label("never closed")
+        .also(self.peek().span, format!("expected {close} before this"));
+        self.error_here(diagnostic);
+    }
+
+    /// The index of the bracket that closes the one at `open`, if there is one.
+    pub(super) fn partner(&self, open: usize) -> Option<usize> {
+        self.recovery.partners.get_or_init(|| match_brackets(self.tokens))[open]
+    }
+
+    /// Reads the `;` at the end of a statement.
+    pub(super) fn end_statement(&mut self) {
+        if self.eat(TokenKind::Semicolon) {
+            return;
+        }
+        let next = self.peek();
+        let is_forgotten = next.starts_line || starts_statement(next.kind) || ends_statements(next.kind);
+        if self.has_error_here() || !is_forgotten {
+            self.unexpected("`;`");
+            self.skip_statement();
+            return;
+        }
+        let end = self.tokens[self.position - 1].span.end;
+        let gap = Span { start: end, end, ..self.tokens[self.position - 1].span };
+        self.recovery.count += 1;
+        self.out.push(Diagnostic::error(Code::E0101, gap, "missing `;`").label("add `;` here"));
+    }
+
+    /// Skips to the end of a broken statement: past its `;`, or to something that can't be part of it.
+    pub(super) fn skip_statement(&mut self) {
+        loop {
+            let next = self.peek();
+            match next.kind {
+                TokenKind::Semicolon => {
+                    self.advance();
+                    return;
+                }
+                TokenKind::Let if next.starts_line => return,
+                kind if ends_statements(kind) => return,
+                _ => self.skip_token(),
+            }
+        }
+    }
+
+    /// Skips to the next token that can start an item.
+    pub(super) fn skip_to_item(&mut self) {
+        while !starts_item(self.peek().kind) && !self.at(TokenKind::Eof) {
+            self.skip_token();
+        }
+    }
+
+    /// Skips to the next `{` in this statement, if there is one.
+    pub(super) fn skip_to_brace(&mut self) {
+        let start = self.position;
+        while !self.at(TokenKind::LeftBrace) {
+            let next = self.peek();
+            if next.kind == TokenKind::Semicolon || ends_statements(next.kind) || starts_statement(next.kind)
+            {
+                self.position = start;
+                return;
+            }
+            self.skip_token();
+        }
+    }
+
+    /// Skips one token, or everything between a bracket and its partner.
+    fn skip_token(&mut self) {
+        let partner = if is_opening(self.peek().kind) { self.partner(self.position) } else { None };
+        match partner {
+            Some(partner) => self.position = partner + 1,
+            None => _ = self.advance(),
+        }
+    }
+
+    /// Reports that the code is nested too deeply, and skips the rest of the function body.
+    pub(super) fn too_deep(&mut self) {
+        if self.recovery.gave_up {
+            return;
+        }
+        let diagnostic = Diagnostic::error(Code::E0105, self.peek().span, "this code is nested too deeply")
+            .label(format!("more than {MAX_DEPTH} levels here"))
+            .help("split it into several variables or functions");
+        self.error_here(diagnostic);
+        self.recovery.gave_up = true;
+        self.position = self.partner(self.recovery.body).unwrap_or(self.tokens.len() - 1);
+        self.recovery.last_error = Some(self.position);
+    }
+}
+
+/// Finds the partner of every opening bracket, in one pass.
+///
+/// `}` is trusted more than `)` and `]`: it closes any of those that are still open inside its block,
+/// while they never reach past a `{`.
+fn match_brackets(tokens: &[Token]) -> Vec<Option<usize>> {
+    let mut partners = vec![None; tokens.len()];
+    let mut open: Vec<usize> = Vec::new();
+    let mut open_braces = 0;
+    for (index, token) in tokens.iter().enumerate() {
+        match token.kind {
+            kind if is_opening(kind) => {
+                open.push(index);
+                open_braces += usize::from(kind == TokenKind::LeftBrace);
+            }
+            TokenKind::RightBrace if open_braces > 0 => {
+                while let Some(last) = open.pop() {
+                    if tokens[last].kind == TokenKind::LeftBrace {
+                        partners[last] = Some(index);
+                        open_braces -= 1;
+                        break;
+                    }
+                }
+            }
+            TokenKind::RightParen | TokenKind::RightBracket => {
+                if let Some(&last) = open.last()
+                    && closing(tokens[last].kind) == token.kind
+                {
+                    partners[last] = Some(index);
+                    open.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+    partners
+}
+
+fn is_opening(kind: TokenKind) -> bool {
+    matches!(kind, TokenKind::LeftParen | TokenKind::LeftBrace | TokenKind::LeftBracket)
+}
+
+/// The bracket that closes `open`.
+fn closing(open: TokenKind) -> TokenKind {
+    match open {
+        TokenKind::LeftParen => TokenKind::RightParen,
+        TokenKind::LeftBracket => TokenKind::RightBracket,
+        _ => TokenKind::RightBrace,
+    }
+}
+
+pub(super) fn starts_item(kind: TokenKind) -> bool {
+    matches!(kind, TokenKind::Fn | TokenKind::Pub | TokenKind::Extern)
+}
+
+/// Whether no statement can continue past this token.
+pub(super) fn ends_statements(kind: TokenKind) -> bool {
+    matches!(kind, TokenKind::RightBrace | TokenKind::Eof) || starts_item(kind)
+}
+
+/// Whether this keyword is normally found at the start of a statement.
+fn starts_statement(kind: TokenKind) -> bool {
+    use TokenKind::*;
+    matches!(kind, Let | If | While | Return | Break | Continue)
+}

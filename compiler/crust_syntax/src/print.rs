@@ -1,0 +1,177 @@
+//! Prints the syntax tree as nested lists, one item per line, for tests and `--dump=ast`.
+
+use std::fmt::Write;
+
+use crust_source::{Interner, Symbol};
+
+use crate::ast::{Block, Expr, ExprKind, File, FnItem, Item, Stmt, TypeExpr, UnaryOp};
+
+/// Prints every item of a file. The order of the parentheses shows how operators were grouped.
+pub fn print_ast(file: &File, names: &Interner) -> String {
+    let mut printer = Printer { names, out: String::new() };
+    for item in &file.items {
+        printer.item(item);
+        printer.out.push('\n');
+    }
+    printer.out
+}
+
+struct Printer<'a> {
+    names: &'a Interner,
+    out: String,
+}
+
+impl Printer<'_> {
+    fn text(&mut self, text: &str) {
+        self.out.push_str(text);
+    }
+
+    fn name(&mut self, name: Symbol) {
+        self.out.push_str(self.names.get(name));
+    }
+
+    fn item(&mut self, item: &Item) {
+        match item {
+            Item::Fn(function) => self.function(function),
+            Item::Extern(block) => {
+                self.text("(extern \"C\"");
+                for function in &block.fns {
+                    self.text(" ");
+                    self.function(function);
+                }
+                self.text(")");
+            }
+            Item::Error(_) => self.text("error"),
+        }
+    }
+
+    fn function(&mut self, function: &FnItem) {
+        self.text(if function.is_pub { "(pub fn " } else { "(fn " });
+        self.name(function.name.name);
+        self.text(" (");
+        for (index, param) in function.params.iter().enumerate() {
+            self.text(if index == 0 { "(" } else { " (" });
+            self.name(param.name.name);
+            self.text(" ");
+            self.ty(&param.ty);
+            self.text(")");
+        }
+        self.text(")");
+        if let Some(ret) = &function.ret {
+            self.text(" ");
+            self.ty(ret);
+        }
+        if let Some(body) = &function.body {
+            self.text(" ");
+            self.block(body);
+        }
+        self.text(")");
+    }
+
+    fn ty(&mut self, ty: &TypeExpr) {
+        match ty {
+            TypeExpr::Name(name) => self.name(name.name),
+            TypeExpr::Unit(_) => self.text("()"),
+            TypeExpr::Error(_) => self.text("error"),
+        }
+    }
+
+    fn block(&mut self, block: &Block) {
+        self.text("(block");
+        for stmt in &block.stmts {
+            self.text(" ");
+            self.stmt(stmt);
+        }
+        if let Some(tail) = &block.tail {
+            self.text(" ");
+            self.list("tail", [&**tail]);
+        }
+        self.text(")");
+    }
+
+    fn stmt(&mut self, stmt: &Stmt) {
+        match stmt {
+            Stmt::Expr(expr) => self.expr(expr),
+            Stmt::Let { mutable, name, ty, init, .. } => {
+                self.text(if *mutable { "(let mut " } else { "(let " });
+                self.name(name.name);
+                if let Some(ty) = ty {
+                    self.text(" (type ");
+                    self.ty(ty);
+                    self.text(")");
+                }
+                if let Some(init) = init {
+                    self.text(" ");
+                    self.expr(init);
+                }
+                self.text(")");
+            }
+        }
+    }
+
+    /// Prints `(head part part …)`.
+    fn list<'e>(&mut self, head: &str, parts: impl IntoIterator<Item = &'e Expr>) {
+        self.text("(");
+        self.text(head);
+        for part in parts {
+            self.text(" ");
+            self.expr(part);
+        }
+        self.text(")");
+    }
+
+    fn expr(&mut self, expr: &Expr) {
+        match &expr.kind {
+            ExprKind::Int { value, suffix } => {
+                write!(self.out, "{value}").expect("writing to a string can't fail");
+                suffix.iter().for_each(|suffix| self.name(*suffix));
+            }
+            ExprKind::Float { text, suffix } => {
+                self.name(*text);
+                suffix.iter().for_each(|suffix| self.name(*suffix));
+            }
+            ExprKind::Bool(value) => self.text(if *value { "true" } else { "false" }),
+            ExprKind::Name(name) => self.name(name.name),
+            ExprKind::Call { callee, args } => self.list("call", std::iter::once(&**callee).chain(args)),
+            ExprKind::Unary { op: UnaryOp::Neg, operand } => self.list("neg", [&**operand]),
+            ExprKind::Unary { op: UnaryOp::Not, operand } => self.list("not", [&**operand]),
+            ExprKind::Binary { op, left, right } => self.list(op.symbol(), [&**left, right]),
+            ExprKind::And(left, right) => self.list("and", [&**left, right]),
+            ExprKind::Or(left, right) => self.list("or", [&**left, right]),
+            ExprKind::Cast { value, ty } => {
+                self.text("(as ");
+                self.expr(value);
+                self.text(" ");
+                self.ty(ty);
+                self.text(")");
+            }
+            ExprKind::Assign { place, value } => self.list("=", [&**place, value]),
+            ExprKind::AssignOp { op, place, value } => {
+                self.list(&format!("{}=", op.symbol()), [&**place, value])
+            }
+            ExprKind::If { cond, then, otherwise } => {
+                self.text("(if ");
+                self.expr(cond);
+                self.text(" ");
+                self.block(then);
+                if let Some(otherwise) = otherwise {
+                    self.text(" ");
+                    self.expr(otherwise);
+                }
+                self.text(")");
+            }
+            ExprKind::While { cond, body } => {
+                self.text("(while ");
+                self.expr(cond);
+                self.text(" ");
+                self.block(body);
+                self.text(")");
+            }
+            ExprKind::Block(block) => self.block(block),
+            ExprKind::Return(value) => self.list("return", value.as_deref()),
+            ExprKind::Break => self.text("break"),
+            ExprKind::Continue => self.text("continue"),
+            ExprKind::Error => self.text("error"),
+        }
+    }
+}

@@ -10,3 +10,6 @@ workspace = true
 [dependencies]
 crust_diagnostics.workspace = true
 crust_source.workspace = true
+
+[dev-dependencies]
+insta.workspace = true

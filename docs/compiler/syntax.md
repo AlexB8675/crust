@@ -1,0 +1,92 @@
+# Syntax (`crust_syntax`)
+
+## Purpose
+
+Turns text into a syntax tree. The lexer splits the text into tokens, and the parser arranges them into a
+tree that mirrors the source. Names and types mean nothing yet.
+
+## Data structures
+
+| Type | What it is |
+|---|---|
+| `Token`, `TokenKind` | One word or symbol, where it is, and whether it starts a line. |
+| `PrimitiveType` | The built-in types. The lexer uses it to check number suffixes. |
+| `ast::File` | The items of a file: functions, `extern` blocks, and `Error` where one couldn't be read. |
+| `ast::Expr` | An expression with a `NodeId`, a kind and a span. |
+| `NodeId` | A number for every expression, `let` and parameter, unique in its file. Name resolution uses it as a key. |
+
+## Invariants
+
+- Every file gives a complete tree, however broken it is. A part that couldn't be read is an `Error` node,
+  and later stages stay quiet about those.
+- The token list always ends in `Eof`, and the parser never moves past it.
+- No tree is higher than `MAX_DEPTH` (2,000). Later stages can therefore walk it recursively, as long as
+  they run inside `with_deep_stack`.
+- A function whose parameters or return type have a syntax error is marked `signature_is_broken`, because
+  its parameter list may be incomplete.
+
+## Algorithms
+
+**Lexing** is one pass over the text. Keywords and symbols are matched as whole strings, longest first.
+
+**Parsing** is recursive descent for items and statements, and precedence climbing for operators. It never
+goes back over tokens it has read, so a correct file takes time proportional to its length.
+
+**Depth.** `nested` counts how deep the recursion is, and `grow` counts how high the tree has become where
+a loop builds it, as in `a + b + c`. Their sum is checked, so many long chains inside each other are caught
+too. Past the limit, the rest of the function body is skipped with a single E0105.
+
+### Precedence
+
+From tightest to loosest. Operators in one row group from left to right, except assignment.
+
+| Operators | |
+|---|---|
+| `f()` | |
+| `-x` `!x` | |
+| `as` | |
+| `*` `/` `%` | |
+| `+` `-` | |
+| `<<` `>>` | |
+| `&` | |
+| `^` | |
+| `\|` | |
+| `==` `!=` `<` `<=` `>` `>=` | can't be chained |
+| `&&` | |
+| `\|\|` | |
+| `=` `+=` `-=` … | group from right to left |
+
+### Recovery
+
+The goal is one error per mistake.
+
+1. **Nothing is reported twice at the same token**, or at a token the lexer already reported.
+2. **A forgotten `;`** is reported just after the previous token, and parsing continues as if it were
+   there. This applies when the next token starts a line or a statement.
+3. **Brackets.** When something unexpected is inside brackets, the parser looks up the partner of the
+   opening one. If it exists, parsing continues after it. If not, the opening bracket is reported as never
+   closed, and parsing continues where it is. `}` is trusted more than `)`: it closes any `(` left open
+   inside its block.
+4. **A forgotten comma** between parameters or arguments doesn't lose the one after it.
+5. **Anything else** skips to the next `;`, `}`, `fn`, `pub` or `extern`, or to a `let` that starts a line,
+   jumping over whole bracket pairs.
+
+The partners of all brackets are found in one pass, at the first error that needs them, so recovery is
+linear too.
+
+## Printer
+
+`crust check --dump=ast` prints one item per line as nested lists. The value of a block is marked `tail`.
+
+## Example
+
+```crust
+fn half(n: i32) -> i32 {
+    let two = 2;
+    n / two
+}
+```
+
+```
+(fn half ((n i32)) i32 (block (let two 2) (tail (/ n two))))
+```

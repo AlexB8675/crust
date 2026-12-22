@@ -2,10 +2,15 @@
 //!
 //! See `docs/compiler/syntax.md`.
 
+pub mod ast;
 mod lexer;
+mod parser;
 mod primitive;
+mod print;
 mod token;
 
 pub use lexer::lex;
+pub use parser::{MAX_DEPTH, parse, with_deep_stack};
 pub use primitive::{PrimitiveType, primitive};
+pub use print::print_ast;
 pub use token::{Token, TokenKind};

@@ -1,0 +1,122 @@
+//! Turns tokens into a syntax tree, and recovers from mistakes so one run shows them all.
+//!
+//! Every parsing function returns a node even when the source is wrong, so the tree is always complete.
+//! `recovery` holds the rules for reporting a mistake and finding the place to continue from.
+
+mod expressions;
+mod items;
+mod recovery;
+mod statements;
+#[cfg(test)]
+mod tests;
+
+use crust_diagnostics::Diagnostics;
+use crust_source::{Ident, Interner, Span};
+
+use crate::ast::{File, NodeId};
+use crate::token::{Token, TokenKind};
+use recovery::Recovery;
+
+/// The highest tree the parser builds. Anything higher is an error, so that later stages can walk
+/// the tree recursively. They need [`with_deep_stack`] for it.
+pub const MAX_DEPTH: u32 = 2_000;
+
+const DEEP_STACK_BYTES: usize = 256 * 1024 * 1024;
+
+/// Runs `work` on a thread with enough stack for a tree of [`MAX_DEPTH`].
+pub fn with_deep_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new().stack_size(DEEP_STACK_BYTES).spawn_scoped(scope, work);
+        let result = thread.expect("the system can't start a thread").join();
+        result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+/// Parses the tokens of one file. `tokens` must come from [`lex`](crate::lex).
+pub fn parse(tokens: &[Token], names: &Interner, out: &mut Diagnostics) -> File {
+    let mut parser = Parser {
+        tokens,
+        position: 0,
+        names,
+        out,
+        node_count: 0,
+        depth: 0,
+        height: 0,
+        recovery: Recovery::default(),
+    };
+    let items = parser.items();
+    File { items, node_count: parser.node_count }
+}
+
+struct Parser<'a> {
+    tokens: &'a [Token],
+    /// The index of the next token.
+    position: usize,
+    names: &'a Interner,
+    out: &'a mut Diagnostics,
+    node_count: u32,
+    /// How many expressions we are inside of.
+    depth: u32,
+    /// The height of the highest finished tree inside the current expression.
+    height: u32,
+    recovery: Recovery,
+}
+
+impl Parser<'_> {
+    fn peek(&self) -> Token {
+        // The last token is always `Eof`, and nothing moves past it.
+        self.tokens[self.position]
+    }
+
+    fn at(&self, kind: TokenKind) -> bool {
+        self.peek().kind == kind
+    }
+
+    /// Moves past the next token and returns it.
+    fn advance(&mut self) -> Token {
+        let token = self.peek();
+        if token.kind != TokenKind::Eof {
+            self.position += 1;
+        }
+        token
+    }
+
+    fn eat(&mut self, kind: TokenKind) -> bool {
+        let found = self.at(kind);
+        if found {
+            self.advance();
+        }
+        found
+    }
+
+    /// Moves past a token that must be here, or reports that it is missing.
+    fn expect(&mut self, kind: TokenKind) -> bool {
+        let found = self.eat(kind);
+        if !found {
+            self.unexpected(&kind.describe(self.names));
+        }
+        found
+    }
+
+    /// Reads a name. `what` says what it is for: "a function name".
+    fn name(&mut self, what: &str) -> Option<Ident> {
+        let token = self.peek();
+        if let TokenKind::Ident(name) = token.kind {
+            self.advance();
+            return Some(Ident { name, span: token.span });
+        }
+        self.unexpected(what);
+        None
+    }
+
+    fn node(&mut self) -> NodeId {
+        self.node_count += 1;
+        crust_source::Id::from_index(self.node_count as usize - 1)
+    }
+
+    /// The span from `start` to the end of the last token read.
+    fn span_from(&self, start: Span) -> Span {
+        let last = self.tokens[self.position.saturating_sub(1)].span;
+        if last.end < start.end { start } else { start.to(last) }
+    }
+}

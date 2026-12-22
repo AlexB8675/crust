@@ -1,0 +1,7 @@
+---
+source: compiler/crust_syntax/src/parser/tests.rs
+expression: "tree(include_str!(\"../../../../tests/run/sum.crust\"))"
+---
+(extern "C" (fn putchar ((c i32)) i32))
+(fn sum_to ((n i32)) i32 (block (let mut total 0) (let mut i 1) (while (<= i n) (block (+= total i) (+= i 1))) (tail total)))
+(fn main () i32 (block (call putchar 79) (tail (+ (call sum_to 8) 6))))

@@ -1,0 +1,18 @@
+extern "C" {
+    fn putchar(c: i32) -> i32;
+}
+
+fn sum_to(n: i32) -> i32 {
+    let mut total = 0;
+    let mut i = 1;
+    while i <= n {
+        total += i;
+        i += 1;
+    }
+    total
+}
+
+fn main() -> i32 {
+    putchar(79);
+    sum_to(8) + 6
+}

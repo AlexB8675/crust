@@ -1,0 +1,153 @@
+//! Functions and `extern` blocks.
+
+use super::Parser;
+use super::recovery::starts_item;
+use crate::ast::{Block, ExternBlock, FnItem, Item, Param, TypeExpr};
+use crate::token::TokenKind;
+
+impl Parser<'_> {
+    pub(super) fn items(&mut self) -> Vec<Item> {
+        let mut items = Vec::new();
+        while !self.at(TokenKind::Eof) {
+            let start = self.peek().span;
+            let item = match self.peek().kind {
+                TokenKind::Extern => Some(Item::Extern(self.extern_block())),
+                kind if starts_item(kind) => self.function(false).map(Item::Fn),
+                _ => {
+                    self.unexpected("`fn`, `pub` or `extern`");
+                    None
+                }
+            };
+            items.push(item.unwrap_or_else(|| {
+                self.skip_to_item();
+                Item::Error(self.span_from(start))
+            }));
+        }
+        items
+    }
+
+    fn extern_block(&mut self) -> ExternBlock {
+        let start = self.advance().span;
+        match self.peek().kind {
+            TokenKind::Str(abi) if self.names.get(abi) == "C" => _ = self.advance(),
+            found => {
+                self.unexpected_with_help("`\"C\"`", Some("write `extern \"C\" { … }`"));
+                if matches!(found, TokenKind::Str(_)) {
+                    self.advance();
+                }
+            }
+        }
+        let mut fns = Vec::new();
+        let open = self.position;
+        if self.expect(TokenKind::LeftBrace) {
+            while matches!(self.peek().kind, TokenKind::Fn | TokenKind::Pub) {
+                match self.function(true) {
+                    Some(function) => fns.push(function),
+                    None => self.skip_statement(),
+                }
+            }
+            self.close(open, "`fn` or `}`");
+        }
+        ExternBlock { fns, span: self.span_from(start) }
+    }
+
+    /// Reads a function, or returns `None` when it has no name.
+    fn function(&mut self, is_extern: bool) -> Option<FnItem> {
+        let start = self.peek().span;
+        let is_pub = self.eat(TokenKind::Pub);
+        if !self.expect(TokenKind::Fn) {
+            return None;
+        }
+        let name = self.name("a function name")?;
+
+        let errors_before = self.recovery.count;
+        let open = self.position;
+        let params = if self.expect(TokenKind::LeftParen) {
+            self.list(open, "a parameter", |kind| matches!(kind, TokenKind::Ident(_)), Self::param)
+        } else {
+            Vec::new()
+        };
+        let ret = self.eat(TokenKind::Arrow).then(|| self.ty());
+        let signature_is_broken = self.recovery.count > errors_before;
+
+        let body = if is_extern { self.no_body() } else { Some(self.body()) };
+        let span = self.span_from(start);
+        Some(FnItem { is_pub, name, params, ret, body, signature_is_broken, span })
+    }
+
+    fn body(&mut self) -> Block {
+        if self.at(TokenKind::Semicolon) {
+            let help = "only functions in an `extern \"C\"` block have no body";
+            self.unexpected_with_help("`{`", Some(help));
+            self.advance();
+            return self.missing_block();
+        }
+        self.recovery.body = self.position;
+        let body = self.block();
+        if std::mem::take(&mut self.recovery.gave_up) {
+            self.eat(TokenKind::RightBrace);
+        }
+        body
+    }
+
+    /// Reads the `;` that ends a function in an `extern` block.
+    fn no_body(&mut self) -> Option<Block> {
+        if self.at(TokenKind::LeftBrace) {
+            self.unexpected_with_help("`;`", Some("functions in an `extern` block have no body"));
+            let open = self.position;
+            self.advance();
+            self.close(open, "`}`");
+        } else {
+            self.end_statement();
+        }
+        None
+    }
+
+    fn param(&mut self) -> Param {
+        let id = self.node();
+        let token = self.advance();
+        let TokenKind::Ident(name) = token.kind else { unreachable!("`list` checked for a name") };
+        self.expect(TokenKind::Colon);
+        Param { id, name: crust_source::Ident { name, span: token.span }, ty: self.ty() }
+    }
+
+    pub(super) fn ty(&mut self) -> TypeExpr {
+        let start = self.position;
+        if self.eat(TokenKind::LeftParen) {
+            self.close(start, "`)`");
+            return TypeExpr::Unit(self.span_from(self.tokens[start].span));
+        }
+        match self.name("a type") {
+            Some(name) => TypeExpr::Name(name),
+            None => TypeExpr::Error(self.peek().span),
+        }
+    }
+
+    /// Reads items separated by commas, up to the partner of the bracket at `open`.
+    ///
+    /// `starts` says which tokens can start an item, and `item` reads one that does.
+    pub(super) fn list<T>(
+        &mut self,
+        open: usize,
+        what: &str,
+        starts: impl Fn(TokenKind) -> bool,
+        mut item: impl FnMut(&mut Self) -> T,
+    ) -> Vec<T> {
+        let mut items = Vec::new();
+        let mut expected = format!("{what} or `)`");
+        while starts(self.peek().kind) {
+            items.push(item(self));
+            if self.eat(TokenKind::Comma) {
+                continue;
+            }
+            expected = "`,` or `)`".into();
+            let is_forgotten_comma = starts(self.peek().kind) && !self.has_error_here();
+            if !is_forgotten_comma || self.partner(open).is_none() {
+                break;
+            }
+            self.unexpected(&expected);
+        }
+        self.close(open, &expected);
+        items
+    }
+}

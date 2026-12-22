@@ -1,0 +1,236 @@
+use crust_diagnostics::Code::*;
+use crust_diagnostics::{Code, Diagnostic, Diagnostics};
+use crust_source::{Interner, SourceMap};
+
+use crate::ast::{File, Item};
+use crate::{lex, parse, print_ast, with_deep_stack};
+
+struct Parsed {
+    file: File,
+    tree: String,
+    errors: Vec<Diagnostic>,
+    names: Interner,
+}
+
+fn parsed(source: &str) -> Parsed {
+    let (mut sources, mut names, mut out) =
+        (SourceMap::default(), Interner::default(), Diagnostics::default());
+    let id = sources.add("test.crust".into(), source.into());
+    let tokens = lex(id, &sources, &mut names, &mut out);
+    let file = parse(&tokens, &names, &mut out);
+    Parsed { tree: print_ast(&file, &names), file, errors: out.into_sorted(), names }
+}
+
+fn codes(source: &str) -> Vec<Code> {
+    with_deep_stack(|| parsed(source).errors.iter().map(|error| error.code).collect())
+}
+
+/// The tree of a file without mistakes.
+fn tree(source: &str) -> String {
+    let parsed = parsed(source);
+    assert!(parsed.errors.is_empty(), "{source}: {:?}", parsed.errors);
+    parsed.tree
+}
+
+/// The tree of a single expression.
+fn expr(source: &str) -> String {
+    let tree = tree(&format!("fn f() {{ {source} }}"));
+    tree.trim_end().strip_prefix("(fn f () (block (tail ").unwrap().strip_suffix(")))").unwrap().into()
+}
+
+/// The names of the functions that ended up in the tree.
+fn functions(source: &str) -> Vec<String> {
+    let parsed = parsed(source);
+    let name = |item: &Item| match item {
+        Item::Fn(function) => Some(parsed.names.get(function.name.name).to_string()),
+        _ => None,
+    };
+    parsed.file.items.iter().filter_map(name).collect()
+}
+
+#[test]
+fn precedence() {
+    for (source, want) in [
+        ("1 + 2 * 3", "(+ 1 (* 2 3))"),
+        ("1 - 2 - 3", "(- (- 1 2) 3)"),
+        ("-a as i64 * b", "(* (as (neg a) i64) b)"),
+        ("a | b & c == d", "(== (| a (& b c)) d)"),
+        ("a || b && !c", "(or a (and b (not c)))"),
+        ("a = b += 1", "(= a (+= b 1))"),
+        ("a << 1 + 2", "(<< a (+ 1 2))"),
+        ("a ^ b | c & d ^ e", "(| (^ a b) (^ (& c d) e))"),
+        ("(1 + 2) * 3", "(* (+ 1 2) 3)"),
+        ("-f(1, 2)(3,)", "(neg (call (call f 1 2) 3))"),
+        ("(a < b) == (c < d)", "(== (< a b) (< c d))"),
+        ("return a + 1", "(return (+ a 1))"),
+        ("0xffu8 + 1.5f32", "(+ 255u8 1.5f32)"),
+    ] {
+        assert_eq!(expr(source), want);
+    }
+}
+
+#[test]
+fn if_and_blocks_are_expressions() {
+    assert_eq!(expr("1 + if a { 2 } else { 3 }"), "(+ 1 (if a (block (tail 2)) (block (tail 3))))");
+    assert_eq!(expr("if a { } else if b { }"), "(if a (block) (if b (block)))");
+    assert_eq!(expr("{ let x: i32; x }"), "(block (let x (type i32)) (tail x))");
+}
+
+#[test]
+fn a_block_at_the_start_of_a_statement_ends_it() {
+    assert_eq!(tree("fn f() { if a { } -1 }"), "(fn f () (block (if a (block)) (tail (neg 1))))\n");
+    assert_eq!(tree("fn f() { while a { } (b) }"), "(fn f () (block (while a (block)) (tail b)))\n");
+}
+
+#[test]
+fn block_like_statements_need_no_semicolon() {
+    assert_eq!(codes("fn f() { if a { } while b { } { } c }"), []);
+    assert_eq!(codes("fn f() { if a { }; ; c; }"), []);
+}
+
+#[test]
+fn sample_program_snapshot() {
+    insta::assert_snapshot!(tree(include_str!("../../../../tests/run/sum.crust")));
+}
+
+#[test]
+fn one_mistake_one_error() {
+    for (source, want) in [
+        ("fn f() { let x = 1 let y = 2; }", vec![E0101]),
+        ("fn f() { let = 1; let y = ; } fn g() { 1 + }", vec![E0100, E0100, E0100]),
+        ("fn f( { } fn g() { }", vec![E0102]),
+        ("fn f() { (1 + 2; }", vec![E0102]),
+        ("fn f() { a < b < c; }", vec![E0103]),
+        ("fn f() { a < b == c > d; }", vec![E0103]),
+        ("struct X { a: i32 } fn g() { }", vec![E0100]),
+        ("fn f() { a b c; d; }", vec![E0100]),
+        ("fn f() { g(1 2); g(1; }", vec![E0100, E0102]),
+        ("fn f() { g(1, *, 3); }", vec![E0100]),
+        ("fn f(a i32, b: i32) -> { }", vec![E0100, E0100]),
+        ("fn f() { if a b { c d } else { e; } }", vec![E0100, E0100]),
+        ("fn f() { if { 1 }", vec![E0100]),
+        ("fn f() { ) ] else }", vec![E0100]),
+        ("fn f() { } } fn g() { }", vec![E0100]),
+        ("fn f(); fn g() { }", vec![E0100]),
+        ("fn (a: i32) { } fn g() { }", vec![E0100]),
+        ("extern \"C\" { fn a() fn b() { } }", vec![E0101, E0100]),
+        ("extern { fn a(); }", vec![E0100]),
+        ("fn", vec![E0100]),
+        ("", vec![]),
+    ] {
+        assert_eq!(codes(source), want, "{source}");
+    }
+}
+
+#[test]
+fn an_invalid_token_is_reported_only_once() {
+    for source in [
+        "fn f() { let x = 0b12; }",
+        "fn f() { a § b; }",
+        "fn f() { let § = 1; }",
+        "fn f(§) { }",
+        "§ fn f() { }",
+    ] {
+        assert_eq!(codes(source).len(), 1, "{source}");
+    }
+}
+
+#[test]
+fn a_missing_semicolon_is_marked_after_the_previous_token() {
+    let errors = parsed("fn f() {\n    let x = 1\n    let y = 2;\n}").errors;
+    assert_eq!((errors[0].primary.span.start, errors[0].primary.span.end), (22, 22));
+    assert_eq!(errors[0].message, "missing `;`");
+}
+
+#[test]
+fn an_unclosed_bracket_shows_both_ends() {
+    let errors = parsed("fn f() { (1 + 2; }").errors;
+    assert_eq!(errors[0].primary.span.start, 9);
+    assert_eq!(errors[0].primary.text, "never closed");
+    assert_eq!(
+        (errors[0].secondary[0].span.start, errors[0].secondary[0].text.as_str()),
+        (15, "expected `)` before this")
+    );
+
+    let errors = parsed("fn f() {\n    a;\n\nfn g() { }").errors;
+    assert_eq!((errors.len(), errors[0].code, errors[0].primary.span.start), (1, E0102, 7));
+}
+
+#[test]
+fn code_after_a_broken_function_is_still_parsed() {
+    assert_eq!(functions("fn f( { } fn g() { }"), ["f", "g"]);
+    assert_eq!(functions("fn f() { let x = (1 { ; ] } } fn g() { }"), ["f", "g"]);
+    assert_eq!(functions("struct X { a: i32 } fn g() { }"), ["g"]);
+}
+
+#[test]
+fn code_after_a_broken_statement_is_still_parsed() {
+    assert_eq!(
+        parsed("fn f() { let x =\n let y = 2; y }").tree,
+        "(fn f () (block (let x error) (let y 2) (tail y)))\n"
+    );
+    assert_eq!(
+        parsed("fn f(a: i32 b: i32) { }").tree,
+        "(fn f ((a i32) (b i32)) (block))\n",
+        "a missing comma doesn't lose the next parameter"
+    );
+}
+
+#[test]
+fn only_a_function_with_a_broken_signature_is_marked() {
+    let broken = |source: &str| match &parsed(source).file.items[0] {
+        Item::Fn(function) => function.signature_is_broken,
+        _ => panic!("{source}"),
+    };
+    assert!(broken("fn f( { }"));
+    assert!(broken("fn f(a: §) { }"));
+    assert!(!broken("fn f() { 1 + }"));
+}
+
+#[test]
+fn deep_nesting_is_an_error_not_a_crash() {
+    let parentheses = |deep| codes(&format!("fn f() {{ {}1{} }}", "(".repeat(deep), ")".repeat(deep)));
+    assert_eq!(parentheses(100_000), [E0105]);
+    assert_eq!(parentheses(1_900), []);
+
+    let deep = 5_000;
+    let nested = |open: &str, middle: &str, close: &str| {
+        codes(&format!("fn f() {{ {}{middle}{} }} fn g() {{ 1 + }}", open.repeat(deep), close.repeat(deep)))
+    };
+    for (open, middle, close) in [
+        ("(", "1", ")"),
+        ("{", "1", "}"),
+        ("-", "1", ""),
+        ("a = ", "1", ""),
+        ("1 + ", "1", ""),
+        ("", "1", " as i32"),
+        ("", "f", "()"),
+        ("f(", "1", ")"),
+        ("if a { } else ", "{ }", ""),
+        ("if a { ", "1", " }"),
+        ("return ", "1", ""),
+    ] {
+        assert_eq!(nested(open, middle, close), [E0105, E0100], "{open}{middle}{close}");
+    }
+    let sum = |terms| codes(&format!("fn f() {{ {} }}", vec!["1"; terms].join("+")));
+    assert_eq!(sum(5_000), [E0105]);
+    assert_eq!(sum(1_500), []);
+}
+
+#[test]
+fn long_chains_inside_deep_nesting_add_up() {
+    // Each level is shallow on its own, but the finished tree would be 10,000 levels high.
+    let level = " + 1".repeat(100);
+    let source = format!("fn f() {{ {}1{} }}", "(".repeat(100), format!("{level})").repeat(100));
+    assert_eq!(codes(&source), [E0105]);
+}
+
+#[test]
+fn many_mistakes_take_linear_time() {
+    for garbage in ["( ; ] ", "f ( 1 ; ", "{ ( } ) ", "let x = ( { ; } "] {
+        let source = format!("fn f() {{ {} }}", garbage.repeat(20_000));
+        let start = std::time::Instant::now();
+        assert!(!codes(&source).is_empty());
+        assert!(start.elapsed().as_secs() < 5, "{garbage}: took {:?}", start.elapsed());
+    }
+}
