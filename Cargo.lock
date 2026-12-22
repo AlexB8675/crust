@@ -33,6 +33,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "crust_expand"
+version = "0.1.0"
+dependencies = [
+ "crust_diagnostics",
+ "crust_source",
+ "crust_syntax",
+]
+
+[[package]]
+name = "crust_resolve"
+version = "0.1.0"
+dependencies = [
+ "crust_diagnostics",
+ "crust_source",
+ "crust_syntax",
+ "rustc-hash",
+]
+
+[[package]]
 name = "crust_source"
 version = "0.1.0"
 dependencies = [

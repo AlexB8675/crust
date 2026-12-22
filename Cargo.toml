@@ -15,6 +15,9 @@ all = { level = "warn", priority = -1 }
 
 [workspace.dependencies]
 crust_diagnostics = { path = "compiler/crust_diagnostics" }
+crust_expand = { path = "compiler/crust_expand" }
+crust_resolve = { path = "compiler/crust_resolve" }
 crust_source = { path = "compiler/crust_source" }
+crust_syntax = { path = "compiler/crust_syntax" }
 insta = "1.49.0"
 rustc-hash = "2.1.5"

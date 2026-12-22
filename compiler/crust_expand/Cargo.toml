@@ -1,0 +1,13 @@
+[package]
+name = "crust_expand"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+crust_diagnostics.workspace = true
+crust_source.workspace = true
+crust_syntax.workspace = true
