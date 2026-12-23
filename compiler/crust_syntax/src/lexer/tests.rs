@@ -233,6 +233,9 @@ fn invalid_escapes_say_what_is_wrong() {
         (r#""\xe9""#, r"`\xe9` is too large", r"`\x` goes up to `\x7f`; write `\u{e9}`"),
         (r#""\u00e9""#, r"`\u` needs a hexadecimal number in braces", r"write it as in `\u{e9}`"),
         (r#""\u{}""#, r"`\u` needs a hexadecimal number in braces", r"write it as in `\u{e9}`"),
+        (r"'\u{e9'; }", r"`\u` needs a hexadecimal number in braces", r"write it as in `\u{e9}`"),
+        (r"'\u{e9';", r"`\u` needs a hexadecimal number in braces", r"write it as in `\u{e9}`"),
+        (r"'\u{x}'", r"`\u` needs a hexadecimal number in braces", r"write it as in `\u{e9}`"),
         (
             r#""\u{110000}""#,
             r"`\u{110000}` isn't a character",
@@ -285,6 +288,8 @@ fn text_and_characters_that_are_not_closed() {
         ("'outer: x", "'outer : x", "write text in double quotes"),
         ("'\nx", "' x", add_single),
         ("'\\", "'\\", add_single),
+        (r"c = '\u{e9; }", r"c = '\u{e9 ; }", add_single),
+        ("f(c\"abc);\nx", "f ( c\"abc ) ; x", add_double),
     ] {
         let lexed = lexed(source);
         assert_eq!(lexed.text, text, "{source}");

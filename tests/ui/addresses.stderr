@@ -46,28 +46,36 @@ error[E0316]: this points to a value that is gone after this statement
    |
    = help: store the value in a variable first, and take the address of that
 
-error[E0100]: expected an expression, found `mut`
-  --> addresses.crust:17:14
+error[E0316]: this points to a value that is gone after this statement
+  --> addresses.crust:15:20
    |
-17 |     let s = &mut y;
+15 |     let through = &(&[1, 2])[0];
+   |                    ^^^^^^^^^ address of a temporary value
+   |
+   = help: store the value in a variable first, and take the address of that
+
+error[E0100]: expected an expression, found `mut`
+  --> addresses.crust:19:14
+   |
+19 |     let s = &mut y;
    |              ^^^
    |
    = help: write `&x`; it can change `x` if that is declared with `let mut`
 
 error[E0316]: this points to a value that is gone after this statement
-  --> addresses.crust:21:24
+  --> addresses.crust:23:24
    |
-21 |     if a == 0 { return &0; }
+23 |     if a == 0 { return &0; }
    |                        ^^ address of a temporary value
    |
    = help: store the value in a variable first, and take the address of that
 
 error[E0316]: this points to a value that is gone after this statement
-  --> addresses.crust:22:5
+  --> addresses.crust:24:5
    |
-22 |     &(a + 1)
+24 |     &(a + 1)
    |     ^^^^^^^^ address of a temporary value
    |
    = help: store the value in a variable first, and take the address of that
 
-9 errors
+10 errors

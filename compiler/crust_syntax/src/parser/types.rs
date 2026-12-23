@@ -49,11 +49,7 @@ impl Parser<'_> {
                     self.unexpected_with_help("a type", Some(help));
                     self.advance();
                 }
-                if self.at(TokenKind::LeftBracket) {
-                    return self.bracketed(Some((mutable, token.span)));
-                }
-                let to = Box::new(self.ty());
-                TypeExpr::Pointer { mutable, span: token.span.to(to.span()), to }
+                self.pointer_to(mutable, token.span)
             }
             TokenKind::LeftBracket => {
                 self.position = start;
@@ -70,15 +66,23 @@ impl Parser<'_> {
                 // The rest of the program is checked as if a pointer had been written.
                 self.advance();
                 let mutable = self.eat(TokenKind::Mut);
-                let to = Box::new(self.ty());
-                let span = token.span.to(to.span());
-                let pointer = TypeExpr::Pointer { mutable, to, span };
+                let pointer = self.pointer_to(mutable, token.span);
+                let span = pointer.span();
                 match kind {
                     TokenKind::AndAnd => TypeExpr::Pointer { mutable: false, to: Box::new(pointer), span },
                     _ => pointer,
                 }
             }
         }
+    }
+
+    /// Reads the rest of a pointer or a slice, which starts with its `*` at `star`.
+    fn pointer_to(&mut self, mutable: bool, star: Span) -> TypeExpr {
+        if self.at(TokenKind::LeftBracket) {
+            return self.bracketed(Some((mutable, star)));
+        }
+        let to = Box::new(self.ty());
+        TypeExpr::Pointer { mutable, span: star.to(to.span()), to }
     }
 
     /// Reads `[T]` or `[T; 3]`. `pointer` is what stands in front of it: whether it is mutable, and its `*`.

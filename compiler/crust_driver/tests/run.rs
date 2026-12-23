@@ -21,7 +21,7 @@ fn problem(source: &Path, build: &str) -> Option<String> {
     };
 
     let name = source.file_stem().unwrap().to_str().unwrap();
-    let exe = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("run-{name}-{build}.exe"));
+    let exe = common::output_folder().join(format!("run-{name}-{build}.exe"));
     let mut args = vec!["run".as_ref(), source.as_os_str(), "-o".as_ref(), exe.as_os_str()];
     if build == "release" {
         args.push("--release".as_ref());
@@ -43,6 +43,7 @@ fn problem(source: &Path, build: &str) -> Option<String> {
 #[test]
 fn programs_do_what_their_comments_say() {
     let sources = common::sources("run");
+    std::fs::create_dir_all(common::output_folder()).unwrap();
     let runs: Vec<_> = sources.iter().flat_map(|source| [(source, "debug"), (source, "release")]).collect();
     let problems: Vec<_> = std::thread::scope(|scope| {
         let running: Vec<_> =

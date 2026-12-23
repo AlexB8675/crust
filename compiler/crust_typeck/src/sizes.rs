@@ -45,6 +45,9 @@ pub(crate) fn check_sizes(program: &Program, typed: &Typed, names: &Interner, ou
         }
         for (id, expr) in body.exprs.iter_enumerated() {
             checker.find(types.exprs[id], expr.span);
+            if let Some(pointer) = types.array_pointers.get(&id) {
+                checker.find(*pointer, expr.span);
+            }
         }
     }
 }

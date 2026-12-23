@@ -506,11 +506,16 @@ fn lengths_are_numbers_for_now() {
         "fn f(n: usize) { [0; n]; }",
         "fn f(a: [i32; 2 + 2]) { }",
         "fn f(a: *[[i32; 1.5]]) { }",
-        "struct S([i32; 3u8]);",
         "fn f() { [0; -1]; }",
-        "fn f() { [0; 18446744073709551616]; }",
     ] {
         assert_eq!(codes(source), [E0310], "{source}");
+    }
+    for (source, message, help) in [
+        ("struct S([i32; 3u8]);", "the length of an array must be a `usize`", Some("write `3`")),
+        ("fn f() { [0; 18446744073709551616]; }", "`18446744073709551616` is too large for a length", None),
+    ] {
+        let error = errors(source).remove(0);
+        assert_eq!((error.code, &*error.message, error.help.as_deref()), (E0310, message, help), "{source}");
     }
     // What is wrong with these has been reported.
     assert_eq!(codes("fn f() { [0; n]; }"), [E0200]);

@@ -14,6 +14,8 @@ fn lengths(n: usize) {
     let c: [i32; -1];
     let d: [i32; 2.0];
     let e: [i32];
+    let e = [0; 3u8];
+    let e: &[i32];
     let f: [u8; 3000000000];
 }
 

@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use crust_diagnostics::{Code, Diagnostic};
-use crust_source::Span;
+use crust_source::{Span, Symbol};
 
 use super::{Lexer, is_name_part};
 use crate::token::TokenKind;
@@ -17,7 +17,7 @@ impl<'a> Lexer<'a> {
         let start = self.position;
         self.position += 1;
         let Some(text) = self.quoted_text(start) else {
-            return self.text_not_closed(start);
+            return TokenKind::Str(self.text_not_closed(start, start));
         };
         TokenKind::Str(self.names.intern(&text))
     }
@@ -27,7 +27,7 @@ impl<'a> Lexer<'a> {
         let start = self.position;
         self.position += 2;
         let Some(text) = self.quoted_text(start + 1) else {
-            return self.text_not_closed(start + 1);
+            return TokenKind::CStr(self.text_not_closed(start, start + 1));
         };
         if text.contains('\0') {
             let message = "text for C can't contain a zero";
@@ -62,16 +62,16 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// Reports the text that starts at `quote` and goes on to the end of the line. Brackets and punctuation there
-    /// are taken as code, as in `extern "C {`.
-    fn text_not_closed(&mut self, quote: usize) -> TokenKind {
+    /// Reports the text that has its first quote at `quote` and goes on to the end of the line, and returns what
+    /// belongs to it. Brackets and punctuation at the end are taken as code, as in `extern "C {`.
+    fn text_not_closed(&mut self, start: usize, quote: usize) -> Symbol {
         let content = &self.text[quote + 1..self.position];
         if let Some(length) = length_over_lines(content, self.rest()) {
             let message = "a text must end on the line where it starts";
             let help = r"end the line with a `\` to go on in the next one, and write `\n` for a line break";
-            self.out.push(Diagnostic::error(Code::E0002, self.span_from(quote), message).help(help));
+            self.out.push(Diagnostic::error(Code::E0002, self.span_from(start), message).help(help));
             self.position += length;
-            return TokenKind::Str(self.names.intern(content));
+            return self.names.intern(content);
         }
         let backslashes = content.trim_end_matches([' ', '\t']).bytes().rev().take_while(|b| *b == b'\\');
         let is_continued = backslashes.count() % 2 == 1;
@@ -84,9 +84,9 @@ impl<'a> Lexer<'a> {
         } else {
             "add `\"` at the end"
         };
-        let span = self.span_from(quote);
+        let span = self.span_from(start);
         self.out.push(Diagnostic::error(Code::E0002, span, "this text is never closed").help(help));
-        TokenKind::Str(self.names.intern(content))
+        self.names.intern(content)
     }
 
     /// Reads a character in single quotes.
@@ -217,11 +217,15 @@ fn character_length(line: &str) -> Option<usize> {
     }
 }
 
-/// The length of the character or escape at the start of a line.
+/// The length of the character or escape at the start of a line. The `}` of an escape can be missing.
 fn first_length(line: &str) -> usize {
     let mut chars = line.chars();
     match (chars.next(), chars.next()) {
-        (Some('\\'), Some('u')) if line[2..].starts_with('{') => line.find('}').map_or(2, |end| end + 1),
+        (Some('\\'), Some('u')) if line[2..].starts_with('{') => {
+            let is_end = |c: char| !c.is_alphanumeric() && c != '_';
+            let end = line[3..].find(is_end).map_or(line.len(), |length| 3 + length);
+            end + usize::from(line[end..].starts_with('}'))
+        }
         (Some('\\'), escaped) => 1 + escaped.map_or(0, char::len_utf8),
         (first, _) => first.map_or(0, char::len_utf8),
     }

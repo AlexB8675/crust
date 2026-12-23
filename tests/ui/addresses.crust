@@ -12,6 +12,8 @@ fn f(a: i32, yes: bool, p: *const i32) {
     show(&(a + 1));
     let later: *const i32;
     later = &(a + 2) + 1;
+    let through = &(&[1, 2])[0];
+    let text = (&"abc").as_ptr();
 
     let y = 1;
     let s = &mut y;

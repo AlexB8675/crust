@@ -1,3 +1,9 @@
+
+fn others() {
+    let v: *const u8 = c"text for C;
+    let w = '\u{e9';
+}
+
 extern "C {
     fn putchar(c: i32) -> i32;
 }

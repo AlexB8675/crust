@@ -39,246 +39,262 @@ error[E0100]: this type doesn't say how many values it has
    |
    = help: write `*const […]` or `*[…]` for a slice, or `[…; 3]` for an array with 3 values
 
-error[E0312]: `[u8; 3000000000]` is too large
-  --> arrays.crust:17:12
+error[E0310]: the length of an array must be a `usize`
+  --> arrays.crust:17:17
    |
-17 |     let f: [u8; 3000000000];
+17 |     let e = [0; 3u8];
+   |                 ^^^
+   |
+   = help: write `3`
+
+error[E0100]: expected a type, found `&`
+  --> arrays.crust:18:12
+   |
+18 |     let e: &[i32];
+   |            ^
+   |
+   = help: Crust has pointers instead of references: write `*const T` or `*T`
+
+error[E0312]: `[u8; 3000000000]` is too large
+  --> arrays.crust:19:12
+   |
+19 |     let f: [u8; 3000000000];
    |            ^^^^^^^^^^^^^^^^ a type can have at most 2147483647 bytes
 
 error[E0300]: expected a whole number, found `bool`
-  --> arrays.crust:21:17
+  --> arrays.crust:23:17
    |
-21 |     let a = [1, true, 3];
+23 |     let a = [1, true, 3];
    |              - this is a whole number
    |                 ^^^^ this is `bool`
 
 error[E0304]: the type of this array can't be worked out
-  --> arrays.crust:22:13
+  --> arrays.crust:24:13
    |
-22 |     let b = [];
+24 |     let b = [];
    |             ^^ it has no values
    |
    = help: give it a type, as in `let a: [i32; 0] = [];`
 
 error[E0300]: expected `[i32; 3]`, found `[i32; 2]`
-  --> arrays.crust:23:23
+  --> arrays.crust:25:23
    |
-23 |     let c: [i32; 3] = [1, 2];
+25 |     let c: [i32; 3] = [1, 2];
    |            -------- expected `[i32; 3]` because of this
    |                       ^^^^^^ this is `[i32; 2]`
 
 error[E0300]: expected `i32`, found a number with a decimal point
-  --> arrays.crust:24:27
+  --> arrays.crust:26:27
    |
-24 |     let d: [i32; 2] = [1, 2.5];
+26 |     let d: [i32; 2] = [1, 2.5];
    |            -------- expected `i32` because of this
    |                           ^^^ this is a number with a decimal point
 
 error[E0300]: expected `[i32; 3]`, found a whole number
-  --> arrays.crust:25:23
+  --> arrays.crust:27:23
    |
-25 |     let e: [i32; 3] = 0;
+27 |     let e: [i32; 3] = 0;
    |            -------- expected `[i32; 3]` because of this
    |                       ^ this is a whole number
 
 error[E0300]: expected `Point`, found `(i32, i32)`
-  --> arrays.crust:26:36
+  --> arrays.crust:28:36
    |
-26 |     let f = [Point { x: 1, y: 2 }, (1, 2)];
+28 |     let f = [Point { x: 1, y: 2 }, (1, 2)];
    |              -------------------- this is `Point`
    |                                    ^^^^^^ this is `(i32, i32)`
 
 error[E0300]: expected `usize`, found `i32`
-  --> arrays.crust:30:7
+  --> arrays.crust:32:7
    |
-30 |     a[i];
+32 |     a[i];
    |       ^ this is `i32`
    |
    = help: convert it with `i as usize`
 
 error[E0300]: expected `usize`, found `bool`
-  --> arrays.crust:31:7
+  --> arrays.crust:33:7
    |
-31 |     a[true];
+33 |     a[true];
    |       ^^^^ this is `bool`
 
 error[E0305]: `[]` doesn't work on `i32`
-  --> arrays.crust:32:5
+  --> arrays.crust:34:5
    |
-32 |     a[0][1];
+34 |     a[0][1];
    |     ^^^^ this is `i32`
    |
    = help: `[]` works on arrays, slices and pointers
 
 error[E0305]: `[]` doesn't work on `Point`
-  --> arrays.crust:33:5
+  --> arrays.crust:35:5
    |
-33 |     q[0];
+35 |     q[0];
    |     ^ this is `Point`
    |
    = help: `[]` works on arrays, slices and pointers
 
 error[E0305]: `[]` doesn't work on `i32`
-  --> arrays.crust:34:5
+  --> arrays.crust:36:5
    |
-34 |     i[0];
+36 |     i[0];
    |     ^ this is `i32`
    |
    = help: `[]` works on arrays, slices and pointers
 
 error[E0100]: a range can't be used here
-  --> arrays.crust:35:7
+  --> arrays.crust:37:7
    |
-35 |     a[1..2];
+37 |     a[1..2];
    |       ^^^^
    |
    = help: write `&a[1..3]` for a part of an array, a slice or a text
 
 error[E0100]: a slice always ends before its second number
-  --> arrays.crust:36:8
+  --> arrays.crust:38:8
    |
-36 |     &a[1..=2];
+38 |     &a[1..=2];
    |        ^^^^^
    |
    = help: write `..` and the number after the last one
 
 error[E0305]: a pointer doesn't say where its values end
-  --> arrays.crust:37:6
+  --> arrays.crust:39:6
    |
-37 |     &p[1..];
+39 |     &p[1..];
    |      ^ this is `*i32`
    |
    = help: write where the slice ends, as in `&p[..3]`
 
 error[E0305]: `[..]` doesn't work on `i32`
-  --> arrays.crust:38:6
+  --> arrays.crust:40:6
    |
-38 |     &i[..];
+40 |     &i[..];
    |      ^ this is `i32`
    |
    = help: only arrays, slices, text and pointers have parts
 
 error[E0100]: a range can't be used here
-  --> arrays.crust:39:13
+  --> arrays.crust:41:13
    |
-39 |     let r = 1..2;
+41 |     let r = 1..2;
    |             ^^^^
    |
    = help: write `&a[1..3]` for a part of an array, a slice or a text
 
 error[E0307]: `a` can't be changed
-  --> arrays.crust:40:5
+  --> arrays.crust:42:5
    |
-29 | fn indexes(a: [i32; 3], i: i32, p: *i32, q: Point) {
+31 | fn indexes(a: [i32; 3], i: i32, p: *i32, q: Point) {
    |            - a parameter
-40 |     a[0] = 1;
+42 |     a[0] = 1;
    |     ^^^^ changed here
    |
    = help: copy it first: `let mut a = a;`
 
 error[E0305]: `==` doesn't work on `[i32; 3]`
-  --> arrays.crust:41:5
+  --> arrays.crust:43:5
    |
-41 |     a == a;
+43 |     a == a;
    |     ^ this is `[i32; 3]`
    |
    = help: `==` works on numbers, characters, text, pointers and `bool`
 
 error[E0311]: `[i32; 3]` has no field `len`
-  --> arrays.crust:42:7
+  --> arrays.crust:44:7
    |
-42 |     a.len;
+44 |     a.len;
    |       ^^^
    |
    = help: call it with `len()`
 
 error[E0311]: `[i32; 3]` has no method `size`
-  --> arrays.crust:43:7
+  --> arrays.crust:45:7
    |
-43 |     a.size();
+45 |     a.size();
    |       ^^^^
    |
    = help: it has `len()`, `as_ptr()` and `get_unchecked()`
 
 error[E0311]: `[i32; 3]` has no method `push`
-  --> arrays.crust:44:7
+  --> arrays.crust:46:7
    |
-44 |     a.push(4);
+46 |     a.push(4);
    |       ^^^^
    |
    = help: it has `len()`, `as_ptr()` and `get_unchecked()`
 
 error[E0301]: `get_unchecked` takes 1 argument, but 0 were given
-  --> arrays.crust:45:5
+  --> arrays.crust:47:5
    |
-45 |     a.get_unchecked();
+47 |     a.get_unchecked();
    |     ^^^^^^^^^^^^^^^^^
 
 error[E0300]: expected `*[i32]`, found `*const [i32; 3]`
-  --> arrays.crust:49:12
+  --> arrays.crust:51:12
    |
  7 | fn change(s: *[i32]) { s[0] = 1; }
    |              ------ expected `*[i32]` because of this
-49 |     change(&a);
+51 |     change(&a);
    |            ^^ this is `*const [i32; 3]`
    |
    = help: copy it first: `let mut a = a;`
 
 error[E0300]: expected `*[i32]`, found `*const [i32]`
-  --> arrays.crust:50:12
+  --> arrays.crust:52:12
    |
  7 | fn change(s: *[i32]) { s[0] = 1; }
    |              ------ expected `*[i32]` because of this
-50 |     change(s);
+52 |     change(s);
    |            ^ this is `*const [i32]`
    |
    = help: convert it with `s as *[i32]`
 
 error[E0300]: expected `*const [i32]`, found `[i32; 3]`
-  --> arrays.crust:52:10
+  --> arrays.crust:54:10
    |
  9 | fn read(s: *const [i32]) { s[0] = 1; }
    |            ------------ expected `*const [i32]` because of this
-52 |     read(a);
+54 |     read(a);
    |          ^ this is `[i32; 3]`
    |
    = help: take its address with `&a`
 
 error[E0300]: expected `i32`, found `u8`
-  --> arrays.crust:53:12
+  --> arrays.crust:55:12
    |
  9 | fn read(s: *const [i32]) { s[0] = 1; }
    |            ------------ expected `i32` because of this
-53 |     read(&[1u8, 2]);
+55 |     read(&[1u8, 2]);
    |            ^^^ this is `u8`
    |
    = help: convert it with `as i32`
 
 error[E0316]: this points to a value that is gone after this statement
-  --> arrays.crust:54:27
+  --> arrays.crust:56:27
    |
-54 |     let p: *const [i32] = &[1, 2, 3][1..];
+56 |     let p: *const [i32] = &[1, 2, 3][1..];
    |                           ^^^^^^^^^^^^^^^ address of a temporary value
    |
    = help: store the value in a variable first, and take the address of that
 
 error[E0315]: this can't be changed through a `*const` pointer
-  --> arrays.crust:58:5
+  --> arrays.crust:60:5
    |
-48 | fn slices(a: [i32; 3], s: *const [i32]) {
+50 | fn slices(a: [i32; 3], s: *const [i32]) {
    |                        - `s` is `*const [i32]`
-58 |     s[0] = 1;
+60 |     s[0] = 1;
    |     ^^^^ changed here
    |
    = help: only a `*[i32]` can change what it points to
 
 error[E0300]: expected `*i32`, found `*const [i32]`
-  --> arrays.crust:60:19
+  --> arrays.crust:62:19
    |
-60 |     let t: *i32 = s;
+62 |     let t: *i32 = s;
    |            ---- expected `*i32` because of this
    |                   ^ this is `*const [i32]`
    |
-   = help: write `s.as_ptr()` for a pointer to its first value
+   = help: write `s.as_ptr() as *i32` for a pointer to its first value
 
-36 errors
+38 errors

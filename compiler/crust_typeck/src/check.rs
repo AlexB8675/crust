@@ -123,6 +123,18 @@ pub(crate) struct Expected {
     pub because: Because,
 }
 
+impl Expected {
+    /// The same for a value inside this one, which should have the type `ty`. If this one should be the same as
+    /// another, the type of what is in that one can't change any more.
+    pub fn inside(self, ty: TypeId) -> Self {
+        let because = match self.because {
+            Because::SameAs(other) => Because::Place(other),
+            because => because,
+        };
+        Self { ty, because }
+    }
+}
+
 /// What an error points at to explain why a type is needed.
 #[derive(Clone, Copy)]
 pub(crate) enum Because {
@@ -303,12 +315,13 @@ impl<'a> Checker<'a> {
         }
         for (id, expr) in self.body.exprs.iter_enumerated() {
             self.exprs[id] = self.finish(self.exprs[id], expr.span).unwrap_or(TypeId::ERROR);
+            if let Some(&pointer) = self.array_pointers.get(&id) {
+                let pointer = self.finish(pointer, expr.span).unwrap_or(TypeId::ERROR);
+                self.array_pointers.insert(id, pointer);
+            }
         }
         for (id, local) in self.body.locals.iter_enumerated() {
             self.locals[id] = self.finish(self.locals[id], local.name.span).unwrap_or(TypeId::ERROR);
-        }
-        for ty in self.array_pointers.values_mut() {
-            *ty = self.infer.finish(*ty).unwrap_or(TypeId::ERROR);
         }
         let Self { exprs, locals, members_used: members, adjustments, array_pointers, .. } = self;
         (BodyTypes { exprs, locals, members, adjustments, array_pointers }, self.infer.types.finish())
@@ -725,6 +738,7 @@ impl<'a> Checker<'a> {
         }
         // The same goes for the numbers in `&[1, 2] as *const [u8]`.
         if let Type::Slice { of: needed, .. } = self.infer.types.get(to)
+            && self.is_list_of_numbers(value)
             && let Some((array, _)) = self.pointer(from)
             && let Look::Known(Type::Array { of, .. }) = self.infer.look(array)
         {
@@ -732,6 +746,18 @@ impl<'a> Checker<'a> {
         }
         self.later.push(Later::Cast { value, from, to });
         to
+    }
+
+    /// Whether this is `&` and a new array of numbers that are written out, without a sign.
+    fn is_list_of_numbers(&self, id: ExprId) -> bool {
+        let kind = |id: ExprId| &self.body.exprs[id].kind;
+        let is_number = |id: &ExprId| matches!(kind(*id), ExprKind::Int { .. } | ExprKind::Float { .. });
+        let ExprKind::AddressOf(array) = *kind(id) else { return false };
+        match kind(array) {
+            ExprKind::Array(values) => values.iter().all(is_number),
+            ExprKind::Repeat { value, .. } => is_number(value),
+            _ => false,
+        }
     }
 
     fn call(&mut self, id: ExprId, callee: ExprId, args: &[ExprId]) -> TypeId {

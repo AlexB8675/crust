@@ -438,8 +438,7 @@ impl Parser<'_> {
         self.advance();
         let has_value = self.eat(TokenKind::Comma) && starts_argument(self.peek().kind);
         if has_value || self.names.get(text).contains(['{', '}']) {
-            let help =
-                "this can only be fixed text for now; values need formatted printing, which comes later";
+            let help = "this can only be text without `{` and `}` for now; values need formatted printing, which comes later";
             self.report(first.span, "`panic!` can't show values yet", help);
             return None;
         }

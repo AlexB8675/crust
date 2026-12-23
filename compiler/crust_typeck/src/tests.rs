@@ -401,6 +401,36 @@ fn addresses_of_temporary_values() {
     }
 }
 
+/// What such an address leads to is gone too, but not what is behind a pointer that is stored there.
+#[test]
+fn addresses_through_the_address_of_a_temporary_value() {
+    let given = "struct S { a: [i32; 2], p: *S } fn f(s: *S, v: *[i32]) { let a = [1, 2]; let kept =";
+    for kept in [
+        "&(&[1, 2])[0]",
+        "&(&[1, 2][..])[0]",
+        "&(&[1, 2])[..]",
+        "&*&1",
+        "(&[1, 2]).as_ptr()",
+        "(&S { a: [1, 2], p: s }).a.as_ptr()",
+        "&(&S { a: [1, 2], p: s }).a",
+        "&(&&S { a: [1, 2], p: s }).a[0]",
+    ] {
+        assert_eq!(codes(&format!("{given} {kept}; }}")), [E0316], "{kept}");
+    }
+    for kept in [
+        "(&\"abc\").as_ptr()",
+        "(&&a).as_ptr()",
+        "(&v).as_ptr()",
+        "(&&\"abc\").as_bytes()",
+        "&(&s).a",
+        "&(&S { a: [1, 2], p: s }).p.a[0]",
+        "&(&v[1..])[0]",
+        "(&[1, 2]).len()",
+    ] {
+        assert_eq!(codes(&format!("{given} {kept}; }}")), [], "{kept}");
+    }
+}
+
 #[test]
 fn pointer_help() {
     for (source, want) in [
@@ -775,6 +805,8 @@ fn pointers_to_arrays_become_slices() {
         "fn f(p: *[u8; 2], s: *[u8]) { let a: [*const [u8]; 2] = [p, s]; }",
         "fn f(p: *[u8; 2]) { let mut s: *const [u8]; s = p; }",
         "fn g(s: *const [str]) { } fn f() { g(&[]); g(&[\"a\"; 3]); }",
+        "fn f(s: *[u8]) { let a: [u8; 2] = [1, 2]; let b: [*const [u8]; 2] = [s, &a]; }",
+        "fn f(s: *[u8], b: bool) -> *const [u8] { let a: [u8; 2] = [1, 2]; let c = if b { s } else { &a }; c }",
     ] {
         assert_eq!(codes(source), [], "{source}");
     }
@@ -784,8 +816,24 @@ fn pointers_to_arrays_become_slices() {
         "fn f(p: *[u8; 2]) -> *[*u8] { p }",
         "fn f(p: *const [u8]) -> *[u8; 2] { p }",
         "fn f(p: **[u8; 2]) -> **[u8] { p }",
+        // The values of an array can't become `const` because another array has such values.
+        "fn g(a: [*const [*i32]; 2]) { } fn f(s: *const [*i32], p: *const i32) { g([s, &[p]]); }",
+        "fn g(a: [*const [*i32]; 2]) { } fn f(s: *const [*i32], p: *const i32) { g([s, &[p; 2]]); }",
+        "fn f(s: *[u8]) -> [*[u8]; 2] { let a: [u8; 2] = [1, 2]; [s, &a] }",
     ] {
         assert_eq!(codes(source), [E0300], "{source}");
+    }
+}
+
+/// As with `300 as u8`, only numbers that are written there take the new type.
+#[test]
+fn a_cast_does_not_change_the_values_of_an_array() {
+    for value in ["&[1, 2]", "&[1; 2]", "&[]"] {
+        assert_eq!(codes(&format!("fn g(s: *const [u8]) {{ }} fn f() {{ g({value} as *const [u8]); }}")), []);
+    }
+    for value in ["&[200 + 100]", "&[-1, 2]", "&a", "&[b]"] {
+        let source = format!("fn f() {{ let b = 1; let a = [b, 2]; {value} as *const [u8]; }}");
+        assert_eq!(codes(&source), [E0306], "{value}");
     }
 }
 
@@ -813,6 +861,10 @@ fn array_help() {
         ("g(&a[1..])", E0300, "copy it first: `let mut a = a;`"),
         ("g(a)", E0300, "copy it first: `let mut a = a;`, and take its address with `&a`"),
         ("g(s)", E0300, "convert it with `s as *[i32]`"),
+        ("let p: *const i32 = s", E0300, "write `s.as_ptr()` for a pointer to its first value"),
+        ("let p: *i32 = s", E0300, "write `s.as_ptr() as *i32` for a pointer to its first value"),
+        ("let p: *u8 = \"a\"", E0300, ""),
+        ("puts(\"a\\0b\")", E0300, "C would take the zero in it for the end of the text"),
         ("g(r)", E0300, "write how many values it has, as in `&r[..3]`"),
         ("puts(\"a\")", E0300, "write `c\"a\"` for text that C can read"),
         ("puts(t)", E0300, "C needs a zero byte at the end of a text, which a `str` doesn't have"),
@@ -892,4 +944,5 @@ fn types_that_contain_large_arrays() {
     assert_eq!(codes("fn f() { let a: [[u8; 65536]; 32768]; }"), [E0312]);
     assert_eq!(codes("struct S { a: [u64; 268435456] } fn f(s: *S) { s.a.len(); }"), [E0312]);
     assert_eq!(codes("fn f() { [[0; 4294967296]; 4294967296]; }"), [E0312]);
+    assert_eq!(codes("fn f(p: *u8) -> *const [u8] { p as *const [u8; 3000000000] }"), [E0312]);
 }

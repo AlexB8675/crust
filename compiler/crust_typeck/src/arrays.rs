@@ -69,13 +69,8 @@ impl Checker<'_> {
     /// The type that the values of a new array should have, if the array should have the `expected` type.
     pub fn expected_element(&mut self, expected: Option<Expected>) -> Option<Expected> {
         let expected = expected?;
-        let because = match expected.because {
-            // The type of the other array can't change any more.
-            Because::SameAs(other) => Because::Place(other),
-            because => because,
-        };
         match self.infer.look(expected.ty) {
-            Look::Known(Type::Array { of, .. }) => Some(Expected { ty: of, because }),
+            Look::Known(Type::Array { of, .. }) => Some(expected.inside(of)),
             _ => None,
         }
     }
@@ -84,7 +79,7 @@ impl Checker<'_> {
     /// is needed.
     pub fn addressed(&mut self, place: ExprId, expected: Option<Expected>) -> TypeId {
         let element = expected.and_then(|expected| match self.infer.look(expected.ty) {
-            Look::Known(Type::Slice { of, .. }) => Some(Expected { ty: of, ..expected }),
+            Look::Known(Type::Slice { of, .. }) => Some(expected.inside(of)),
             Look::Known(Type::Pointer { to, .. }) => {
                 self.expected_element(Some(Expected { ty: to, ..expected }))
             }

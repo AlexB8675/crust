@@ -4,7 +4,7 @@ use crust_hir::ExprId;
 
 use crate::check::{Because, Checker, Expected};
 use crate::infer::Look;
-use crate::types::{Type, TypeId};
+use crate::types::{Type, TypeId, TypeStore};
 
 impl Checker<'_> {
     /// Compares the type that was found with the one that is needed, and returns the type the value has then.
@@ -28,11 +28,12 @@ impl Checker<'_> {
         else {
             return None;
         };
+        // Two values that only have to agree with each other can both become `const`.
+        let may_become_const = matches!(expected.because, Because::SameAs(_));
         match (from, to) {
             (Type::Pointer { to: from, mutable }, Type::Pointer { to, mutable: needs_mutable })
             | (Type::Slice { of: from, mutable }, Type::Slice { of: to, mutable: needs_mutable }) => {
-                // Two values that only have to agree with each other can both become `const`.
-                let is_allowed = !needs_mutable || matches!(expected.because, Because::SameAs(_));
+                let is_allowed = !needs_mutable || may_become_const;
                 if mutable == needs_mutable || !is_allowed || !self.infer.unify(from, to) {
                     return None;
                 }
@@ -40,11 +41,13 @@ impl Checker<'_> {
             }
             (Type::Pointer { to: array, mutable }, Type::Slice { of: to, mutable: needs_mutable }) => {
                 let Look::Known(Type::Array { of, .. }) = self.infer.look(array) else { return None };
-                if (needs_mutable && !mutable) || !self.infer.unify(of, to) {
+                let becomes_const = needs_mutable && !mutable;
+                if (becomes_const && !may_become_const) || !self.infer.unify(of, to) {
                     return None;
                 }
                 self.array_pointers.insert(id, found);
-                Some(expected.ty)
+                let slice = Type::Slice { of: to, mutable: false };
+                Some(if becomes_const { self.infer.types.intern(slice) } else { expected.ty })
             }
             _ => None,
         }

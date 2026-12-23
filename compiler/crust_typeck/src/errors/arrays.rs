@@ -88,8 +88,11 @@ impl Checker<'_> {
                 let ExprKind::Char(value) = self.body.exprs[id].kind else { return None };
                 format!("write `{:?}` for a text", value.to_string())
             }
-            (Type::Str, Type::Pointer { to, .. }) if self.infer.could_unify(to, TypeId::U8) => {
+            (Type::Str, Type::Pointer { to, mutable: false }) if self.infer.could_unify(to, TypeId::U8) => {
                 match literal {
+                    Some(text) if text.contains('\0') => {
+                        "C would take the zero in it for the end of the text".into()
+                    }
                     Some(text) if text.len() <= LONGEST_TEXT => {
                         format!("write `c{text:?}` for text that C can read")
                     }
@@ -100,8 +103,14 @@ impl Checker<'_> {
             (Type::Str, Type::Slice { of, mutable: false }) if self.infer.could_unify(of, TypeId::U8) => {
                 format!("write `{name}.as_bytes()` for its bytes")
             }
-            (Type::Slice { of, .. }, Type::Pointer { to, .. }) if self.infer.could_unify(of, to) => {
-                format!("write `{name}.as_ptr()` for a pointer to its first value")
+            (Type::Slice { of, mutable }, Type::Pointer { to, mutable: needs_mutable })
+                if self.infer.could_unify(of, to) =>
+            {
+                let cast = match needs_mutable && !mutable {
+                    true => format!(" as {}", self.name_of(expected)),
+                    false => String::new(),
+                };
+                format!("write `{name}.as_ptr(){cast}` for a pointer to its first value")
             }
             // They only differ in whether the values can be changed.
             (Type::Slice { of: from, .. }, Type::Slice { of: to, .. })

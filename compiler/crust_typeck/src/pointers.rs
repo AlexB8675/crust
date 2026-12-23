@@ -27,10 +27,7 @@ impl Checker<'_> {
             ExprKind::Local(local) => Access::Variable(local),
             ExprKind::Deref(pointer) => self.access_through(pointer, 1),
             ExprKind::Index { base, .. } => self.access_to_values(base),
-            ExprKind::Field { base, .. } => {
-                let derefs = self.adjustments.get(&base).map_or(0, |adjustment| adjustment.derefs);
-                self.access_through(base, derefs)
-            }
+            ExprKind::Field { base, .. } => self.access_through(base, self.derefs(base)),
             _ => Access::Temporary,
         }
     }
@@ -149,19 +146,43 @@ impl Checker<'_> {
 
     /// Checks an expression that gives the address of `place`.
     fn check_kept_address(&mut self, id: ExprId, place: ExprId) {
-        let is_known = !matches!(self.type_of(id), TypeId::ERROR | TypeId::NEVER);
-        if is_known && matches!(self.access(place), Access::Temporary) {
-            self.address_of_temporary(id);
+        if matches!(self.type_of(id), TypeId::ERROR | TypeId::NEVER) {
+            return;
+        }
+        match self.access(place) {
+            Access::Temporary => self.address_of_temporary(id),
+            Access::Pointer { pointer, .. } => self.check_kept_pointer(pointer, self.derefs(pointer).max(1)),
+            Access::Variable(_) => {}
         }
     }
 
     /// Checks an expression that gives the address of the values in `base`.
     fn check_kept_values(&mut self, id: ExprId, base: ExprId) {
-        match self.infer.look(self.type_of(base)) {
-            Look::Known(Type::Array { .. }) => self.check_kept_address(id, base),
-            // The address comes from this pointer or slice.
-            _ => self.check_kept_addresses(base),
+        let (derefs, mut owner) = (self.derefs(base), self.type_of(base));
+        for _ in 0..derefs {
+            owner = self.pointer(owner).map_or(TypeId::ERROR, |(to, _)| to);
         }
+        match self.infer.look(owner) {
+            Look::Known(Type::Array { .. }) if derefs == 0 => self.check_kept_address(id, base),
+            Look::Known(Type::Array { .. }) => self.check_kept_pointer(base, derefs),
+            // The address is stored in this pointer or slice, or it comes from a text.
+            _ => self.check_kept_pointer(base, derefs + 1),
+        }
+    }
+
+    /// Checks the last of `derefs` pointers, which start with the value of `pointer`. Those that are stored in a
+    /// variable or behind another pointer stay.
+    fn check_kept_pointer(&mut self, mut pointer: ExprId, derefs: u32) {
+        for _ in 1..derefs {
+            let ExprKind::AddressOf(place) = self.body.exprs[pointer].kind else { return };
+            pointer = place;
+        }
+        self.check_kept_addresses(pointer);
+    }
+
+    /// How many pointers are followed on the left side of a `.`.
+    fn derefs(&self, base: ExprId) -> u32 {
+        self.adjustments.get(&base).map_or(0, |adjustment| adjustment.derefs)
     }
 
     /// Finds what `pointer` points to, for `*pointer`.

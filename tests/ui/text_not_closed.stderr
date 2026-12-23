@@ -1,9 +1,25 @@
 error[E0002]: this text is never closed
- --> text_not_closed.crust:1:8
+ --> text_not_closed.crust:3:24
   |
-1 | extern "C {
+3 |     let v: *const u8 = c"text for C;
+  |                        ^^^^^^^^^^^^
+  |
+  = help: add `"` at the end
+
+error[E0004]: `\u` needs a hexadecimal number in braces
+ --> text_not_closed.crust:4:14
+  |
+4 |     let w = '\u{e9';
+  |              ^^
+  |
+  = help: write it as in `\u{e9}`
+
+error[E0002]: this text is never closed
+ --> text_not_closed.crust:7:8
+  |
+7 | extern "C {
   |        ^^
   |
   = help: add `"` at the end
 
-1 error
+3 errors

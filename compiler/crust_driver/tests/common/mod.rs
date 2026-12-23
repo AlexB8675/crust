@@ -12,9 +12,15 @@ pub fn crust<A: AsRef<OsStr>>(args: impl IntoIterator<Item = A>) -> Output {
     Command::new(env!("CARGO_BIN_EXE_crust")).args(args).output().expect("`crust` starts")
 }
 
+/// Where the tests write their files. `cargo test` and `cargo test --release` can run at the same time.
+pub fn output_folder() -> PathBuf {
+    let folder = if cfg!(debug_assertions) { "debug" } else { "release" };
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join(folder)
+}
+
 /// An empty folder for one test.
 pub fn folder(name: &str) -> PathBuf {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let folder = output_folder().join(name);
     if folder.exists() {
         fs::remove_dir_all(&folder).unwrap();
     }

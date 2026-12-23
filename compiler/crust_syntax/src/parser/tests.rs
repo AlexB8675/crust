@@ -412,6 +412,7 @@ fn references_and_mutable_pointers_get_a_hint() {
     for (source, want) in [
         ("fn f(p: &i32) { }", "Crust has pointers instead of references: write `*const T` or `*T`"),
         ("fn f(p: &mut i32) { }", "Crust has pointers instead of references: write `*const T` or `*T`"),
+        ("fn f(p: &[i32]) { }", "Crust has pointers instead of references: write `*const T` or `*T`"),
         (
             "fn f(p: *mut i32) { }",
             "write `*T`; a pointer can change what it points to unless it is `*const T`",
@@ -427,6 +428,9 @@ fn references_and_mutable_pointers_get_a_hint() {
 fn references_are_read_as_pointers() {
     let source = "fn f(p: &i32, q: &mut i32, r: &&i32, s: &mut *u8) -> &i32 { }";
     let want = "(fn f ((p *const i32) (q *i32) (r *const *const i32) (s **u8)) *const i32 (block))\n";
+    assert_eq!(parsed(source).tree, want);
+    let source = "fn f(a: &[i32], b: &mut [i32], c: &&[i32], d: &[i32; 2]) { }";
+    let want = "(fn f ((a *const [i32]) (b *[i32]) (c *const *const [i32]) (d *const [i32; 2])) (block))\n";
     assert_eq!(parsed(source).tree, want);
 }
 
@@ -600,7 +604,7 @@ fn a_range_ends_before_a_block() {
 #[test]
 fn mistakes_in_arrays_and_macros_are_one_error() {
     let slice = "write `*const […]` or `*[…]` for a slice, or `[…; 3]` for an array with 3 values";
-    let values = "this can only be fixed text for now; values need formatted printing, which comes later";
+    let values = "this can only be text without `{` and `}` for now; values need formatted printing, which comes later";
     let text = "write the message, as in `panic!(\"no space left\")`";
     for (source, code, want) in [
         ("fn f(a: [i32]) { }", E0100, slice),

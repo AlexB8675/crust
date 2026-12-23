@@ -45,22 +45,24 @@ impl Lowerer<'_, '_> {
 impl TypeLowerer<'_> {
     /// The length of an array, or `None` after an error.
     pub fn length(&mut self, len: &ast::Expr) -> Option<u64> {
-        match &len.kind {
-            ast::ExprKind::Int { value, suffix } => {
-                let suffix = suffix.map(|suffix| self.names.get(suffix));
-                if suffix.is_none_or(|suffix| suffix == PrimitiveType::Usize.name())
-                    && let Ok(value) = u64::try_from(*value)
-                {
-                    return Some(value);
-                }
+        let (message, help) = match &len.kind {
+            ast::ExprKind::Int { value, suffix: Some(suffix) }
+                if self.names.get(*suffix) != PrimitiveType::Usize.name() =>
+            {
+                ("the length of an array must be a `usize`".into(), Some(format!("write `{value}`")))
             }
+            ast::ExprKind::Int { value, .. } => match u64::try_from(*value) {
+                Ok(value) => return Some(value),
+                Err(_) => (format!("`{value}` is too large for a length"), None),
+            },
             ast::ExprKind::Error => return None,
             // An unknown name has been reported.
             ast::ExprKind::Path(_) if self.is_unknown(len.id) => return None,
-            _ => {}
-        }
-        let message = "the length of an array must be a whole number, written out";
-        self.errors.push(Diagnostic::error(Code::E0310, len.span, message));
+            _ => ("the length of an array must be a whole number, written out".into(), None),
+        };
+        let mut error = Diagnostic::error(Code::E0310, len.span, message);
+        error.help = help;
+        self.errors.push(error);
         None
     }
 }
