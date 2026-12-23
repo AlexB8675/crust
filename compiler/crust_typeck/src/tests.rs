@@ -6,7 +6,7 @@ use crust_resolve::resolve;
 use crust_source::{Interner, SourceMap};
 use crust_syntax::{lex, parse};
 
-use crate::{TypeStore, check};
+use crate::check;
 
 struct Checked {
     /// The name and final type of every variable, in order.

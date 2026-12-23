@@ -88,6 +88,11 @@ fn starts_expression(kind: TokenKind) -> bool {
     )
 }
 
+/// No expression starts with `+`, but `++i` gets a better error than a missing argument.
+fn starts_argument(kind: TokenKind) -> bool {
+    starts_expression(kind) || kind == TokenKind::Plus
+}
+
 impl Parser<'_> {
     /// Creates a node on top of the finished ones in the current frame, and checks the height of the tree.
     fn expr(&mut self, kind: ExprKind, span: Span) -> Expr {
@@ -143,13 +148,6 @@ impl Parser<'_> {
         while let Some((op, precedence)) = infix(self.peek().kind)
             && precedence >= minimum
         {
-            if let Some(signs) = self.increment_signs()
-                && !self.tokens.get(self.position + 2).is_some_and(|next| starts_expression(next.kind))
-            {
-                self.position += 2;
-                left = self.increment(signs, left);
-                continue;
-            }
             let operator = self.advance().span;
             if matches!(op, Infix::Binary(op) if op.is_comparison()) {
                 comparisons += 1;
@@ -180,6 +178,15 @@ impl Parser<'_> {
         is_pair.then(|| Token { span: first.span.to(second.span), ..first })
     }
 
+    /// The two signs of `i++` or `i--`, if they are next. In `a--b`, they are two operators instead.
+    fn increment_after(&self) -> Option<Token> {
+        let signs = self.increment_signs()?;
+        let next = self.tokens.get(self.position + 2).map_or(TokenKind::Eof, |next| next.kind);
+        // Nothing starts with `+`, so in `i++ - 1` the `-` comes between two values.
+        let is_operand = starts_expression(next) && (signs.kind == TokenKind::Minus || infix(next).is_none());
+        (!is_operand).then_some(signs)
+    }
+
     /// Reports `++` or `--` before or after `place`, which Crust doesn't have.
     fn increment(&mut self, signs: Token, place: Expr) -> Expr {
         let sign = if signs.kind == TokenKind::Plus { '+' } else { '-' };
@@ -194,7 +201,12 @@ impl Parser<'_> {
                     .help(format!("write `{what} {sign}= 1`")),
             );
         }
-        self.expr(ExprKind::Error, place.span)
+        let (first, last) = if signs.span.start < place.span.start {
+            (signs.span, place.span)
+        } else {
+            (place.span, signs.span)
+        };
+        self.expr(ExprKind::Error, first.to(last))
     }
 
     fn chained_comparison(&mut self, operator: Span) {
@@ -234,7 +246,7 @@ impl Parser<'_> {
         self.expr(ExprKind::Unary { op, operand: Box::new(operand) }, span)
     }
 
-    /// Reads a value and the calls after it.
+    /// Reads a value and the calls after it, and `++` and `--`, which are errors.
     fn call(&mut self) -> Expr {
         let mut callee = self.primary();
         loop {
@@ -244,13 +256,18 @@ impl Parser<'_> {
                 callee = self.expr(ExprKind::Error, callee.span.to(rest.span));
                 continue;
             }
+            if let Some(signs) = self.increment_after() {
+                self.position += 2;
+                callee = self.increment(signs, callee);
+                continue;
+            }
             if next.kind != TokenKind::LeftParen {
                 return callee;
             }
             let open = self.position;
             self.advance();
             let errors_before = self.recovery.count;
-            let mut args = self.list(open, "an argument", starts_expression, Self::expression);
+            let mut args = self.list(open, "an argument", starts_argument, Self::expression);
             let span = self.span_from(callee.span);
             if self.recovery.count > errors_before {
                 // Stands for arguments that couldn't be read, so that nothing complains about their number.
@@ -292,7 +309,8 @@ impl Parser<'_> {
             }
             TokenKind::Return => {
                 self.advance();
-                let value = starts_expression(self.peek().kind).then(|| Box::new(self.expression()));
+                let has_value = starts_expression(self.peek().kind) || self.increment_signs().is_some();
+                let value = has_value.then(|| Box::new(self.expression()));
                 let span = self.span_from(token.span);
                 return self.expr(ExprKind::Return(value), span);
             }

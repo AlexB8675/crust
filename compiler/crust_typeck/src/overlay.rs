@@ -7,7 +7,7 @@ use crust_source::Id;
 use crate::types::{ListId, Table, Type, TypeId, TypeStore, Types, VariableId};
 
 /// Reads a shared `Types` and keeps new types to itself. Its ids start where the shared ones end.
-pub struct Overlay<'a> {
+pub(crate) struct Overlay<'a> {
     base: &'a Types,
     added: Table,
     /// For each added type, whether there is a variable in it.
@@ -15,7 +15,7 @@ pub struct Overlay<'a> {
 }
 
 /// The types an overlay has collected, to be taken in by [`Types::absorb`].
-pub struct Added {
+pub(crate) struct Added {
     types: Vec<Type>,
     lists: Vec<Box<[TypeId]>>,
     first_type: usize,
@@ -23,13 +23,13 @@ pub struct Added {
 }
 
 /// Translates ids of an overlay into those of the `Types` that took it in.
-pub struct Remap {
+pub(crate) struct Remap {
     first_type: usize,
     types: Vec<Option<TypeId>>,
 }
 
 impl<'a> Overlay<'a> {
-    pub fn new(base: &'a Types) -> Self {
+    pub(crate) fn new(base: &'a Types) -> Self {
         Self { base, added: Table::default(), has_variables: Vec::new() }
     }
 
@@ -48,7 +48,7 @@ impl<'a> Overlay<'a> {
         TypeId::from_index(self.base.table.types.len() + self.added.types.len() - 1)
     }
 
-    pub fn finish(self) -> Added {
+    pub(crate) fn finish(self) -> Added {
         Added {
             types: self.added.types,
             lists: self.added.lists,
@@ -138,7 +138,7 @@ impl Remap {
     }
 
     /// The new id of a type without variables.
-    pub fn id(&self, id: TypeId) -> TypeId {
+    pub(crate) fn id(&self, id: TypeId) -> TypeId {
         self.get(id).expect("this type has a variable in it")
     }
 }

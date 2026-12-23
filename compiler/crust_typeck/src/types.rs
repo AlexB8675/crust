@@ -179,7 +179,7 @@ impl From<TypeRefKind> for TypeId {
 }
 
 /// A place that stores each type once: [`Types`], or an [`Overlay`](crate::overlay::Overlay) on top of it.
-pub trait TypeStore {
+pub(crate) trait TypeStore {
     fn get(&self, id: TypeId) -> Type;
 
     /// Returns the id of a type, adding it if it is new.
@@ -188,20 +188,33 @@ pub trait TypeStore {
     fn list(&self, id: ListId) -> &[TypeId];
 
     fn intern_list(&mut self, items: &[TypeId]) -> ListId;
-
-    /// The type as it is written in the source. Very long names are cut.
-    fn name(&self, id: TypeId, names: &Interner) -> String {
-        let mut out = String::new();
-        write_name(self, id, names, &mut out);
-        out
-    }
 }
 
 /// Names longer than this end with `…`. Without a limit, `(a, a)` in `(b, b)` in `(c, c)` … would never end.
 const LONGEST_NAME: usize = 160;
 
+/// The type as it is written in the source. Very long names are cut.
+///
+/// `known` replaces a type that isn't decided yet by what is known about it. A variable is written `_`.
+pub(crate) fn type_name(
+    store: &impl TypeStore,
+    id: TypeId,
+    known: &impl Fn(TypeId) -> TypeId,
+    names: &Interner,
+) -> String {
+    let mut out = String::new();
+    write_name(store, id, known, names, &mut out);
+    out
+}
+
 #[expect(clippy::only_used_in_recursion, reason = "structs and enums will look up their names")]
-fn write_name<S: TypeStore + ?Sized>(store: &S, id: TypeId, names: &Interner, out: &mut String) {
+fn write_name(
+    store: &impl TypeStore,
+    id: TypeId,
+    known: &impl Fn(TypeId) -> TypeId,
+    names: &Interner,
+    out: &mut String,
+) {
     if out.len() > LONGEST_NAME {
         if !out.ends_with('…') {
             out.push('…');
@@ -209,7 +222,7 @@ fn write_name<S: TypeStore + ?Sized>(store: &S, id: TypeId, names: &Interner, ou
         return;
     }
     let pointer = |mutable| if mutable { "*" } else { "*const " };
-    match store.get(id) {
+    match store.get(known(id)) {
         Type::Int(IntType::Isize) => out.push_str("isize"),
         Type::Int(IntType::Usize) => out.push_str("usize"),
         Type::Int(ty) => {
@@ -228,27 +241,28 @@ fn write_name<S: TypeStore + ?Sized>(store: &S, id: TypeId, names: &Interner, ou
         Type::Error => out.push_str("error"),
         Type::Pointer { to, mutable } => {
             out.push_str(pointer(mutable));
-            write_name(store, to, names, out);
+            write_name(store, to, known, names, out);
         }
         Type::Slice { of, mutable } => {
             out.push_str(pointer(mutable));
             out.push('[');
-            write_name(store, of, names, out);
+            write_name(store, of, known, names, out);
             close(out, "]");
         }
         Type::Array { of, len } => {
             out.push('[');
-            write_name(store, of, names, out);
+            write_name(store, of, known, names, out);
             close(out, &format!("; {len}]"));
         }
         Type::Tuple(items) => {
             out.push('(');
             let items = store.list(items);
             for (index, item) in items.iter().enumerate() {
-                if index > 0 {
-                    close(out, ", ");
+                if out.ends_with('…') {
+                    break;
                 }
-                write_name(store, *item, names, out);
+                out.push_str(if index > 0 { ", " } else { "" });
+                write_name(store, *item, known, names, out);
             }
             close(out, if items.len() == 1 { ",)" } else { ")" });
         }
@@ -288,12 +302,34 @@ impl Default for Types {
     }
 }
 
-impl TypeStore for Types {
-    fn get(&self, id: TypeId) -> Type {
+impl Types {
+    pub fn get(&self, id: TypeId) -> Type {
         self.table.types[id.index()]
     }
 
+    /// The types in a tuple.
+    pub fn list(&self, id: ListId) -> &[TypeId] {
+        &self.table.lists[id.index()]
+    }
+
+    /// The type as it is written in the source.
+    pub fn name(&self, id: TypeId, names: &Interner) -> String {
+        type_name(self, id, &|id| id, names)
+    }
+
+    /// Takes in the types that an overlay has added. Types with variables in them are left behind.
+    pub(crate) fn absorb(&mut self, added: Added) -> Remap {
+        added.move_into(self)
+    }
+}
+
+impl TypeStore for Types {
+    fn get(&self, id: TypeId) -> Type {
+        self.get(id)
+    }
+
     fn intern(&mut self, ty: Type) -> TypeId {
+        debug_assert!(!matches!(ty, Type::Variable(_)), "variables belong to an overlay");
         let Table { types, type_ids, .. } = &mut self.table;
         *type_ids.entry(ty).or_insert_with(|| {
             types.push(ty);
@@ -302,7 +338,7 @@ impl TypeStore for Types {
     }
 
     fn list(&self, id: ListId) -> &[TypeId] {
-        &self.table.lists[id.index()]
+        self.list(id)
     }
 
     fn intern_list(&mut self, items: &[TypeId]) -> ListId {
@@ -314,13 +350,6 @@ impl TypeStore for Types {
         let id = ListId::from_index(lists.len() - 1);
         list_ids.insert(items.into(), id);
         id
-    }
-}
-
-impl Types {
-    /// Takes in the types that an overlay has added. Types with variables in them are left behind.
-    pub fn absorb(&mut self, added: Added) -> Remap {
-        added.move_into(self)
     }
 }
 

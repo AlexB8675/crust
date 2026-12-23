@@ -2,7 +2,7 @@
 
 use crust_hir::BinaryOp;
 use crust_source::Span;
-use crust_typeck::{IntType, Type, TypeId, TypeStore};
+use crust_typeck::{IntType, Type, TypeId};
 
 use super::Builder;
 use crate::mir::*;

@@ -14,7 +14,7 @@ use std::path::Path;
 use crust_mir as mir;
 use crust_resolve::FnId;
 use crust_source::{IdVec, Interner, SourceMap};
-use crust_typeck::{Type, TypeId, TypeStore, Types};
+use crust_typeck::{Type, TypeId, Types};
 
 pub use llvm::llvm_version;
 use llvm::{Place, Session};

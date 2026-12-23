@@ -8,7 +8,7 @@ use crust_mir::{
 };
 use crust_resolve::FnId;
 use crust_source::{IdVec, Span};
-use crust_typeck::{Type, TypeId, TypeStore};
+use crust_typeck::{Type, TypeId};
 use llvm_sys::{LLVMIntPredicate, LLVMOpcode, LLVMRealPredicate};
 
 use crate::llvm::{Block, Function, Session, Value};

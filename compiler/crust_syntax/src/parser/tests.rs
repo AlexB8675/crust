@@ -355,3 +355,22 @@ fn an_underscore_stands_for_something_unused() {
     assert_eq!(codes("fn f() { _; }"), [E0100]);
     assert_eq!(codes("fn f() { _ = 1; }"), [E0100]);
 }
+
+#[test]
+fn increments_are_found_everywhere() {
+    for (source, place) in [
+        ("a * i++;", "i"),
+        ("-i++;", "i"),
+        ("i++ as f64;", "i"),
+        ("i++ - 1;", "i"),
+        ("i++ + 1;", "i"),
+        ("return ++i;", "i"),
+        ("g(1, ++i, 2);", "i"),
+        ("g(i++, 2);", "i"),
+        ("g(++1);", "…"),
+    ] {
+        assert_eq!(help(&format!("fn f() {{ {source} }}")), format!("write `{place} += 1`"), "{source}");
+    }
+    assert_eq!(expr("a - --b"), "(- a (neg (neg b)))");
+    assert_eq!(expr("a--b"), "(- a (neg b))");
+}

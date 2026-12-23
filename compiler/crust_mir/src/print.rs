@@ -1,7 +1,7 @@
 //! Prints MIR as text, for tests and `--dump=mir`.
 
 use crust_source::{Id, Interner};
-use crust_typeck::{TypeId, TypeStore, Types};
+use crust_typeck::{TypeId, Types};
 
 use crate::mir::*;
 

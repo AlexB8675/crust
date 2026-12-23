@@ -1,10 +1,10 @@
 //! Types that aren't known yet, and making two types equal (union-find).
 
-use crust_source::IdVec;
+use crust_source::{IdVec, Interner};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::overlay::Overlay;
-use crate::types::{Type, TypeId, TypeStore, Types, VariableId};
+use crate::types::{Type, TypeId, TypeStore, Types, VariableId, type_name};
 
 /// What is known about a type that isn't decided yet.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -166,18 +166,24 @@ impl<'a> Inference<'a> {
             _ => return false,
         }
         done.insert((a, b));
-        let (a, b) = (self.parts(a), self.parts(b));
-        a.len() == b.len() && a.into_iter().zip(b).all(|(a, b)| self.join(a, b, done))
+        let mut index = 0;
+        loop {
+            match (self.part(a, index), self.part(b, index)) {
+                (None, None) => return true,
+                (Some(a), Some(b)) if self.join(a, b, done) => index += 1,
+                _ => return false,
+            }
+        }
     }
 
-    /// The types directly inside of a type.
-    fn parts(&self, ty: TypeId) -> Vec<TypeId> {
+    /// One of the types directly inside a type. Most have only one.
+    fn part(&self, ty: TypeId, index: usize) -> Option<TypeId> {
         match self.types.get(ty) {
             Type::Pointer { to: part, .. } | Type::Slice { of: part, .. } | Type::Array { of: part, .. } => {
-                vec![part]
+                (index == 0).then_some(part)
             }
-            Type::Tuple(parts) => self.types.list(parts).to_vec(),
-            _ => Vec::new(),
+            Type::Tuple(parts) => self.types.list(parts).get(index).copied(),
+            _ => None,
         }
     }
 
@@ -189,7 +195,8 @@ impl<'a> Inference<'a> {
         match self.find(ty) {
             Found::Open(id, _) => id == variable,
             Found::Known(ty) => {
-                seen.insert(ty) && self.parts(ty).into_iter().any(|part| self.contains(part, variable, seen))
+                let mut parts = (0..).map_while(|index| self.part(ty, index));
+                seen.insert(ty) && parts.any(|part| self.contains(part, variable, seen))
             }
         }
     }
@@ -201,8 +208,23 @@ impl<'a> Inference<'a> {
         }
         match self.find(ty) {
             Found::Open(id, _) => self.set(id, State::Known(TypeId::ERROR)),
-            Found::Known(ty) => self.parts(ty).into_iter().for_each(|part| self.spread_error(part, seen)),
+            Found::Known(ty) => {
+                let mut index = 0;
+                while let Some(part) = self.part(ty, index) {
+                    self.spread_error(part, seen);
+                    index += 1;
+                }
+            }
         }
+    }
+
+    /// The type as it is written in the source, as far as it is known. Decides nothing.
+    pub fn name(&self, ty: TypeId, names: &Interner) -> String {
+        let known = |ty| match self.find(ty) {
+            Found::Known(ty) => ty,
+            Found::Open(_, kind) => kind.fallback().unwrap_or(ty),
+        };
+        type_name(&self.types, ty, &known, names)
     }
 
     /// The final type. Numbers that nothing else decided become `i32` and `f64`.
@@ -215,10 +237,7 @@ impl<'a> Inference<'a> {
         self.shorten(ty);
         let known = match self.find(ty) {
             Found::Known(ty) => ty,
-            Found::Open(_, Kind::Any) => return None,
-            Found::Open(_, Kind::Diverging) => return Some(TypeId::UNIT),
-            Found::Open(_, Kind::Int) => return Some(TypeId::I32),
-            Found::Open(_, Kind::Float) => return Some(TypeId::F64),
+            Found::Open(_, kind) => return kind.fallback(),
         };
         if !self.types.has_variables(known) {
             return Some(known);
@@ -226,7 +245,8 @@ impl<'a> Inference<'a> {
         if let Some(result) = self.finished.get(&known) {
             return *result;
         }
-        let parts: Option<Vec<_>> = self.parts(known).into_iter().map(|part| self.finish(part)).collect();
+        let parts = (0..).map_while(|index| self.part(known, index).map(|part| self.finish(part)));
+        let parts: Option<Vec<_>> = parts.collect();
         let result = parts.map(|parts| self.rebuild(known, &parts));
         self.finished.insert(known, result);
         result
@@ -246,6 +266,16 @@ impl<'a> Inference<'a> {
 }
 
 impl Kind {
+    /// The type of a variable that nothing decided.
+    fn fallback(self) -> Option<TypeId> {
+        match self {
+            Kind::Any => None,
+            Kind::Diverging => Some(TypeId::UNIT),
+            Kind::Int => Some(TypeId::I32),
+            Kind::Float => Some(TypeId::F64),
+        }
+    }
+
     fn accepts(self, ty: Type) -> bool {
         match self {
             Kind::Any | Kind::Diverging => true,
@@ -394,6 +424,19 @@ mod tests {
         });
     }
 
+    #[test]
+    fn names_show_what_is_known() {
+        with(|all| {
+            let (known, open) = (all.fresh(Kind::Any), all.fresh(Kind::Any));
+            assert!(all.unify(known, TypeId::U8));
+            let number = all.fresh(Kind::Int);
+            let inner = tuple(all, &[known, open, number]);
+            let all_types = pointer(all, inner, false);
+            assert_eq!(all.name(all_types, &Default::default()), "*const (u8, _, i32)");
+            assert!(all.unify(number, TypeId::U16), "a name decides nothing");
+        });
+    }
+
     /// `let b = (a, a); let c = (b, b); …` has types that would take forever to walk as trees.
     #[test]
     fn types_that_share_parts_stay_fast() {
@@ -410,7 +453,7 @@ mod tests {
             assert!(all.unify(b, TypeId::U8));
             let want = double(all, TypeId::U8);
             assert_eq!(all.finish(left), Some(want));
-            assert!(all.types.name(want, &Default::default()).len() < 500);
+            assert!(all.name(want, &Default::default()).len() < 500);
         });
     }
 }

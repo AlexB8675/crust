@@ -11,5 +11,4 @@ mod tests;
 mod types;
 
 pub use check::{BodyTypes, Signature, Typed, check};
-pub use overlay::{Added, Overlay, Remap};
-pub use types::{FloatType, IntType, ListId, Type, TypeId, TypeStore, Types, VariableId};
+pub use types::{FloatType, IntType, ListId, Type, TypeId, Types};
