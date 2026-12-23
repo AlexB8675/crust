@@ -1,4 +1,4 @@
-// stdout: 6 21 0 5 1000 40 7 3 9 2 1 12 0 77 8 3 4 |
+// stdout: 6 21 0 5 1000 40 7 3 9 2 1 12 0 77 8 3 4 15 |
 
 extern "C" {
     fn putchar(c: i32) -> i32;
@@ -88,5 +88,8 @@ fn main() {
     show(flags[at(0)] as i32 + flags[at(2)] as i32 + 1);
     let small = [255u8; 7];
     show((small[at(6)] / 60) as i32);
+    let ones = [1.0f32; 4];
+    let halves = [0.5f32; 9];
+    show((ones[at(1)] * 10.0 + halves[at(8)] * 10.0) as i32);
     putchar(124);
 }

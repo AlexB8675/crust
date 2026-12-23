@@ -549,10 +549,10 @@ fn arrays_of_equal_bytes_are_filled_at_once() {
             format!("{C} fn f(b: u8, n: i32) {{ let a = [{value}; 100]; &a; }} fn main() {{ f(1, 2); }}");
         ir(&source, Debug).matches("call void @llvm.memset").count()
     };
-    for value in ["0", "0.0", "-1", "7u8", "b", "true", "b == 3", "0x0101i16", "'\\0'"] {
+    for value in ["0", "0.0", "0.0f32", "-1", "7u8", "b", "true", "b == 3", "0x0101i16", "'\\0'"] {
         assert_eq!(count(value), 1, "{value}");
     }
-    for value in ["1", "-0.0", "n", "'a'", "0.5", "(1, 2)", "\"a\"", "&n"] {
+    for value in ["1", "-0.0", "n", "'a'", "0.5", "1.0f32", "-0.0f32", "(1, 2)", "\"a\"", "&n"] {
         assert_eq!(count(value), 0, "{value}");
     }
 }

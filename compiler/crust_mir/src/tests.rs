@@ -885,6 +885,15 @@ fn parts_of_what_never_finishes() {
     }
 }
 
+/// Removing blocks leaves steps behind that no place uses any more.
+#[test]
+fn the_verifier_ignores_steps_that_nothing_uses() {
+    let mut built = built("fn f(a: [i32; 2], i: usize) -> i32 { a[i] }", RELEASE);
+    let body = built.program.fns[FnId::from_index(0)].body.as_mut().unwrap();
+    body.projections.push(Projection::Index(Slot::from_index(99)));
+    assert_eq!(verify(&built.program, &built.typed.types), Ok(()));
+}
+
 #[test]
 fn the_verifier_knows_arrays_and_slices() {
     let source = "fn f(a: [i32; 2], s: *[i32], i: usize) -> i32 { let t = [a[1]; 3]; s[i] }";

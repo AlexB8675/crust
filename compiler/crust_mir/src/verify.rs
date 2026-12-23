@@ -66,34 +66,39 @@ impl Verifier<'_> {
     /// may read that slot.
     fn passed_temporaries(&self) -> Result<(), String> {
         let mut uses: IdVec<Slot, u32> = self.body.slots.iter().map(|_| 0).collect();
-        let mut count = |operand: &Operand| {
-            if let Operand::Copy(place) = operand {
-                uses[place.slot] += 1;
+        let mut count = |place: Place, is_target: bool| {
+            let steps = self.body.steps(place);
+            // Writing through a pointer reads the slot that the pointer is in.
+            uses[place.slot] += u32::from(!is_target || steps.contains(&Projection::Deref));
+            for step in steps {
+                if let Projection::Index(slot) = step {
+                    uses[*slot] += 1;
+                }
             }
         };
-        // Writing through a pointer reads the slot that the pointer is in.
-        let pointer_in = |target: Place| {
-            target.path.follows_pointer(&self.body.projections).then_some(Operand::Copy(target))
-        };
-        for step in &self.body.projections {
-            if let Projection::Index(slot) = step {
-                count(&Operand::Copy((*slot).into()));
-            }
-        }
         for block in self.body.blocks.iter() {
             for statement in &block.statements {
                 if let StatementKind::Assign { target, value } = &statement.kind {
-                    pointer_in(*target).iter().for_each(&mut count);
-                    value.for_each_operand(&mut count);
+                    count(*target, true);
+                    value.for_each_operand(|operand| {
+                        if let Operand::Copy(place) = operand {
+                            count(*place, false);
+                        }
+                    });
                     if let Rvalue::AddressOf(place) = value {
-                        count(&Operand::Copy(*place));
+                        count(*place, false);
                     }
                 }
             }
-            if let TerminatorKind::Call { target, .. } = &block.terminator.kind {
-                pointer_in(*target).iter().for_each(&mut count);
+            let end = &block.terminator.kind;
+            if let TerminatorKind::Call { target, .. } = end {
+                count(*target, true);
             }
-            block.terminator.kind.for_each_operand(&mut count);
+            end.for_each_operand(|operand| {
+                if let Operand::Copy(place) = operand {
+                    count(*place, false);
+                }
+            });
         }
         for block in self.body.blocks.iter() {
             let TerminatorKind::Call { args, target, .. } = &block.terminator.kind else { continue };

@@ -169,7 +169,7 @@ impl FunctionGenerator<'_, '_> {
         let bits = match *operand {
             Operand::Int(value, _) => value as u64,
             Operand::Char(value) => value.into(),
-            // Only 0 has equal bytes in both sizes.
+            Operand::Float(value, _) if kind == Scalar::Float(32) => (value as f32).to_bits().into(),
             Operand::Float(value, _) => value.to_bits(),
             _ => {
                 let Loaded::One(value) = loaded else { return None };
