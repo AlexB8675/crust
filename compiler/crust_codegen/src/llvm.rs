@@ -214,8 +214,17 @@ impl Session {
 
     // Functions
 
-    /// The function with this name, which is declared if it doesn't exist yet.
-    pub fn function(&self, name: &str, params: &[Type], ret: Type) -> Function {
+    /// Declares a function of the program or its runtime. No other one may have this name.
+    pub fn new_function(&self, name: &str, params: &[Type], ret: Type) -> Function {
+        // SAFETY: LLVM only reads the name.
+        let existing = unsafe { LLVMGetNamedFunction(self.module, c_string(name).as_ptr()) };
+        assert!(existing.is_null(), "there are two functions called `{name}`");
+        self.c_function(name, params, ret)
+    }
+
+    /// The C function with this name, which is declared if it doesn't exist yet. The program and the runtime may
+    /// use the same one, and may even disagree about its type.
+    pub fn c_function(&self, name: &str, params: &[Type], ret: Type) -> Function {
         let name = c_string(name);
         // SAFETY: `Type` has the layout of an LLVM type, and LLVM only reads the list.
         unsafe {

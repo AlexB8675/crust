@@ -25,8 +25,12 @@ run shows every independent mistake.
 
 - **Printing:** labels become markers with a line, a start and a width, sorted by position. Each line is
   printed once, with one row per marker below it. A tab prints as four spaces, in the line and in the
-  marker row alike, so they stay aligned. A span over several lines is marked on its first line.
-- **Cost:** sorting takes `n log n` for `n` errors. Printing one error only touches the lines it shows.
+  marker row alike, so they stay aligned. Chinese, Japanese and Korean characters and most emoji count as two
+  columns. A span over several lines is marked on its first line.
+- **Long lines** are cut to 160 columns around the marker, with a `…` where something is missing. If two
+  labels on one line are too far apart for that, the line is printed once for each.
+- **Cost:** sorting takes `n log n` for `n` errors. Printing one error only touches the lines it shows, and
+  `crust` prints at most 100 errors.
 
 ## Writing a good error
 

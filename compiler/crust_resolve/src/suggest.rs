@@ -2,24 +2,49 @@
 
 /// Longer names are never compared, because the comparison takes time proportional to both lengths.
 const LONGEST: usize = 64;
+/// How many pairs of letters are compared for one file, which takes about 0.1 seconds. Every unknown name is
+/// compared with every other name, so a large file with many mistakes would take minutes without a limit.
+const MOST_WORK: usize = 50_000_000;
 
-/// The candidate closest to `wanted`, if one is close enough to be a likely typo.
-///
-/// Two names are close when at most a third of the longer one has to change. The first candidate wins a tie.
-pub fn closest<'a>(wanted: &str, candidates: impl Iterator<Item = &'a str>) -> Option<&'a str> {
-    let distance_to = |candidate: &str| {
-        let longer = wanted.len().max(candidate.len());
-        let limit = longer.div_ceil(3);
-        if longer > LONGEST || wanted.len().abs_diff(candidate.len()) > limit {
-            return None;
+/// Finds similar names, until the work for one file is used up.
+pub struct Suggester {
+    work_left: usize,
+}
+
+impl Default for Suggester {
+    fn default() -> Self {
+        Self { work_left: MOST_WORK }
+    }
+}
+
+impl Suggester {
+    /// The candidate closest to `wanted`, if one is close enough to be a likely typo.
+    ///
+    /// Two names are close when at most a third of the longer one has to change. The first candidate wins a tie.
+    pub fn closest<'a>(
+        &mut self,
+        wanted: &str,
+        candidates: impl Iterator<Item = &'a str>,
+    ) -> Option<&'a str> {
+        let mut best: Option<(usize, &str)> = None;
+        for candidate in candidates {
+            let longer = wanted.len().max(candidate.len());
+            let limit = longer.div_ceil(3);
+            let is_compared = longer <= LONGEST && wanted.len().abs_diff(candidate.len()) <= limit;
+            let work = if is_compared { wanted.len() * candidate.len() } else { 1 };
+            // Half a search could miss the best name, so it has no result.
+            self.work_left = self.work_left.checked_sub(work)?;
+            if !is_compared {
+                continue;
+            }
+            let distance = edit_distance(wanted, candidate);
+            let is_close = distance <= limit && distance < longer;
+            if is_close && best.is_none_or(|(least, _)| distance < least) {
+                best = Some((distance, candidate));
+            }
         }
-        let distance = edit_distance(wanted, candidate);
-        (distance <= limit && distance < longer).then_some(distance)
-    };
-    candidates
-        .filter_map(|candidate| Some((distance_to(candidate)?, candidate)))
-        .min_by_key(|(distance, _)| *distance)
-        .map(|(_, candidate)| candidate)
+        best.map(|(_, candidate)| candidate)
+    }
 }
 
 /// How many bytes have to be added, removed or replaced to turn `a` into `b`.
@@ -54,8 +79,19 @@ mod tests {
 
     #[test]
     fn the_first_of_equally_close_names_wins() {
-        assert_eq!(closest("rat", ["bat", "cat"].into_iter()), Some("bat"));
-        assert_eq!(closest("rat", ["elephant"].into_iter()), None);
-        assert_eq!(closest("x", ["y"].into_iter()), None, "names with nothing in common are never close");
+        let closest =
+            |wanted, names: &[&'static str]| Suggester::default().closest(wanted, names.iter().copied());
+        assert_eq!(closest("rat", &["bat", "cat"]), Some("bat"));
+        assert_eq!(closest("rat", &["elephant"]), None);
+        assert_eq!(closest("x", &["y"]), None, "names with nothing in common are never close");
+    }
+
+    #[test]
+    fn the_work_for_one_file_is_limited() {
+        let mut suggester = Suggester::default();
+        let names: Vec<String> = (0..10_000).map(|index| format!("some_function_{index}")).collect();
+        let mut suggest = || suggester.closest("some_funtcion_5", names.iter().map(String::as_str));
+        assert_eq!(suggest(), Some("some_function_5"));
+        assert!((0..1_000).any(|_| suggest().is_none()));
     }
 }

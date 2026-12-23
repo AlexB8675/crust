@@ -53,9 +53,11 @@ allowed, and whether a number fits. They are collected during the walk and check
 | `==` `!=` | numbers and `bool` |
 
 - `as` converts between number types, from `bool` to an integer, and from any type to itself.
-- A number converted with `as` takes the new type from the start: `3000000000 as u32` is fine, and
+- A number written directly before `as` takes the new type from the start: `3000000000 as u32` is fine, and
   `300 as u8` is an error. A negative number converted to an unsigned type is different: `-1 as u8`
   converts an `i32` and gives 255.
+- Everything else keeps its own type and is then converted, as in Rust. In `let n = 300; n as u8`, `n` stays
+  an `i32`, and in `(1 << 40) as u64`, the shift is calculated as an `i32` and is too far.
 - The range of a number is checked together with a `-` in front of it, so `-128i8` is fine.
 
 ## Example

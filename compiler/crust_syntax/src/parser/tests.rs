@@ -279,3 +279,23 @@ fn a_reported_character_does_not_stop_the_parser() {
     assert_eq!(codes("fn f() { $\n) }"), [Code::E0001, Code::E0100]);
     assert_eq!(codes("fn f() { $\n, 1; $\n] g(); }"), [Code::E0001, Code::E0100, Code::E0001, Code::E0100]);
 }
+
+#[test]
+fn a_forgotten_arrow_is_explained() {
+    let parsed = parsed("fn f(a: i32) i32 { a }");
+    assert_eq!(parsed.errors[0].message, "expected `->` or `{`, found name `i32`");
+    assert_eq!(parsed.errors[0].help.as_deref(), Some("write `->` before the type of the result"));
+    assert_eq!(parsed.tree, tree("fn f(a: i32) -> i32 { a }"));
+    assert_eq!(codes("fn f() -> i32 = 5 { } fn g() { }"), [Code::E0100]);
+    assert_eq!(codes("fn f() 5 { } fn g() 6 { }"), [Code::E0100; 2]);
+}
+
+#[test]
+fn junk_in_an_extern_block_does_not_hide_the_rest() {
+    let source = "extern \"C\" { const X: i32; fn a(); struct S { x: i32 } fn b(); 5 }";
+    let Item::Extern(block) = &parsed(source).file.items[0] else { panic!("expected a block") };
+    assert_eq!(block.fns.len(), 2);
+    assert_eq!(codes(source), [Code::E0100; 3]);
+    assert_eq!(codes("extern \"C\" { fn a(); 5"), [Code::E0102]);
+    assert_eq!(codes("extern \"C\" {\n let x = 1;\n fn a();\n}"), [Code::E0100]);
+}

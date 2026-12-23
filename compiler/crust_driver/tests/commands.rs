@@ -192,3 +192,34 @@ fn wrong_usage() {
     assert_eq!(help.status.code(), Some(0));
     assert!(text(&help.stdout).contains("Usage: crust"));
 }
+
+#[test]
+fn run_starts_the_program_it_built() {
+    let file = source("bare_name", "a.crust", SUM);
+    // Windows has a program with this name, which must not be the one that runs.
+    let mut command = Command::new(env!("CARGO_BIN_EXE_crust"));
+    command.current_dir(file.parent().unwrap()).args(["run", "a.crust", "-o", "whoami.exe"]);
+    assert_eq!(command.output().unwrap().status.code(), Some(42));
+}
+
+#[test]
+fn only_the_first_errors_are_printed() {
+    let content =
+        format!("fn main() {{ {} }}", (0..3_000).map(|i| format!("unknown_{i}; ")).collect::<String>());
+    let file = source("many", "a.crust", &content);
+    let stderr = text(&crust(["check", path(&file)]).stderr);
+    assert_eq!(stderr.matches("error[E0200]").count(), 100);
+    assert!(stderr.ends_with("\n3000 errors, of which the first 100 are shown\n"), "{}", stderr.len());
+    assert!(stderr.len() < 100_000);
+}
+
+/// C functions that the compiler uses itself may be declared in any way.
+#[test]
+fn declarations_of_functions_the_compiler_uses() {
+    let declarations = "extern \"C\" { fn exit() -> bool; fn _write(a: bool, b: f64); }";
+    let file =
+        source("own_names", "a.crust", &format!("{declarations} fn main() -> i32 {{ let a = 0; 1 / a }}"));
+    for build in ["--release", "--cpu=x86-64"] {
+        assert_fails(&["run", path(&file), build], 101, &["division by zero"]);
+    }
+}

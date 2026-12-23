@@ -47,7 +47,8 @@ fn run_compiler(compile: &Compile) -> i32 {
         (None, Action::Build) => build(&mut session, file, request)
             .map(|output| print_error(&format!("built {}\n", output.display()))),
         (None, Action::Run) => match build(&mut session, file, request) {
-            Ok(program) => match Process::new(&program).status() {
+            // Without a folder in front, Windows would look for a program with this name everywhere.
+            Ok(program) => match std::path::absolute(&program).and_then(|path| Process::new(path).status()) {
                 // Only a signal ends a program without a code, which Windows doesn't have.
                 Ok(status) => return status.code().unwrap_or(EXIT_FAILURE),
                 Err(error) => Err(BuildError::Tool(format!("can't run `{}`: {error}", program.display()))),

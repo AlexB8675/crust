@@ -145,7 +145,7 @@ impl Parser<'_> {
     }
 
     /// Skips one token, or everything between a bracket and its partner.
-    fn skip_token(&mut self) {
+    pub(super) fn skip_token(&mut self) {
         let partner = if is_opening(self.peek().kind) { self.partner(self.position) } else { None };
         match partner {
             Some(partner) => self.position = partner + 1,

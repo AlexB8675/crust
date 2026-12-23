@@ -11,7 +11,7 @@ uses LLVM.
 |---|---|
 | `lib.rs` | The interface of the crate, and the declarations of all functions. |
 | `function.rs` | The body of one function. |
-| `runtime.rs` | `crust.panic`, and the C function `main` where the program starts. |
+| `runtime.rs` | `crust_rt.panic`, and the C function `main` where the program starts. |
 | `llvm.rs` | A small layer over LLVM's C interface. It is the only file with `unsafe` code. |
 | `build.rs` | Finds LLVM: in `CRUST_LLVM_DIR`, or else through the `PATH` folder that holds `LLVM-C.dll`. |
 
@@ -26,15 +26,15 @@ uses LLVM.
 | `+ - *` | The plain instructions, which wrap. They never get LLVM's `nsw` or `nuw`. |
 | `overflows(a + b)` | `llvm.sadd.with.overflow` and its relatives. |
 | Float to integer | `llvm.fptosi.sat` and `llvm.fptoui.sat`, which clamp and turn NaN into 0. |
-| `assert` | A jump to a block that calls `crust.panic` with the finished message. |
+| `assert` | A jump to a block that calls `crust_rt.panic` with the finished message. |
 
-**Names.** Crust's own functions are called `crust.name`, so a function called `exit` or `memcpy` doesn't
-clash with C's. C functions keep their names.
+**Names.** Functions written in Crust are called `crust.name`, and those of the runtime `crust_rt.name`, so a
+function called `exit`, `memcpy` or `panic` doesn't clash with either. C functions keep their names.
 
 **C functions** follow the Windows x64 rules. For the types of this milestone, only `bool` needs care: it is
 passed as a whole byte that is 0 or 1.
 
-**Panics.** `crust.panic` writes the message to the standard error stream and calls C's `exit(101)`, which
+**Panics.** `crust_rt.panic` writes the message to the standard error stream and calls C's `exit(101)`, which
 also prints whatever the program still had buffered. It is marked `cold` and `noinline`, so LLVM moves the
 calls out of the way of the normal path. It is left out when nothing can panic.
 
@@ -103,7 +103,7 @@ bb1:                                              ; preds = %bb0
   ret i32 %16
 
 panic:                                            ; preds = %bb0
-  call void @crust.panic(ptr @0, i64 47)
+  call void @crust_rt.panic(ptr @0, i64 47)
   unreachable
 }
 ```

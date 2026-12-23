@@ -209,8 +209,13 @@ impl Parser<'_> {
             }
             let open = self.position;
             self.advance();
-            let args = self.list(open, "an argument", starts_expression, Self::expression);
+            let errors_before = self.recovery.count;
+            let mut args = self.list(open, "an argument", starts_expression, Self::expression);
             let span = self.span_from(callee.span);
+            if self.recovery.count > errors_before {
+                // Stands for arguments that couldn't be read, so that nothing complains about their number.
+                args.push(self.expr(ExprKind::Error, span));
+            }
             callee = self.expr(ExprKind::Call { callee: Box::new(callee), args }, span);
         }
     }

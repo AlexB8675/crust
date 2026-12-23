@@ -129,12 +129,12 @@ fn panics_say_where_and_stay_out_of_the_way() {
     let debug = ir(source, Debug);
     assert_contains(
         &debug,
-        &["panic at test.crust:3:5: division by zero\\0A", "@crust.panic(", "@_write(", "@exit("],
+        &["panic at test.crust:3:5: division by zero\\0A", "@crust_rt.panic(", "@_write(", "@exit("],
     );
     for attribute in ["cold", "noinline", "noreturn"] {
         assert_contains(&debug, &[attribute]);
     }
-    assert!(!ir("fn main() { }", Debug).contains("crust.panic"));
+    assert!(!ir("fn main() { }", Debug).contains("crust_rt.panic"));
 }
 
 #[test]

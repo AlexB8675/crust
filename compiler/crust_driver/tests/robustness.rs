@@ -2,11 +2,15 @@
 //!
 //! Every program comes from a number, the seed. A failure prints both.
 
+mod common;
+
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crust_codegen::Profile;
 use crust_driver::{BuildError, BuildRequest, Dump, Session, dump};
 use crust_syntax::with_deep_stack;
+
+use common::Random;
 
 const SUM: &str = include_str!("../../../tests/run/sum.crust");
 const TOKENS: &[&str] = &[
@@ -16,27 +20,6 @@ const TOKENS: &[&str] = &[
     "^", "!", "~", "<<", ">>", "==", "!=", "<", "<=", "&&", "||", "\"", "/*", "*/", "//", "$", "ö", "\n",
     ".", "#",
 ];
-
-/// The SplitMix64 generator: the same seed always gives the same numbers.
-struct Random(u64);
-
-impl Random {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut mixed = self.0;
-        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        mixed ^ (mixed >> 31)
-    }
-
-    fn below(&mut self, limit: usize) -> usize {
-        (self.next() % limit as u64) as usize
-    }
-
-    fn pick<'a>(&mut self, choices: &[&'a str]) -> &'a str {
-        choices[self.below(choices.len())]
-    }
-}
 
 fn random_text(random: &mut Random) -> String {
     let length = random.below(200);

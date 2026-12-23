@@ -119,7 +119,7 @@ start:
 ## Speed
 
 `crust check` has to handle 100,000 lines in under one second. This measures it, and also that twice the
-lines take about twice the time:
+lines take about twice the time. Files with 20,000 mistakes have to be done in a second too:
 
 ```
 cargo test --release -p crust_driver --test speed -- --ignored --nocapture
@@ -134,6 +134,7 @@ cargo test --release -p crust_driver --test speed -- --ignored --nocapture
 | `tests/run` | Programs that are run in both builds. Comments at the top say what must happen. |
 | `compiler/crust_driver/tests/commands.rs` | The `crust` command. |
 | `compiler/crust_driver/tests/robustness.rs` | 20,000 broken programs and 3,000 generated ones. None may crash the compiler. |
+| `compiler/crust_driver/tests/results.rs` | 960 random functions that are correct in Crust and in Rust. They must compute the same in both. |
 
 The examples on the pages in `docs/compiler` and `docs/errors` are tested too.
 

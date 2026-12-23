@@ -159,8 +159,22 @@ fn number_edges() {
 
 #[test]
 fn a_converted_literal_takes_the_new_type() {
-    assert_eq!(codes("fn f() { 3000000000 as u32; (1 << 40) as u64; -1 as u8; -1 as i64; }"), []);
-    assert_eq!(codes("fn f() { 300 as u8; }"), [E0308]);
+    assert_eq!(codes("fn f() { 3000000000 as u32; -3000000000 as i64; -1 as u8; !3000000000 as u64; }"), []);
+    assert_eq!(codes("fn f() { 300 as u8; (300) as u8; -129 as i8; !300 as u8; }"), [E0308; 4]);
+}
+
+#[test]
+fn converting_anything_else_does_not_change_its_type() {
+    for (source, name, want) in [
+        ("fn f() { let n = 5; n as u8; }", "n", "i32"),
+        ("fn f() { let n = 300; n as u8; (n * 2) as i64; }", "n", "i32"),
+        ("fn f() { let n = 5; let m = (n * 400) as u8; m }", "n", "i32"),
+        ("fn f() { let x = 1.5; x as f32; }", "x", "f64"),
+        ("fn g(n: i32) { } fn f() { let n = 5; let m = n as i64; g(n); }", "n", "i32"),
+    ] {
+        let source = source.replace("; m }", "; m; }");
+        assert_eq!(type_of(&source, name), want, "{source}");
+    }
 }
 
 #[test]
@@ -246,4 +260,24 @@ fn a_broken_block_has_no_type_errors() {
     }
     let deep = format!("fn f() -> i32 {{ {}1{} }}", "(".repeat(3_000), ")".repeat(3_000));
     assert_eq!(codes(&deep), [E0105]);
+}
+
+#[test]
+fn a_broken_signature_or_call_has_no_type_errors() {
+    let uses = "fn g() -> i32 { let x = add(1, 2); add(x, 3) }";
+    for (source, want) in [
+        ("fn add(a: i32, b: i32) i32 { a + b }", E0100),
+        ("fn add(a: i32, b: i32): i32 { a + b }", E0100),
+        ("fn add(a: i32, b: i32) => i32 { a + b }", E0100),
+        ("fn add(a: i32, b: i32) -> { a + b }", E0100),
+        ("extern \"C\" { fn add(a: i32, b: i32) i32; }", E0100),
+        ("extern \"C\" { const X: i32; fn add(a: i32, b: i32) -> i32; }", E0100),
+        ("fn add(a: i32, b: i32) -> i32 { a + b } fn h(x: i32) -> i32 { add(x, &x) }", E0100),
+        ("fn add(a: i32, b: i32) -> i32 { a + b } fn h(x: i32) -> i32 { add(&x, x) }", E0100),
+        ("fn add(a: i32, b: i32) -> i32 { a + b } fn h() -> i32 { add(\"text\") }", E0100),
+    ] {
+        assert_eq!(codes(&format!("{source} {uses}")), [want], "{source}");
+    }
+    let wrong_body = "fn add(a: i32, b: i32) i32 { a == b }";
+    assert_eq!(codes(&format!("{wrong_body} {uses}")), [E0100, E0300], "the body is still checked");
 }

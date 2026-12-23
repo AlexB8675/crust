@@ -128,7 +128,8 @@ fn value_type(session: &Session, types: &Types, ty: TypeId) -> Option<llvm::Type
     }
 }
 
-/// Crust's own functions get a prefix, so that they can't clash with a C function.
+/// Functions written in Crust get the prefix `crust.`. No C function and no function of the runtime has a name
+/// that starts with it.
 fn declare(session: &Session, input: &Input, function: &mir::Function) -> llvm::Function {
     let signature = &function.signature;
     let value_type = |ty: &TypeId| value_type(session, input.types, *ty);
@@ -136,12 +137,12 @@ fn declare(session: &Session, input: &Input, function: &mir::Function) -> llvm::
     let ret = value_type(&signature.ret).unwrap_or_else(|| session.void_type());
     let name = input.names.get(function.name.name);
     if !function.is_extern {
-        let declared = session.function(&format!("crust.{name}"), &params, ret);
+        let declared = session.new_function(&format!("crust.{name}"), &params, ret);
         session.make_internal(declared);
         return declared;
     }
     // C passes a `bool` as a whole byte that is 0 or 1. LLVM doesn't do that by itself.
-    let declared = session.function(name, &params, ret);
+    let declared = session.c_function(name, &params, ret);
     let is_bool = |ty: &TypeId| input.types.get(*ty) == Type::Bool;
     let with_content = signature.params.iter().filter(|ty| value_type(ty).is_some());
     for (index, _) in with_content.enumerate().filter(|(_, ty)| is_bool(ty)) {

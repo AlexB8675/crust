@@ -1,0 +1,21 @@
+// Names that the compiler or C's library also use.
+// stdout: ok
+// exit: 101
+// stderr: names.crust:20:5: division by zero
+
+extern "C" {
+    fn putchar(c: i32) -> i32;
+}
+
+fn panic() { putchar(111); }
+fn exit(code: i32) -> i32 { code }
+fn start() -> i32 { exit(107) }
+fn _write(a: u8) -> u8 { a }
+fn printf() { putchar(start()); }
+
+fn main() -> i32 {
+    let zero = _write(0) as i32;
+    panic();
+    printf();
+    1 / zero
+}

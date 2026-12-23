@@ -1,7 +1,7 @@
 //! Functions and `extern` blocks.
 
 use super::Parser;
-use super::recovery::starts_item;
+use super::recovery::{ends_statements, starts_item};
 use crate::ast::{Block, ExternBlock, FnItem, Item, Param, TypeExpr};
 use crate::token::TokenKind;
 
@@ -40,11 +40,22 @@ impl Parser<'_> {
         let mut fns = Vec::new();
         let open = self.position;
         if self.expect(TokenKind::LeftBrace) {
-            while matches!(self.peek().kind, TokenKind::Fn | TokenKind::Pub) {
-                match self.function(true) {
-                    Some(function) => fns.push(function),
-                    None => self.skip_statement(),
+            loop {
+                let start = self.position;
+                match self.peek().kind {
+                    TokenKind::Fn | TokenKind::Pub => match self.function(true) {
+                        Some(function) => fns.push(function),
+                        None => self.skip_statement(),
+                    },
+                    kind if ends_statements(kind) || self.partner(open).is_none() => break,
+                    _ => {
+                        self.unexpected("`fn` or `}`");
+                        // `skip_statement` stays at a `let` that starts a line.
+                        self.skip_token();
+                        self.skip_statement();
+                    }
                 }
+                debug_assert!(self.position > start, "the parser is stuck at token {start}");
             }
             self.close(open, "`fn` or `}`");
         }
@@ -67,12 +78,32 @@ impl Parser<'_> {
         } else {
             Vec::new()
         };
-        let ret = self.eat(TokenKind::Arrow).then(|| self.ty());
+        let ret = self.result(is_extern);
         let signature_is_broken = self.recovery.count > errors_before;
 
         let body = if is_extern { self.no_body() } else { Some(self.body()) };
         let span = self.span_from(start);
         Some(FnItem { is_pub, name, params, ret, body, signature_is_broken, span })
+    }
+
+    /// Reads `->` and the type after it, if there are any. Without the arrow, reports that and still uses the type.
+    fn result(&mut self, is_extern: bool) -> Option<TypeExpr> {
+        if self.eat(TokenKind::Arrow) {
+            return Some(self.ty());
+        }
+        let ends =
+            |kind| matches!(kind, TokenKind::LeftBrace | TokenKind::Semicolon) || ends_statements(kind);
+        let is_type = |kind| matches!(kind, TokenKind::Ident(_) | TokenKind::LeftParen);
+        if ends(self.peek().kind) {
+            return None;
+        }
+        let expected = if is_extern { "`->` or `;`" } else { "`->` or `{`" };
+        self.unexpected_with_help(expected, Some("write `->` before the type of the result"));
+        let start = self.peek().span;
+        while !is_type(self.peek().kind) && !ends(self.peek().kind) {
+            self.advance();
+        }
+        Some(if is_type(self.peek().kind) { self.ty() } else { TypeExpr::Error(start) })
     }
 
     fn body(&mut self) -> Block {

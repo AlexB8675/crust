@@ -50,7 +50,7 @@ fn check_speed() {
     // Other programs can only make a run slower, so the best one counts. The sizes take turns, so that both
     // are slowed down alike.
     let mut best = [Duration::MAX; 2];
-    for _ in 0..8 {
+    for _ in 0..20 {
         for (best, source) in best.iter_mut().zip(&sources) {
             *best = time_to_check(source).min(*best);
         }
@@ -60,4 +60,27 @@ fn check_speed() {
     println!("50,000 lines: {half:?}; 100,000 lines: {full:?}; {ratio:.2} times as long");
     assert!(full < Duration::from_secs(1));
     assert!(ratio < 2.3, "a stage is not linear");
+}
+
+/// Programs with thousands of mistakes, which are searched for similar names and printed.
+#[test]
+#[ignore = "only a release build gives useful numbers"]
+fn error_speed() {
+    let lines = |line: fn(usize) -> String| (0..20_000).map(line).collect::<String>();
+    let programs = [
+        ("one missing function", lines(|index| format!("fn work_{index}() {{ missing_one(); }}\n"))),
+        ("misspelled names", lines(|index| format!("fn work_{index}() {{ wrok_{index}(); }}\n"))),
+        ("one long line", format!("fn f() {{ {} }}", lines(|index| format!("unknown_{index}; ")))),
+        ("broken statements", lines(|index| format!("fn work_{index}() {{ let = ; ) }}\n"))),
+    ];
+    for (name, source) in programs {
+        let mut session = Session::default();
+        let file = session.sources.add("wrong.crust".into(), source);
+        let start = Instant::now();
+        with_deep_stack(|| check(&mut session, file, Profile::Debug));
+        let length = session.take_errors().len();
+        let time = start.elapsed();
+        println!("{name}: {time:?}, {length} bytes of errors");
+        assert!(time < Duration::from_secs(1) && length < 200_000);
+    }
 }

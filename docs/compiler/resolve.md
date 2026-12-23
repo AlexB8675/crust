@@ -34,8 +34,11 @@ deep the nesting, and the whole stage takes time proportional to the file.
 
 **Suggestions** compare the unknown name with every visible one by edit distance: the number of letters to
 add, remove or replace. A name is suggested when at most a third of the longer one has to change. Locals
-come before functions, and the one defined first wins a tie. An unknown name is reported once per
-function, however often it is used.
+come before functions, and the one defined first wins a tie. The work for this is limited: after about
+50 million compared letters in one file, further unknown names get no suggestion.
+
+An unknown name is reported once per function, however often it is used. If it is called, it is reported
+once per file, since the most likely mistake is a single missing declaration.
 
 ## Example
 

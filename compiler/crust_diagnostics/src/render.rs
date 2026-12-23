@@ -1,18 +1,30 @@
 //! Printing an error together with the source lines it points at.
 
+use std::ops::Range;
+
 use crust_source::SourceMap;
+use unicode_width::UnicodeWidthChar;
 
 use crate::{Diagnostic, Label};
 
 const TAB: &str = "    ";
+/// How many columns of a source line are printed at most. Longer ones are cut around what is marked.
+const WIDEST: usize = 160;
 
-/// A label turned into what is printed: its line, and where its marker starts and ends.
+/// A label turned into what is printed: its line, and the columns its marker covers, counted from 0.
 struct Marker<'a> {
     line: u32,
-    start: usize,
-    width: usize,
+    columns: Range<usize>,
     symbol: &'a str,
     text: &'a str,
+}
+
+/// The part of a source line that is printed.
+struct Excerpt {
+    line: u32,
+    /// The columns of the source line that are visible.
+    columns: Range<usize>,
+    text: String,
 }
 
 /// Renders one error as text that ends in a newline.
@@ -22,7 +34,7 @@ pub fn render(diagnostic: &Diagnostic, sources: &SourceMap) -> String {
     let primary = &diagnostic.primary;
     let mut markers = vec![marker(primary, "^", sources)];
     markers.extend(diagnostic.secondary.iter().map(|label| marker(label, "-", sources)));
-    markers.sort_by_key(|marker| (marker.line, marker.start));
+    markers.sort_by_key(|marker| (marker.line, marker.columns.start));
 
     let file = primary.span.file;
     let at = sources.location(file, primary.span.start);
@@ -32,22 +44,28 @@ pub fn render(diagnostic: &Diagnostic, sources: &SourceMap) -> String {
 
     let mut out = format!("error[{}]: {}\n", diagnostic.code.as_str(), diagnostic.message);
     out += &format!("{empty}--> {path}:{}:{}\n{empty} |\n", at.line, at.column);
-    let mut printed_line = 0;
+    let mut printed: Option<Excerpt> = None;
     for marker in markers {
-        if marker.line != printed_line {
-            printed_line = marker.line;
-            let source = sources.line_text(file, marker.line).replace('\t', TAB);
-            out += format!("{:>gutter$} | {source}", marker.line).trim_end();
-            out += "\n";
-        }
-        let row = format!(
-            "{empty} | {}{} {}",
-            " ".repeat(marker.start),
-            marker.symbol.repeat(marker.width),
-            marker.text
-        );
+        let is_visible = |excerpt: &Excerpt| {
+            excerpt.line == marker.line && excerpt.columns.contains(&marker.columns.start)
+        };
+        let excerpt = match printed.take().filter(is_visible) {
+            Some(excerpt) => excerpt,
+            None => {
+                let excerpt = excerpt(&marker, sources.line_text(file, marker.line));
+                out += format!("{:>gutter$} | {}", marker.line, excerpt.text).trim_end();
+                out += "\n";
+                excerpt
+            }
+        };
+        // A cut line starts with a `…`, which takes one column.
+        let shift = usize::from(excerpt.columns.start > 0);
+        let start = marker.columns.start - excerpt.columns.start + shift;
+        let width = marker.columns.end.min(excerpt.columns.end).saturating_sub(marker.columns.start).max(1);
+        let row = format!("{empty} | {}{} {}", " ".repeat(start), marker.symbol.repeat(width), marker.text);
         out += row.trim_end();
         out += "\n";
+        printed = Some(excerpt);
     }
     if let Some(help) = &diagnostic.help {
         out += &format!("{empty} |\n{empty} = help: {help}\n");
@@ -61,21 +79,55 @@ fn marker<'a>(label: &'a Label, symbol: &'a str, sources: &SourceMap) -> Marker<
     let span = label.span;
     let at = sources.location(span.file, span.start);
     let line = sources.line_text(span.file, at.line);
-    let from_label: String = line.chars().skip(at.column as usize - 1).collect();
-    let before = &line[..line.len() - from_label.len()];
-    let marked = &from_label[..from_label.floor_char_boundary((span.end - span.start) as usize)];
-    Marker {
-        line: at.line,
-        start: printed_width(before),
-        width: printed_width(marked).max(1),
-        symbol,
-        text: &label.text,
+    let offset = line.char_indices().nth(at.column as usize - 1).map_or(line.len(), |(offset, _)| offset);
+    let (before, after) = line.split_at(offset);
+    let marked = &after[..after.floor_char_boundary((span.end - span.start) as usize)];
+    let start = printed_width(before);
+    Marker { line: at.line, columns: start..start + printed_width(marked), symbol, text: &label.text }
+}
+
+/// Chooses the part of a line to print, so that the start of the marker is in it.
+fn excerpt(marker: &Marker, line: &str) -> Excerpt {
+    let width = printed_width(line);
+    if width <= WIDEST {
+        return Excerpt { line: marker.line, columns: 0..usize::MAX, text: line.replace('\t', TAB) };
     }
+    let wanted_start = marker.columns.start.saturating_sub(WIDEST / 2);
+    let mut columns = wanted_start..wanted_start;
+    let mut text = String::new();
+    let mut column = 0;
+    for c in line.chars() {
+        let end = column + char_width(c);
+        if end > wanted_start + WIDEST {
+            text.push('…');
+            break;
+        }
+        if column >= wanted_start {
+            if text.is_empty() {
+                columns.start = column;
+            }
+            columns.end = end;
+            if c == '\t' { text += TAB } else { text.push(c) }
+        }
+        column = end;
+    }
+    if columns.start > 0 {
+        text.insert(0, '…');
+    }
+    // The end of the line can be marked too.
+    columns.end += usize::from(columns.end == width);
+    Excerpt { line: marker.line, columns, text }
 }
 
 /// How many columns `text` takes when printed, with tabs replaced by [`TAB`].
 fn printed_width(text: &str) -> usize {
-    text.chars().map(|c| if c == '\t' { TAB.len() } else { 1 }).sum()
+    text.chars().map(char_width).sum()
+}
+
+/// Terminals show Chinese, Japanese and Korean characters and most emoji two columns wide, and put accents that
+/// are characters of their own on top of the one before.
+fn char_width(c: char) -> usize {
+    if c == '\t' { TAB.len() } else { c.width().unwrap_or(1) }
 }
 
 #[cfg(test)]
@@ -128,6 +180,40 @@ error[E0307]: `text` can't be changed
             render(&diagnostic, &sources),
             "error[E0200]: unknown name `x`\n --> src/main.crust:1:2\n  |\n1 |     x = 1;\n  |     ^\n"
         );
+    }
+
+    #[test]
+    fn wide_characters_take_two_columns() {
+        let (sources, file) = file("/* 日本語 é e\u{301} 🦀 */ x 界y\n");
+        let error = |needle| Diagnostic::error(Code::E0200, find(&sources, file, needle, 0), "m");
+        let markers = |needle| render(&error(needle), &sources).lines().last().unwrap().to_string();
+        assert_eq!(markers("x"), format!("  | {}^", " ".repeat(20)));
+        assert_eq!(markers("界y"), format!("  | {}^^^", " ".repeat(22)));
+    }
+
+    #[test]
+    fn long_lines_are_cut_around_the_marker() {
+        let (sources, file) =
+            file(&format!("{}first {}last{}\n", "a ".repeat(500), "b ".repeat(500), " c".repeat(500)));
+        let (first, last) = (find(&sources, file, "first", 0), find(&sources, file, "last", 0));
+        let text = render(&Diagnostic::error(Code::E0200, last, "m").also(first, "here"), &sources);
+        let lines: Vec<&str> = text.lines().skip(3).collect();
+        assert_eq!(lines.len(), 4, "the line is shown once for each place:\n{text}");
+        for (source, marker, word) in [(lines[0], lines[1], "first"), (lines[2], lines[3], "last")] {
+            let column = |text: &str, pattern: &str| text[..text.find(pattern).unwrap()].chars().count();
+            assert!(source.starts_with("1 | …") && source.ends_with('…'), "{source}");
+            assert!(source.chars().count() < 170);
+            assert_eq!(column(source, word), column(marker, if word == "last" { "^^^^" } else { "-----" }));
+        }
+    }
+
+    #[test]
+    fn a_long_marker_ends_where_the_line_is_cut() {
+        let (sources, file) = file(&"x".repeat(100_000));
+        let text = render(&Diagnostic::error(Code::E0200, Span::new(file, 0, 100_000), "m"), &sources);
+        let lines: Vec<&str> = text.lines().skip(3).collect();
+        assert!(lines[0].ends_with("x…") && lines[0].len() < 200);
+        assert_eq!(lines[1].matches('^').count(), lines[0].matches('x').count());
     }
 
     #[test]

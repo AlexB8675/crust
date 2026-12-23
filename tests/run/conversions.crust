@@ -1,0 +1,27 @@
+// The same results in both builds.
+
+fn same(n: i32) -> i32 { n }
+
+fn main() -> i32 {
+    // Converting a variable doesn't change the type it had before.
+    let x = 16777217.0;
+    let narrow = x as f32;
+    if x as i32 != 16777217 || narrow as i32 != 16777216 { return 1; }
+    let n = 100;
+    if ((n * 3) / 2) as u8 != 150 || same(n) != 100 { return 2; }
+    let a = 5; let b = 10;
+    if ((a - b) / 2) as u32 != 4294967294 { return 3; }
+    let large = 300;
+    if large as u8 != 44 { return 4; }
+    let count = 200;
+    if (count * 100 / 400) as u8 != 50 { return 5; }
+
+    // Neither does converting a calculation with numbers only.
+    if ((100 * 3) / 2) as u8 != 150 || (7 / 2) as f64 != 3.0 { return 6; }
+    if ({ 300 }) as u8 != 44 { return 7; }
+
+    // A number by itself has the new type from the start.
+    if 3000000000 as u32 != 3000000000u32 || -(5) as i64 != -5i64 || !0 as u64 != 18446744073709551615 { return 8; }
+    if -1 as u8 != 255 || 16777217.0 as f32 as i32 != 16777216 { return 9; }
+    0
+}

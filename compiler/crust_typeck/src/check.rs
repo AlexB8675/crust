@@ -509,10 +509,16 @@ impl<'a> Checker<'a> {
     fn cast(&mut self, value: ExprId, to: Type) -> Ty {
         let from = self.expr(value, None);
         // In `300 as u8`, the number is meant to be a `u8` from the start. But `-1 as u8` converts an `i32`.
-        let is_negation = matches!(self.body.exprs[value].kind, ExprKind::Unary { op: UnaryOp::Neg, .. });
-        let takes_target = match (self.variables.look(from), to) {
-            (Look::Open(_, Kind::Int), Type::Int(to)) => to.signed() || !is_negation,
-            (Look::Open(_, Kind::Float), Type::Float(_)) => true,
+        let (mut number, mut is_negated) = (value, false);
+        while let ExprKind::Unary { op, operand } = self.body.exprs[number].kind {
+            is_negated |= op == UnaryOp::Neg;
+            number = operand;
+        }
+        let takes_target = match (&self.body.exprs[number].kind, self.variables.look(from), to) {
+            (ExprKind::Int { .. }, Look::Open(_, Kind::Int), Type::Int(to)) => to.signed() || !is_negated,
+            (ExprKind::Float { .. }, Look::Open(_, Kind::Float), Type::Float(_)) => true,
+            // Anything else keeps its own type. Taking the new one would change how it is calculated, and the
+            // types of the variables in it.
             _ => false,
         };
         if takes_target {
@@ -543,7 +549,9 @@ impl<'a> Checker<'a> {
             });
             self.expr(arg, expected);
         }
-        if !count_fits {
+        // The parser puts an error at the end if it couldn't read all arguments.
+        let is_broken = args.last().is_some_and(|&arg| matches!(self.body.exprs[arg].kind, ExprKind::Error));
+        if !count_fits && !is_broken {
             self.wrong_argument_count(id, function, args.len());
         }
         Ty::Known(types.get(signature.ret))

@@ -14,7 +14,7 @@ pub use crust_syntax::{PrimitiveType, primitive};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use scopes::Scopes;
-use suggest::closest;
+use suggest::Suggester;
 
 crust_source::define_id!(
     /// A function, `extern` ones included, numbered in source order.
@@ -47,6 +47,8 @@ pub fn resolve(file: &File, names: &Interner, out: &mut Diagnostics) -> Resoluti
         fns: FxHashMap::default(),
         scopes: Scopes::default(),
         reported: FxHashSet::default(),
+        reported_calls: FxHashSet::default(),
+        suggester: Suggester::default(),
         result: Resolutions { fns: IdVec::new(), names: FxHashMap::default(), main: None },
     };
     for (function, is_extern) in functions(file) {
@@ -78,6 +80,9 @@ struct Resolver<'a> {
     scopes: Scopes,
     /// The unknown names already reported in this function.
     reported: FxHashSet<Symbol>,
+    /// The unknown functions already reported in this file. They are probably missing just once.
+    reported_calls: FxHashSet<Symbol>,
+    suggester: Suggester,
     result: Resolutions,
 }
 
@@ -139,7 +144,7 @@ impl Resolver<'_> {
             "int" => Some("i32"),
             "float" => Some("f32"),
             "double" => Some("f64"),
-            _ => closest(name, PrimitiveType::ALL.iter().map(|ty| ty.name())),
+            _ => self.suggester.closest(name, PrimitiveType::ALL.iter().map(|ty| ty.name())),
         };
         self.unknown(Code::E0202, "type", *ident, meant);
     }
@@ -151,18 +156,20 @@ impl Resolver<'_> {
         self.out.push(diagnostic);
     }
 
-    fn name(&mut self, ident: Ident) -> Resolution {
+    /// Finds what a name refers to. `is_called` says whether it is used as a function.
+    fn name(&mut self, ident: Ident, is_called: bool) -> Resolution {
         if let Some(local) = self.scopes.find(ident.name) {
             return Resolution::Local(local);
         }
         if let Some((_, resolution)) = self.fns.get(&ident.name) {
             return *resolution;
         }
-        if self.reported.insert(ident.name) {
+        let is_new = !is_called || self.reported_calls.insert(ident.name);
+        if is_new && self.reported.insert(ident.name) {
             let names = self.names;
             let visible =
                 self.scopes.names().chain(self.result.fns.iter_enumerated().map(|(_, ident)| ident.name));
-            let meant = closest(names.get(ident.name), visible.map(|name| names.get(name)));
+            let meant = self.suggester.closest(names.get(ident.name), visible.map(|name| names.get(name)));
             self.unknown(Code::E0200, "name", ident, meant);
         }
         Resolution::Error
@@ -191,11 +198,16 @@ impl Resolver<'_> {
     fn expr(&mut self, expr: &Expr) {
         match &expr.kind {
             ExprKind::Name(ident) => {
-                let resolution = self.name(*ident);
+                let resolution = self.name(*ident, false);
                 self.result.names.insert(expr.id, resolution);
             }
             ExprKind::Call { callee, args } => {
-                self.expr(callee);
+                if let ExprKind::Name(ident) = callee.kind {
+                    let resolution = self.name(ident, true);
+                    self.result.names.insert(callee.id, resolution);
+                } else {
+                    self.expr(callee);
+                }
                 self.exprs(args);
             }
             ExprKind::Unary { operand, .. } => self.expr(operand),

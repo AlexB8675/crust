@@ -148,3 +148,13 @@ fn finds_main() {
     assert_eq!(resolved("fn f() { } fn main() { }").resolutions.main.map(|id| id.index()), Some(1));
     assert_eq!(resolved("extern \"C\" { fn main(); }").resolutions.main, None);
 }
+
+#[test]
+fn an_unknown_function_is_reported_once_per_file() {
+    assert_eq!(codes("fn a() { missing(); missing(); } fn b() { missing(1); }"), [E0200]);
+    assert_eq!(
+        codes("fn a() { missing; } fn b() { missing; }"),
+        [E0200; 2],
+        "these may be different variables"
+    );
+}

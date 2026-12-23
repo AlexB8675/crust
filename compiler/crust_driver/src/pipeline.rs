@@ -13,6 +13,9 @@ use crust_typeck::{IntType, Type, Types};
 
 use crate::link;
 
+/// How many errors are printed. Nobody reads more at once, and a broken file can have thousands.
+const MOST_ERRORS: usize = 100;
+
 /// What all stages share during one run of the compiler.
 #[derive(Default)]
 pub struct Session {
@@ -69,13 +72,18 @@ impl Session {
         Ok(self.sources.add(path.into(), text))
     }
 
-    /// Takes the errors found so far, as text. It is empty if there are none.
+    /// Takes the errors found so far, as text. It is empty if there are none. Only the first
+    /// [`MOST_ERRORS`] are written out.
     pub fn take_errors(&mut self) -> String {
         let errors = std::mem::take(&mut self.diagnostics).into_sorted();
-        let mut text: String = errors.iter().map(|error| render(error, &self.sources) + "\n").collect();
+        let shown = errors.iter().take(MOST_ERRORS);
+        let mut text: String = shown.map(|error| render(error, &self.sources) + "\n").collect();
         match errors.len() {
             0 => {}
             1 => text += "1 error\n",
+            count if count > MOST_ERRORS => {
+                text += &format!("{count} errors, of which the first {MOST_ERRORS} are shown\n");
+            }
             count => text += &format!("{count} errors\n"),
         }
         text

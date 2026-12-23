@@ -28,3 +28,4 @@ find-msvc-tools = "0.1.18"
 insta = "1.49.0"
 llvm-sys = { version = "231", features = ["no-llvm-linking", "disable-alltargets-init"] }
 rustc-hash = "2.1.5"
+unicode-width = "0.2.2"
