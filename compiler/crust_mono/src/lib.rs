@@ -42,9 +42,9 @@ mod tests {
         let expanded = crust_expand::expand(crust_syntax::parse(&tokens, &names, &mut out), &mut out);
         let resolutions = crust_resolve::resolve(&expanded.file, &names, &mut out);
         let hir = crust_hir::lower(&expanded, &resolutions, &names, &mut out);
-        let mut typed = crust_typeck::check(&hir, &names, &mut out);
+        let typed = crust_typeck::check(&hir, &names, &mut out);
         assert!(!out.has_errors(), "{source}");
-        let program = crust_mir::build(&hir, &mut typed, BuildOptions { overflow_checks: false });
+        let program = crust_mir::build(&hir, &typed, BuildOptions { overflow_checks: false });
         let functions = reachable(&program, program.main.unwrap());
         functions.iter().map(|id| names.get(program.fns[*id].name.name).to_string()).collect()
     }

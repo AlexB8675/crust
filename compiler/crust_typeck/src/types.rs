@@ -1,15 +1,25 @@
 //! The types of the language.
 
-use std::fmt;
-
 use crust_hir::TypeRefKind;
-use crust_resolve::PrimitiveType;
-use crust_source::IdVec;
+use crust_resolve::{AdtId, PrimitiveType};
+use crust_source::{Id, Interner};
 use rustc_hash::FxHashMap;
+
+use crate::overlay::{Added, Remap};
 
 crust_source::define_id!(
     /// A type in [`Types`]. Equal types have equal ids.
     pub struct TypeId
+);
+
+crust_source::define_id!(
+    /// The types in a tuple. Equal lists have equal ids.
+    pub struct ListId
+);
+
+crust_source::define_id!(
+    /// A type that isn't known yet, while a function body is checked.
+    pub struct VariableId
 );
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -17,11 +27,67 @@ pub enum Type {
     Int(IntType),
     Float(FloatType),
     Bool,
+    Char,
+    /// Text that can't be changed: a pointer and a length.
+    Str,
     Unit,
     /// The type of an expression that never finishes, such as `return`. It fits every other type.
     Never,
     /// The type of something that has already been reported. It fits every other type.
     Error,
+    Pointer {
+        to: TypeId,
+        mutable: bool,
+    },
+    /// A pointer to several values, and their number.
+    Slice {
+        of: TypeId,
+        mutable: bool,
+    },
+    Array {
+        of: TypeId,
+        len: u64,
+    },
+    Tuple(ListId),
+    /// A struct or an enum.
+    Adt(AdtId),
+    /// Only while a body is checked.
+    Variable(VariableId),
+}
+
+macro_rules! known_types {
+    ($($name:ident $ty:expr;)*) => {
+        #[allow(clippy::upper_case_acronyms)]
+        enum Known { $($name),* }
+
+        /// Types without parts have the same id everywhere.
+        impl TypeId {
+            $(pub const $name: TypeId = TypeId(Known::$name as u32);)*
+        }
+
+        const KNOWN: &[Type] = &[$($ty),*];
+    };
+}
+
+known_types! {
+    ERROR Type::Error;
+    NEVER Type::Never;
+    UNIT Type::Unit;
+    BOOL Type::Bool;
+    CHAR Type::Char;
+    STR Type::Str;
+    I8 Type::Int(IntType::I8);
+    I16 Type::Int(IntType::I16);
+    I32 Type::Int(IntType::I32);
+    I64 Type::Int(IntType::I64);
+    ISIZE Type::Int(IntType::Isize);
+    U8 Type::Int(IntType::U8);
+    U16 Type::Int(IntType::U16);
+    U32 Type::Int(IntType::U32);
+    U64 Type::Int(IntType::U64);
+    USIZE Type::Int(IntType::Usize);
+    F32 Type::Float(FloatType::F32);
+    F64 Type::Float(FloatType::F64);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -82,71 +148,179 @@ impl Type {
     }
 }
 
-impl From<PrimitiveType> for Type {
+impl From<PrimitiveType> for TypeId {
     fn from(ty: PrimitiveType) -> Self {
         match ty {
-            PrimitiveType::I8 => Type::Int(IntType::I8),
-            PrimitiveType::I16 => Type::Int(IntType::I16),
-            PrimitiveType::I32 => Type::Int(IntType::I32),
-            PrimitiveType::I64 => Type::Int(IntType::I64),
-            PrimitiveType::Isize => Type::Int(IntType::Isize),
-            PrimitiveType::U8 => Type::Int(IntType::U8),
-            PrimitiveType::U16 => Type::Int(IntType::U16),
-            PrimitiveType::U32 => Type::Int(IntType::U32),
-            PrimitiveType::U64 => Type::Int(IntType::U64),
-            PrimitiveType::Usize => Type::Int(IntType::Usize),
-            PrimitiveType::F32 => Type::Float(FloatType::F32),
-            PrimitiveType::F64 => Type::Float(FloatType::F64),
-            PrimitiveType::Bool => Type::Bool,
+            PrimitiveType::I8 => TypeId::I8,
+            PrimitiveType::I16 => TypeId::I16,
+            PrimitiveType::I32 => TypeId::I32,
+            PrimitiveType::I64 => TypeId::I64,
+            PrimitiveType::Isize => TypeId::ISIZE,
+            PrimitiveType::U8 => TypeId::U8,
+            PrimitiveType::U16 => TypeId::U16,
+            PrimitiveType::U32 => TypeId::U32,
+            PrimitiveType::U64 => TypeId::U64,
+            PrimitiveType::Usize => TypeId::USIZE,
+            PrimitiveType::F32 => TypeId::F32,
+            PrimitiveType::F64 => TypeId::F64,
+            PrimitiveType::Bool => TypeId::BOOL,
         }
     }
 }
 
-impl From<TypeRefKind> for Type {
+impl From<TypeRefKind> for TypeId {
     fn from(kind: TypeRefKind) -> Self {
         match kind {
             TypeRefKind::Primitive(ty) => ty.into(),
-            TypeRefKind::Unit => Type::Unit,
-            TypeRefKind::Error => Type::Error,
+            TypeRefKind::Unit => TypeId::UNIT,
+            TypeRefKind::Error => TypeId::ERROR,
         }
     }
 }
 
-impl fmt::Display for Type {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let name = match self {
-            Type::Int(IntType::Isize) => "isize",
-            Type::Int(IntType::Usize) => "usize",
-            Type::Int(ty) => return write!(f, "{}{}", if ty.signed() { "i" } else { "u" }, ty.bits()),
-            Type::Float(ty) => return write!(f, "f{}", ty.bits()),
-            Type::Bool => "bool",
-            Type::Unit => "()",
-            Type::Never => "never",
-            Type::Error => "error",
-        };
-        f.write_str(name)
+/// A place that stores each type once: [`Types`], or an [`Overlay`](crate::overlay::Overlay) on top of it.
+pub trait TypeStore {
+    fn get(&self, id: TypeId) -> Type;
+
+    /// Returns the id of a type, adding it if it is new.
+    fn intern(&mut self, ty: Type) -> TypeId;
+
+    fn list(&self, id: ListId) -> &[TypeId];
+
+    fn intern_list(&mut self, items: &[TypeId]) -> ListId;
+
+    /// The type as it is written in the source. Very long names are cut.
+    fn name(&self, id: TypeId, names: &Interner) -> String {
+        let mut out = String::new();
+        write_name(self, id, names, &mut out);
+        out
     }
+}
+
+/// Names longer than this end with `…`. Without a limit, `(a, a)` in `(b, b)` in `(c, c)` … would never end.
+const LONGEST_NAME: usize = 160;
+
+#[expect(clippy::only_used_in_recursion, reason = "structs and enums will look up their names")]
+fn write_name<S: TypeStore + ?Sized>(store: &S, id: TypeId, names: &Interner, out: &mut String) {
+    if out.len() > LONGEST_NAME {
+        if !out.ends_with('…') {
+            out.push('…');
+        }
+        return;
+    }
+    let pointer = |mutable| if mutable { "*" } else { "*const " };
+    match store.get(id) {
+        Type::Int(IntType::Isize) => out.push_str("isize"),
+        Type::Int(IntType::Usize) => out.push_str("usize"),
+        Type::Int(ty) => {
+            out.push(if ty.signed() { 'i' } else { 'u' });
+            out.push_str(&ty.bits().to_string());
+        }
+        Type::Float(ty) => {
+            out.push('f');
+            out.push_str(&ty.bits().to_string());
+        }
+        Type::Bool => out.push_str("bool"),
+        Type::Char => out.push_str("char"),
+        Type::Str => out.push_str("str"),
+        Type::Unit => out.push_str("()"),
+        Type::Never => out.push_str("never"),
+        Type::Error => out.push_str("error"),
+        Type::Pointer { to, mutable } => {
+            out.push_str(pointer(mutable));
+            write_name(store, to, names, out);
+        }
+        Type::Slice { of, mutable } => {
+            out.push_str(pointer(mutable));
+            out.push('[');
+            write_name(store, of, names, out);
+            close(out, "]");
+        }
+        Type::Array { of, len } => {
+            out.push('[');
+            write_name(store, of, names, out);
+            close(out, &format!("; {len}]"));
+        }
+        Type::Tuple(items) => {
+            out.push('(');
+            let items = store.list(items);
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    close(out, ", ");
+                }
+                write_name(store, *item, names, out);
+            }
+            close(out, if items.len() == 1 { ",)" } else { ")" });
+        }
+        Type::Adt(_) => unreachable!("structs and enums can't be written yet"),
+        Type::Variable(_) => out.push('_'),
+    }
+}
+
+/// Adds the text after a part of a type, unless the name was cut inside it.
+fn close(out: &mut String, text: &str) {
+    if !out.ends_with('…') {
+        out.push_str(text);
+    }
+}
+
+/// Types and lists stored once each, with ids that count from some start.
+#[derive(Default)]
+pub(crate) struct Table {
+    pub types: Vec<Type>,
+    pub lists: Vec<Box<[TypeId]>>,
+    pub type_ids: FxHashMap<Type, TypeId>,
+    pub list_ids: FxHashMap<Box<[TypeId]>, ListId>,
 }
 
 /// Every type of the program, stored once each.
-#[derive(Default)]
 pub struct Types {
-    all: IdVec<TypeId, Type>,
-    ids: FxHashMap<Type, TypeId>,
+    pub(crate) table: Table,
+}
+
+impl Default for Types {
+    fn default() -> Self {
+        let mut types = Self { table: Table::default() };
+        for ty in KNOWN {
+            types.intern(*ty);
+        }
+        types
+    }
+}
+
+impl TypeStore for Types {
+    fn get(&self, id: TypeId) -> Type {
+        self.table.types[id.index()]
+    }
+
+    fn intern(&mut self, ty: Type) -> TypeId {
+        let Table { types, type_ids, .. } = &mut self.table;
+        *type_ids.entry(ty).or_insert_with(|| {
+            types.push(ty);
+            TypeId::from_index(types.len() - 1)
+        })
+    }
+
+    fn list(&self, id: ListId) -> &[TypeId] {
+        &self.table.lists[id.index()]
+    }
+
+    fn intern_list(&mut self, items: &[TypeId]) -> ListId {
+        let Table { lists, list_ids, .. } = &mut self.table;
+        if let Some(id) = list_ids.get(items) {
+            return *id;
+        }
+        lists.push(items.into());
+        let id = ListId::from_index(lists.len() - 1);
+        list_ids.insert(items.into(), id);
+        id
+    }
 }
 
 impl Types {
-    pub fn get(&self, id: TypeId) -> Type {
-        self.all[id]
-    }
-
-    /// Returns the id of a type, adding it if it is new.
-    pub fn intern(&mut self, ty: Type) -> TypeId {
-        *self.ids.entry(ty).or_insert_with(|| self.all.push(ty))
-    }
-
-    pub fn name(&self, id: TypeId) -> String {
-        self.get(id).to_string()
+    /// Takes in the types that an overlay has added. Types with variables in them are left behind.
+    pub fn absorb(&mut self, added: Added) -> Remap {
+        added.move_into(self)
     }
 }
 
@@ -164,9 +338,27 @@ mod tests {
     #[test]
     fn equal_types_have_equal_ids() {
         let mut types = Types::default();
-        let (a, b) = (types.intern(Type::Bool), types.intern(Type::Int(IntType::U8)));
-        assert_eq!(types.intern(Type::Bool), a);
-        assert_ne!(a, b);
-        assert_eq!((types.get(b), types.name(b).as_str()), (Type::Int(IntType::U8), "u8"));
+        assert_eq!(types.intern(Type::Int(IntType::U8)), TypeId::U8);
+        assert_eq!(types.get(TypeId::F64), Type::Float(FloatType::F64));
+        let to_u8 = types.intern(Type::Pointer { to: TypeId::U8, mutable: true });
+        assert_eq!(types.intern(Type::Pointer { to: TypeId::U8, mutable: true }), to_u8);
+        assert_ne!(types.intern(Type::Pointer { to: TypeId::U8, mutable: false }), to_u8);
+        assert_eq!(types.intern_list(&[TypeId::U8, to_u8]), types.intern_list(&[TypeId::U8, to_u8]));
+    }
+
+    #[test]
+    fn types_are_named_as_they_are_written() {
+        let (mut types, names) = (Types::default(), Interner::default());
+        let slice = types.intern(Type::Slice { of: TypeId::U8, mutable: false });
+        let array = types.intern(Type::Array { of: slice, len: 3 });
+        let pointer = types.intern(Type::Pointer { to: array, mutable: true });
+        assert_eq!(types.name(pointer, &names), "*[*const [u8]; 3]");
+        let (one, two) =
+            (types.intern_list(&[TypeId::CHAR]), types.intern_list(&[TypeId::STR, TypeId::ISIZE]));
+        let (one, two) = (types.intern(Type::Tuple(one)), types.intern(Type::Tuple(two)));
+        assert_eq!(
+            (types.name(one, &names), types.name(two, &names)),
+            ("(char,)".into(), "(str, isize)".into())
+        );
     }
 }

@@ -5,8 +5,9 @@ use crust_hir::{self as hir, BinaryOp, ExprId, ExprKind, LocalId, Program, Unary
 use crust_resolve::FnId;
 use crust_source::{IdVec, Interner, Span};
 
-use crate::infer::{Kind, Look, Ty, Variables};
-use crate::types::{IntType, Type, TypeId, Types};
+use crate::infer::{Inference, Kind, Look};
+use crate::overlay::{Added, Remap};
+use crate::types::{FloatType, IntType, Type, TypeId, TypeStore, Types};
 
 /// The types of a function's parameters and result.
 #[derive(Clone, Debug)]
@@ -21,6 +22,14 @@ pub struct BodyTypes {
     pub locals: IdVec<LocalId, TypeId>,
 }
 
+impl BodyTypes {
+    /// Replaces the ids of an overlay with those of the `Types` that took it in.
+    fn translate(mut self, remap: &Remap) -> Self {
+        self.exprs.iter_mut().chain(self.locals.iter_mut()).for_each(|ty| *ty = remap.id(*ty));
+        self
+    }
+}
+
 /// The result of type checking.
 pub struct Typed {
     pub types: Types,
@@ -32,37 +41,29 @@ pub struct Typed {
 /// Checks a whole program: all signatures first, then each body on its own.
 pub fn check(program: &Program, names: &Interner, out: &mut Diagnostics) -> Typed {
     let mut types = Types::default();
-    let signatures = program.fns.iter().map(|function| signature(function, &mut types)).collect();
+    let signatures = program.fns.iter().map(signature).collect();
     let mut bodies = IdVec::new();
     for function in program.fns.iter() {
         let body = function.body.as_ref();
         bodies.push(body.map(|body| {
             let checker = Checker::new(program, names, &types, &signatures, function, body, out);
-            let (exprs, locals) = checker.body();
-            BodyTypes {
-                exprs: exprs.into_iter().map(|ty| types.intern(ty)).collect(),
-                locals: locals.into_iter().map(|ty| types.intern(ty)).collect(),
-            }
+            let (result, added) = checker.body();
+            result.translate(&types.absorb(added))
         }));
     }
     Typed { types, signatures, bodies }
 }
 
-fn signature(function: &hir::Function, types: &mut Types) -> Signature {
-    let params = function.params.iter().map(|(_, ty)| types.intern(ty.kind.into())).collect();
-    let ret = types.intern(function.ret.map_or(Type::Unit, |ty| ty.kind.into()));
+fn signature(function: &hir::Function) -> Signature {
+    let params = function.params.iter().map(|(_, ty)| ty.kind.into()).collect();
+    let ret = function.ret.map_or(TypeId::UNIT, |ty| ty.kind.into());
     Signature { params, ret }
 }
-
-pub(crate) const BOOL: Ty = Ty::Known(Type::Bool);
-const UNIT: Ty = Ty::Known(Type::Unit);
-const NEVER: Ty = Ty::Known(Type::Never);
-const ERROR: Ty = Ty::Known(Type::Error);
 
 /// The type that is needed somewhere, and why.
 #[derive(Clone, Copy)]
 pub(crate) struct Expected {
-    pub ty: Ty,
+    pub ty: TypeId,
     pub because: Because,
 }
 
@@ -102,7 +103,7 @@ impl Needs {
         }
     }
 
-    fn accept(self, ty: Type) -> bool {
+    pub fn accept(self, ty: Type) -> bool {
         match (self, ty) {
             (_, Type::Error | Type::Never) => true,
             (Needs::NumberOrBool | Needs::IntegerOrBool, Type::Bool) => true,
@@ -119,13 +120,13 @@ enum Later {
     Operator {
         op: &'static str,
         needs: Needs,
-        ty: Ty,
+        ty: TypeId,
         operand: ExprId,
     },
     Cast {
         value: ExprId,
-        from: Ty,
-        to: Type,
+        from: TypeId,
+        to: TypeId,
     },
     /// `whole` is the literal, with the `-` in front of it if there is one.
     Literal {
@@ -140,13 +141,12 @@ pub(crate) struct Checker<'a> {
     pub names: &'a Interner,
     pub out: &'a mut Diagnostics,
     pub body: &'a hir::Body,
-    pub variables: Variables,
-    types: &'a Types,
+    pub infer: Inference<'a>,
     signatures: &'a IdVec<FnId, Signature>,
     ret: Expected,
     /// `Error` until an expression has been checked.
-    exprs: IdVec<ExprId, Ty>,
-    locals: IdVec<LocalId, Ty>,
+    exprs: IdVec<ExprId, TypeId>,
+    locals: IdVec<LocalId, TypeId>,
     later: Vec<Later>,
     /// Whether the code at this point can't be reached, because of a `return`, `break` or `continue`.
     diverges: bool,
@@ -162,71 +162,62 @@ impl<'a> Checker<'a> {
         body: &'a hir::Body,
         out: &'a mut Diagnostics,
     ) -> Self {
-        let mut variables = Variables::default();
+        let mut infer = Inference::new(types);
         let mut local = |local: &hir::Local| match local.ty {
-            Some(ty) => Ty::Known(ty.kind.into()),
-            None => variables.fresh(Kind::Any),
+            Some(ty) => ty.kind.into(),
+            None => infer.fresh(Kind::Any),
         };
         let locals = body.locals.iter().map(&mut local).collect();
         let ret = match function.ret {
-            Some(ty) => Expected { ty: Ty::Known(ty.kind.into()), because: Because::Declared(ty.span) },
-            None => Expected { ty: UNIT, because: Because::NoReturnType(function.name.span) },
+            Some(ty) => Expected { ty: ty.kind.into(), because: Because::Declared(ty.span) },
+            None => Expected { ty: TypeId::UNIT, because: Because::NoReturnType(function.name.span) },
         };
-        let exprs = body.exprs.iter().map(|_| ERROR).collect();
+        let exprs = body.exprs.iter().map(|_| TypeId::ERROR).collect();
         let later = Vec::new();
-        Self {
-            program,
-            names,
-            out,
-            body,
-            variables,
-            types,
-            signatures,
-            ret,
-            exprs,
-            locals,
-            later,
-            diverges: false,
-        }
+        Self { program, names, out, body, infer, signatures, ret, exprs, locals, later, diverges: false }
     }
 
     /// Checks the body and returns the types of its expressions and variables.
-    fn body(mut self) -> (Vec<Type>, Vec<Type>) {
+    fn body(mut self) -> (BodyTypes, Added) {
         self.expr(self.body.root, Some(self.ret));
         self.find_unknown_locals();
         for later in std::mem::take(&mut self.later) {
             self.check_later(later);
         }
-        let Self { exprs, locals, mut variables, .. } = self;
-        let mut finish = |ty: &Ty| variables.finish(*ty).unwrap_or(Type::Error);
-        (exprs.iter().map(&mut finish).collect(), locals.iter().map(&mut finish).collect())
+        let Self { exprs, locals, mut infer, .. } = self;
+        let mut finish = |ty: TypeId| infer.finish(ty).unwrap_or(TypeId::ERROR);
+        let result = BodyTypes {
+            exprs: exprs.into_iter().map(&mut finish).collect(),
+            locals: locals.into_iter().map(&mut finish).collect(),
+        };
+        (result, infer.types.finish())
     }
 
     /// Reports variables whose type nothing decided, once for all those that must be equal.
     fn find_unknown_locals(&mut self) {
         for (id, local) in self.body.locals.iter_enumerated() {
             let ty = self.locals[id];
-            if self.variables.finish(ty).is_none() {
+            if self.infer.finish(ty).is_none() {
                 self.unknown_type(local.name);
-                self.variables.unify(ty, ERROR);
+                self.infer.unify(ty, TypeId::ERROR);
             }
         }
     }
 
     fn check_later(&mut self, later: Later) {
-        let mut finish = |ty| self.variables.finish(ty).unwrap_or(Type::Error);
+        let mut finish = |ty| self.infer.finish(ty).unwrap_or(TypeId::ERROR);
         match later {
             Later::Operator { op, needs, ty, operand } => {
                 let ty = finish(ty);
-                if !needs.accept(ty) {
+                if !needs.accept(self.infer.types.get(ty)) {
                     self.wrong_operand(op, needs, ty, operand);
                 }
             }
             Later::Cast { value, from, to } => {
                 let from = finish(from);
-                let is_allowed = match (from, to) {
+                let is_allowed = match (self.infer.types.get(from), self.infer.types.get(to)) {
                     (Type::Error | Type::Never, _) | (_, Type::Error) => true,
-                    (from, to) if from == to => true,
+                    _ if from == to => true,
                     (Type::Bool, to) => matches!(to, Type::Int(_)),
                     (from, to) => from.is_number() && to.is_number(),
                 };
@@ -241,17 +232,17 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn check_literal(&mut self, literal: ExprId, whole: ExprId, ty: Type) {
+    fn check_literal(&mut self, literal: ExprId, whole: ExprId, ty: TypeId) {
         let is_negated = literal != whole;
-        let fits = match (&self.body.exprs[literal].kind, ty) {
+        let fits = match (&self.body.exprs[literal].kind, self.infer.types.get(ty)) {
             // Negating an unsigned number is a different error.
             (ExprKind::Int { .. }, Type::Int(ty)) if is_negated && !ty.signed() => true,
             (ExprKind::Int { value, .. }, Type::Int(ty)) => {
                 let limit = if is_negated { -ty.min() } else { ty.max() };
                 *value <= limit as u128
             }
-            (ExprKind::Float { value, .. }, Type::Float(crate::FloatType::F32)) => value.as_f32.is_finite(),
-            (ExprKind::Float { value, .. }, Type::Float(crate::FloatType::F64)) => value.as_f64.is_finite(),
+            (ExprKind::Float { value, .. }, Type::Float(FloatType::F32)) => value.as_f32.is_finite(),
+            (ExprKind::Float { value, .. }, Type::Float(FloatType::F64)) => value.as_f64.is_finite(),
             _ => true,
         };
         if !fits {
@@ -262,7 +253,7 @@ impl<'a> Checker<'a> {
     /// Finds the type of an expression. Reports it when it doesn't fit `expected`.
     ///
     /// Returns `Never` for an expression that never finishes, and `Error` after reporting.
-    fn expr(&mut self, id: ExprId, expected: Option<Expected>) -> Ty {
+    fn expr(&mut self, id: ExprId, expected: Option<Expected>) -> TypeId {
         let body = self.body;
         let ty = match &body.exprs[id].kind {
             // These pass `expected` on, so that errors point at the value inside.
@@ -278,73 +269,73 @@ impl<'a> Checker<'a> {
     }
 
     /// Compares the type that was found with the one that is needed.
-    fn fit(&mut self, id: ExprId, found: Ty, expected: Option<Expected>) -> Ty {
+    fn fit(&mut self, id: ExprId, found: TypeId, expected: Option<Expected>) -> TypeId {
         let Some(expected) = expected else { return found };
-        if found == NEVER || self.variables.unify(found, expected.ty) {
+        if found == TypeId::NEVER || self.infer.unify(found, expected.ty) {
             return found;
         }
         self.mismatch(id, found, expected);
-        ERROR
+        TypeId::ERROR
     }
 
-    fn kind(&mut self, id: ExprId, kind: &ExprKind) -> Ty {
+    fn kind(&mut self, id: ExprId, kind: &ExprKind) -> TypeId {
         match kind {
             ExprKind::Int { suffix, .. } => {
                 self.later.push(Later::Literal { literal: id, whole: id });
-                suffix.map_or_else(|| self.variables.fresh(Kind::Int), |suffix| Ty::Known(suffix.into()))
+                suffix.map_or_else(|| self.infer.fresh(Kind::Int), |suffix| suffix.into())
             }
             ExprKind::Float { suffix, .. } => {
                 self.later.push(Later::Literal { literal: id, whole: id });
-                suffix.map_or_else(|| self.variables.fresh(Kind::Float), |suffix| Ty::Known(suffix.into()))
+                suffix.map_or_else(|| self.infer.fresh(Kind::Float), |suffix| suffix.into())
             }
-            ExprKind::Bool(_) => BOOL,
+            ExprKind::Bool(_) => TypeId::BOOL,
             ExprKind::Local(local) => self.locals[*local],
             ExprKind::Fn(function) => {
                 self.function_as_value(id, *function);
-                ERROR
+                TypeId::ERROR
             }
             ExprKind::Unary { op, operand } => self.unary(id, *op, *operand),
             ExprKind::Binary { op, left, right } => {
                 let ty = self.operands(*op, *left, *right);
-                if op.is_comparison() { BOOL } else { ty }
+                if op.is_comparison() { TypeId::BOOL } else { ty }
             }
             ExprKind::Cast { value, ty } => self.cast(*value, ty.kind.into()),
             ExprKind::Call { callee, args } => self.call(id, *callee, args),
             ExprKind::Let { local, init } => {
                 self.let_statement(*local, *init);
-                UNIT
+                TypeId::UNIT
             }
             ExprKind::Assign { place, value } => {
                 let expected = self.place(*place);
                 self.expr(*value, Some(expected));
-                UNIT
+                TypeId::UNIT
             }
             ExprKind::AssignOp { op, place, value } => {
                 self.operands(*op, *place, *value);
-                UNIT
+                TypeId::UNIT
             }
             ExprKind::Loop { body } => {
                 let before = self.diverges;
-                self.expr(*body, Some(Expected { ty: UNIT, because: Because::Always }));
+                self.expr(*body, Some(Expected { ty: TypeId::UNIT, because: Because::Always }));
                 self.diverges = before;
-                UNIT
+                TypeId::UNIT
             }
             ExprKind::Return(value) => {
                 match value {
                     Some(value) => _ = self.expr(*value, Some(self.ret)),
-                    None => _ = self.fit(id, UNIT, Some(self.ret)),
+                    None => _ = self.fit(id, TypeId::UNIT, Some(self.ret)),
                 }
                 self.diverge()
             }
             ExprKind::Break | ExprKind::Continue => self.diverge(),
-            ExprKind::Error => ERROR,
+            ExprKind::Error => TypeId::ERROR,
             ExprKind::Block { .. } | ExprKind::If { .. } => unreachable!("handled by `expr`"),
         }
     }
 
-    fn diverge(&mut self) -> Ty {
+    fn diverge(&mut self) -> TypeId {
         self.diverges = true;
-        NEVER
+        TypeId::NEVER
     }
 
     fn block(
@@ -353,7 +344,7 @@ impl<'a> Checker<'a> {
         stmts: &[ExprId],
         tail: Option<ExprId>,
         expected: Option<Expected>,
-    ) -> Ty {
+    ) -> TypeId {
         for &stmt in stmts {
             self.expr(stmt, None);
         }
@@ -361,14 +352,14 @@ impl<'a> Checker<'a> {
             return self.expr(tail, expected);
         }
         if self.diverges {
-            return NEVER;
+            return TypeId::NEVER;
         }
         match expected {
-            Some(expected) if !self.variables.unify(UNIT, expected.ty) => {
+            Some(expected) if !self.infer.unify(TypeId::UNIT, expected.ty) => {
                 self.missing_value(id, stmts.last().copied(), expected);
-                ERROR
+                TypeId::ERROR
             }
-            _ => UNIT,
+            _ => TypeId::UNIT,
         }
     }
 
@@ -379,8 +370,8 @@ impl<'a> Checker<'a> {
         then: ExprId,
         otherwise: Option<ExprId>,
         expected: Option<Expected>,
-    ) -> Ty {
-        let bool_needed = Expected { ty: BOOL, because: Because::Always };
+    ) -> TypeId {
+        let bool_needed = Expected { ty: TypeId::BOOL, because: Because::Always };
         self.expr(cond, Some(bool_needed));
         let before = self.diverges;
         let Some(otherwise) = otherwise else {
@@ -393,34 +384,34 @@ impl<'a> Checker<'a> {
             self.expr(then, Some(bool_needed));
             self.expr(otherwise, Some(bool_needed));
             self.diverges = before;
-            return self.fit(id, BOOL, expected);
+            return self.fit(id, TypeId::BOOL, expected);
         }
 
         let first = self.expr(then, expected);
         let first_diverges = std::mem::replace(&mut self.diverges, before);
         let same_as_first = Expected { ty: first, because: Because::SameAs(self.value_of(then)) };
-        let second = self.expr(otherwise, expected.or((first != NEVER).then_some(same_as_first)));
+        let second = self.expr(otherwise, expected.or((first != TypeId::NEVER).then_some(same_as_first)));
         self.diverges = before || (first_diverges && self.diverges);
         match (first, second) {
-            (ERROR, _) | (_, ERROR) => ERROR,
-            (NEVER, ty) | (ty, _) => ty,
+            (TypeId::ERROR, _) | (_, TypeId::ERROR) => TypeId::ERROR,
+            (TypeId::NEVER, ty) | (ty, _) => ty,
         }
     }
 
-    fn if_without_else(&mut self, id: ExprId, then: ExprId, expected: Option<Expected>) -> Ty {
+    fn if_without_else(&mut self, id: ExprId, then: ExprId, expected: Option<Expected>) -> TypeId {
         if let Some(expected) = expected
-            && !self.variables.unify(UNIT, expected.ty)
+            && !self.infer.unify(TypeId::UNIT, expected.ty)
         {
             self.expr(then, None);
             self.missing_else(id, expected);
-            return ERROR;
+            return TypeId::ERROR;
         }
-        self.expr(then, Some(Expected { ty: UNIT, because: Because::Always }));
-        UNIT
+        self.expr(then, Some(Expected { ty: TypeId::UNIT, because: Because::Always }));
+        TypeId::UNIT
     }
 
     /// The type found for an expression that has been checked.
-    pub fn type_of(&self, id: ExprId) -> Ty {
+    pub fn type_of(&self, id: ExprId) -> TypeId {
         self.exprs[id]
     }
 
@@ -440,10 +431,10 @@ impl<'a> Checker<'a> {
             return;
         }
         let mut found = self.expr(init, None);
-        if found == NEVER {
-            found = self.variables.fresh(Kind::Diverging);
+        if found == TypeId::NEVER {
+            found = self.infer.fresh(Kind::Diverging);
         }
-        self.variables.unify(ty, found);
+        self.infer.unify(ty, found);
     }
 
     /// Finds the type that a value assigned to `place` must have.
@@ -456,7 +447,7 @@ impl<'a> Checker<'a> {
         Expected { ty, because }
     }
 
-    fn unary(&mut self, id: ExprId, op: UnaryOp, operand: ExprId) -> Ty {
+    fn unary(&mut self, id: ExprId, op: UnaryOp, operand: ExprId) -> TypeId {
         let ty = self.expr(operand, None);
         let needs = match op {
             UnaryOp::Neg => Needs::SignedNumber,
@@ -468,34 +459,35 @@ impl<'a> Checker<'a> {
         {
             *whole = id;
         }
-        if self.operand(op.symbol(), needs, ty, operand) { ty } else { ERROR }
+        if self.operand(op.symbol(), needs, ty, operand) { ty } else { TypeId::ERROR }
     }
 
     /// Checks the operands of `left op right` or `left op= right`, and returns their common type.
-    fn operands(&mut self, op: BinaryOp, left: ExprId, right: ExprId) -> Ty {
+    fn operands(&mut self, op: BinaryOp, left: ExprId, right: ExprId) -> TypeId {
         let first = self.expr(left, None);
         let fits = self.operand(op.symbol(), Needs::of(op), first, left);
         if op.is_shift() {
             // The amount can have any integer type.
             let amount = self.expr(right, None);
             let fits = self.operand(op.symbol(), Needs::Integer, amount, right) && fits;
-            return if fits { first } else { ERROR };
+            return if fits { first } else { TypeId::ERROR };
         }
-        if !fits || first == NEVER {
+        if !fits || first == TypeId::NEVER {
             let second = self.expr(right, None);
-            return if fits { second } else { ERROR };
+            return if fits { second } else { TypeId::ERROR };
         }
         match self.expr(right, Some(Expected { ty: first, because: Because::SameAs(left) })) {
-            ERROR => ERROR,
+            TypeId::ERROR => TypeId::ERROR,
             _ => first,
         }
     }
 
     /// Checks that an operator works on a type, now or once the type is known.
-    fn operand(&mut self, op: &'static str, needs: Needs, ty: Ty, operand: ExprId) -> bool {
-        match self.variables.look(ty) {
-            Look::Known(ty) if needs.accept(ty) => true,
-            Look::Known(ty) => {
+    fn operand(&mut self, op: &'static str, needs: Needs, ty: TypeId, operand: ExprId) -> bool {
+        match self.infer.look(ty) {
+            Look::Known(known) if needs.accept(known) => true,
+            Look::Known(_) => {
+                let ty = self.infer.shallow(ty);
                 self.wrong_operand(op, needs, ty, operand);
                 false
             }
@@ -506,7 +498,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn cast(&mut self, value: ExprId, to: Type) -> Ty {
+    fn cast(&mut self, value: ExprId, to: TypeId) -> TypeId {
         let from = self.expr(value, None);
         // In `300 as u8`, the number is meant to be a `u8` from the start. But `-1 as u8` converts an `i32`.
         let (mut number, mut is_negated) = (value, false);
@@ -514,37 +506,38 @@ impl<'a> Checker<'a> {
             is_negated |= op == UnaryOp::Neg;
             number = operand;
         }
-        let takes_target = match (&self.body.exprs[number].kind, self.variables.look(from), to) {
-            (ExprKind::Int { .. }, Look::Open(_, Kind::Int), Type::Int(to)) => to.signed() || !is_negated,
-            (ExprKind::Float { .. }, Look::Open(_, Kind::Float), Type::Float(_)) => true,
+        let kinds = (&self.body.exprs[number].kind, self.infer.look(from), self.infer.types.get(to));
+        let takes_target = match kinds {
+            (ExprKind::Int { .. }, Look::Open(Kind::Int), Type::Int(to)) => to.signed() || !is_negated,
+            (ExprKind::Float { .. }, Look::Open(Kind::Float), Type::Float(_)) => true,
             // Anything else keeps its own type. Taking the new one would change how it is calculated, and the
             // types of the variables in it.
             _ => false,
         };
         if takes_target {
-            self.variables.unify(from, Ty::Known(to));
+            self.infer.unify(from, to);
         }
         self.later.push(Later::Cast { value, from, to });
-        Ty::Known(to)
+        to
     }
 
-    fn call(&mut self, id: ExprId, callee: ExprId, args: &[ExprId]) -> Ty {
+    fn call(&mut self, id: ExprId, callee: ExprId, args: &[ExprId]) -> TypeId {
         let ExprKind::Fn(function) = self.body.exprs[callee].kind else {
             let ty = self.expr(callee, None);
             for &arg in args {
                 self.expr(arg, None);
             }
-            if !matches!(self.variables.look(ty), Look::Known(Type::Error | Type::Never)) {
+            if !matches!(self.infer.look(ty), Look::Known(Type::Error | Type::Never)) {
                 self.not_a_function(callee, ty);
             }
-            return ERROR;
+            return TypeId::ERROR;
         };
-        let (signature, types) = (&self.signatures[function], self.types);
+        let signature = &self.signatures[function];
         let called = &self.program.fns[function];
         let count_fits = args.len() == signature.params.len();
         for (index, &arg) in args.iter().enumerate() {
             let expected = count_fits.then(|| Expected {
-                ty: Ty::Known(types.get(signature.params[index])),
+                ty: signature.params[index],
                 because: Because::Declared(called.params[index].1.span),
             });
             self.expr(arg, expected);
@@ -554,12 +547,16 @@ impl<'a> Checker<'a> {
         if !count_fits && !is_broken {
             self.wrong_argument_count(id, function, args.len());
         }
-        Ty::Known(types.get(signature.ret))
+        signature.ret
     }
 }
 
 /// The smallest type a number that is too large for `i32` could have.
-pub(crate) fn larger_type(value: u128, is_negated: bool) -> Option<IntType> {
+pub(crate) fn larger_type(value: u128, is_negated: bool) -> Option<TypeId> {
     let limit = |ty: IntType| if is_negated { -ty.min() } else { ty.max() };
-    [IntType::I64, IntType::U64].into_iter().find(|ty| value <= limit(*ty) as u128)
+    let fits = |ty| value <= limit(ty) as u128;
+    [(IntType::I64, TypeId::I64), (IntType::U64, TypeId::U64)]
+        .into_iter()
+        .find(|(ty, _)| fits(*ty))
+        .map(|(_, id)| id)
 }

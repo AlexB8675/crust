@@ -9,11 +9,11 @@ are always written out, so each body is checked on its own.
 
 | Type | What it is |
 |---|---|
-| `Type`, `TypeId`, `Types` | A type, its number, and the list that stores each type once. |
+| `Type`, `TypeId`, `Types` | A type, its number, and the list that stores each type once. A type refers to its parts by their numbers, so comparing two types compares two numbers. Built-in types have the same numbers everywhere, such as `TypeId::BOOL`. |
+| `Overlay` | The types that one function adds while it is checked. It reads the shared `Types` without changing them, so functions don't depend on each other. |
 | `Signature` | The types of a function's parameters and result. |
 | `Typed` | The result: all types, all signatures, and the types of each body. |
-| `Ty` | A type during checking: known, or a variable that stands for one. |
-| `Variables` | What is known about each of those variables. |
+| `Inference` | The variables that stand for types that aren't known yet, and what is known about each. |
 | `Expected` | The type needed somewhere, and why. The reason becomes the second marker of an error. |
 
 ## Two special types
@@ -28,6 +28,7 @@ are always written out, so each body is checked on its own.
 - Without errors, every expression and variable has a type other than `Error`.
 - An expression has the type `Never` exactly when nothing after it can run.
 - `Error` never appears without an error having been reported.
+- No type contains itself, and no type in the result contains a variable.
 
 ## Algorithms
 
@@ -35,6 +36,15 @@ are always written out, so each body is checked on its own.
 for `4.2`. Making two types equal joins their variables, and looking one up shortens its path. This is
 almost linear in the size of the body. At the end, open numbers become `i32` and `f64`. A variable that
 nothing decided is E0304.
+
+Types with parts are made equal part by part: `(?a, *?b)` and `(i32, *u8)` decide both variables. If one part
+doesn't fit, everything the attempt has changed is undone. Types can share parts, as in
+`let b = (a, a); let c = (b, b);`, so every pair is looked at only once; as a tree, such a type would double
+with each line.
+
+**Overlays.** The ids of an overlay start where the shared ones end. When a function is finished, `absorb` adds
+its new types to the shared ones, in the order of the functions, and translates the ids. So the result is the
+same in whatever order the functions were checked.
 
 **Checking** walks the body once. The type needed at a place is passed down into blocks and `if`, so an
 error points at the value inside, not at the whole block.

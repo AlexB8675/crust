@@ -14,7 +14,7 @@ use std::path::Path;
 use crust_mir as mir;
 use crust_resolve::FnId;
 use crust_source::{IdVec, Interner, SourceMap};
-use crust_typeck::{Type, TypeId, Types};
+use crust_typeck::{Type, TypeId, TypeStore, Types};
 
 pub use llvm::llvm_version;
 use llvm::{Place, Session};
@@ -124,7 +124,7 @@ fn value_type(session: &Session, types: &Types, ty: TypeId) -> Option<llvm::Type
         Type::Float(ty) => Some(session.float_type(ty.bits())),
         Type::Bool => Some(session.int_type(1)),
         Type::Unit | Type::Never => None,
-        Type::Error => unreachable!("only programs without errors get here"),
+        ty => unreachable!("{ty:?} can't get here yet"),
     }
 }
 
@@ -143,7 +143,7 @@ fn declare(session: &Session, input: &Input, function: &mir::Function) -> llvm::
     }
     // C passes a `bool` as a whole byte that is 0 or 1. LLVM doesn't do that by itself.
     let declared = session.c_function(name, &params, ret);
-    let is_bool = |ty: &TypeId| input.types.get(*ty) == Type::Bool;
+    let is_bool = |ty: &TypeId| *ty == TypeId::BOOL;
     let with_content = signature.params.iter().filter(|ty| value_type(ty).is_some());
     for (index, _) in with_content.enumerate().filter(|(_, ty)| is_bool(ty)) {
         session.add_attribute(declared, Place::Param(index), "zeroext", 0);

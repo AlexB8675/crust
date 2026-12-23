@@ -2,7 +2,7 @@
 
 use crust_hir::{BinaryOp, UnaryOp};
 use crust_source::Id;
-use crust_typeck::{Type, Types};
+use crust_typeck::{Type, TypeId, TypeStore, Types};
 
 use crate::mir::*;
 
@@ -62,45 +62,49 @@ impl Verifier<'_> {
         self.terminator(&block.terminator.kind)
     }
 
-    fn same(&self, found: Type, expected: Type) -> Result<(), String> {
-        ensure(found == expected, || format!("found `{found}` where `{expected}` is needed"))
+    fn same(&self, found: TypeId, expected: TypeId) -> Result<(), String> {
+        ensure(found == expected, || {
+            format!("found {:?} where {:?} is needed", self.types.get(found), self.types.get(expected))
+        })
     }
 
-    fn slot(&self, slot: Slot) -> Result<Type, String> {
+    fn slot(&self, slot: Slot) -> Result<TypeId, String> {
         ensure(slot.index() < self.body.slots.len(), || format!("_{} doesn't exist", slot.index()))?;
-        Ok(self.types.get(self.body.slots[slot].ty))
+        Ok(self.body.slots[slot].ty)
     }
 
-    fn operand(&self, operand: &Operand) -> Result<Type, String> {
+    fn operand(&self, operand: &Operand) -> Result<TypeId, String> {
         if let Operand::Slot(slot) = operand {
             return self.slot(*slot);
         }
-        let ty = self.body.type_of(operand, self.types);
-        let fits = match (operand, ty) {
+        let ty = self.body.type_of(operand);
+        let fits = match (operand, self.types.get(ty)) {
             (Operand::Int(value, _), Type::Int(ty)) => (ty.min()..=ty.max()).contains(value),
             (Operand::Int(..), _) => false,
             (Operand::Float(..), ty) => matches!(ty, Type::Float(_)),
             _ => true,
         };
-        ensure(fits, || format!("{operand:?} doesn't fit in `{ty}`"))?;
+        ensure(fits, || format!("{operand:?} doesn't fit in {:?}", self.types.get(ty)))?;
         Ok(ty)
     }
 
-    fn rvalue(&self, value: &Rvalue) -> Result<Type, String> {
+    fn rvalue(&self, value: &Rvalue) -> Result<TypeId, String> {
         match value {
             Rvalue::Use(operand) => self.operand(operand),
             Rvalue::Unary(op, operand) => {
-                let ty = self.operand(operand)?;
+                let id = self.operand(operand)?;
+                let ty = self.types.get(id);
                 let works = match op {
                     UnaryOp::Neg => ty.is_number(),
                     UnaryOp::Not => matches!(ty, Type::Int(_) | Type::Bool),
                 };
-                ensure(works, || format!("`{}` used on `{ty}`", op.symbol()))?;
-                Ok(ty)
+                ensure(works, || format!("`{}` used on {ty:?}", op.symbol()))?;
+                Ok(id)
             }
             Rvalue::Binary(op, left, right) => {
-                let ty = self.operand(left)?;
-                self.same(self.operand(right)?, ty)?;
+                let id = self.operand(left)?;
+                self.same(self.operand(right)?, id)?;
+                let ty = self.types.get(id);
                 let works = match op {
                     BinaryOp::Eq | BinaryOp::Ne => ty.is_number() || ty == Type::Bool,
                     BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => {
@@ -109,23 +113,24 @@ impl Verifier<'_> {
                     BinaryOp::Shl | BinaryOp::Shr => matches!(ty, Type::Int(_)),
                     _ => ty.is_number(),
                 };
-                ensure(works, || format!("`{}` used on `{ty}`", op.symbol()))?;
-                Ok(if op.is_comparison() { Type::Bool } else { ty })
+                ensure(works, || format!("`{}` used on {ty:?}", op.symbol()))?;
+                Ok(if op.is_comparison() { TypeId::BOOL } else { id })
             }
             Rvalue::Overflows(op, left, right) => {
-                let ty = self.operand(left)?;
-                self.same(self.operand(right)?, ty)?;
+                let id = self.operand(left)?;
+                self.same(self.operand(right)?, id)?;
+                let ty = self.types.get(id);
                 let works =
                     matches!(op, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul) && matches!(ty, Type::Int(_));
-                ensure(works, || format!("overflow of `{}` checked on `{ty}`", op.symbol()))?;
-                Ok(Type::Bool)
+                ensure(works, || format!("overflow of `{}` checked on {ty:?}", op.symbol()))?;
+                Ok(TypeId::BOOL)
             }
             Rvalue::Cast(operand, ty) => {
-                let (from, to) = (self.operand(operand)?, self.types.get(*ty));
+                let (from, to) = (self.types.get(self.operand(operand)?), self.types.get(*ty));
                 let works = (from.is_number() && to.is_number())
                     || (from == Type::Bool && matches!(to, Type::Int(_)));
-                ensure(works, || format!("`{from}` converted to `{to}`"))?;
-                Ok(to)
+                ensure(works, || format!("{from:?} converted to {to:?}"))?;
+                Ok(*ty)
             }
         }
     }
@@ -138,7 +143,7 @@ impl Verifier<'_> {
         }
         match kind {
             TerminatorKind::If { cond, .. } | TerminatorKind::Assert { cond, .. } => {
-                self.same(self.operand(cond)?, Type::Bool)
+                self.same(self.operand(cond)?, TypeId::BOOL)
             }
             TerminatorKind::Call { callee, args, target, .. } => {
                 ensure(callee.index() < self.program.fns.len(), || {
@@ -149,9 +154,9 @@ impl Verifier<'_> {
                     format!("passes {} arguments to function {}", args.len(), callee.index())
                 })?;
                 for (arg, param) in args.iter().zip(&signature.params) {
-                    self.same(self.operand(arg)?, self.types.get(*param))?;
+                    self.same(self.operand(arg)?, *param)?;
                 }
-                self.same(self.types.get(signature.ret), self.slot(*target)?)
+                self.same(signature.ret, self.slot(*target)?)
             }
             TerminatorKind::Goto(_) | TerminatorKind::Return | TerminatorKind::Unreachable => Ok(()),
         }

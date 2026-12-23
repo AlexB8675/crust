@@ -1,20 +1,10 @@
 //! Types that aren't known yet, and making two types equal (union-find).
 
 use crust_source::IdVec;
+use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::types::{FloatType, IntType, Type};
-
-crust_source::define_id!(
-    /// A type that isn't known yet.
-    pub struct VariableId
-);
-
-/// A type during checking: known, or a variable that stands for it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Ty {
-    Known(Type),
-    Variable(VariableId),
-}
+use crate::overlay::Overlay;
+use crate::types::{Type, TypeId, TypeStore, Types, VariableId};
 
 /// What is known about a type that isn't decided yet.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -29,84 +19,229 @@ pub enum Kind {
     Float,
 }
 
-/// What a [`Ty`] stands for at the moment.
+/// What a type stands for at the moment.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Look {
+    /// Never a variable, but the parts of the type can still be.
     Known(Type),
-    Open(VariableId, Kind),
+    Open(Kind),
 }
 
 #[derive(Clone, Copy)]
 enum State {
     SameAs(VariableId),
-    Known(Type),
+    /// Never a variable itself.
+    Known(TypeId),
     Open(Kind),
 }
 
-#[derive(Default)]
-pub struct Variables {
-    states: IdVec<VariableId, State>,
+/// Like [`Look`], for use inside this file.
+enum Found {
+    Known(TypeId),
+    Open(VariableId, Kind),
 }
 
-impl Variables {
-    pub fn fresh(&mut self, kind: Kind) -> Ty {
-        Ty::Variable(self.states.push(State::Open(kind)))
+/// The types of one function while it is checked.
+pub(crate) struct Inference<'a> {
+    pub types: Overlay<'a>,
+    states: IdVec<VariableId, State>,
+    /// What the current `unify` has changed, and how it was before.
+    changed: Vec<(VariableId, State)>,
+    /// Results of `finish` that still hold.
+    finished: FxHashMap<TypeId, Option<TypeId>>,
+}
+
+impl<'a> Inference<'a> {
+    pub fn new(types: &'a Types) -> Self {
+        Self {
+            types: Overlay::new(types),
+            states: IdVec::new(),
+            changed: Vec::new(),
+            finished: FxHashMap::default(),
+        }
     }
 
-    /// Follows variables to what they stand for, shortening the path on the way.
-    pub fn look(&mut self, ty: Ty) -> Look {
-        let mut id = match ty {
-            Ty::Known(ty) => return Look::Known(ty),
-            Ty::Variable(id) => id,
-        };
+    pub fn fresh(&mut self, kind: Kind) -> TypeId {
+        let id = self.states.push(State::Open(kind));
+        self.types.variable(id)
+    }
+
+    /// Follows variables to what the type stands for.
+    pub fn look(&mut self, ty: TypeId) -> Look {
+        self.shorten(ty);
+        match self.find(ty) {
+            Found::Known(ty) => Look::Known(self.types.get(ty)),
+            Found::Open(_, kind) => Look::Open(kind),
+        }
+    }
+
+    /// The type itself, or what it stands for if it is a variable that is known by now.
+    pub fn shallow(&mut self, ty: TypeId) -> TypeId {
+        self.shorten(ty);
+        match self.find(ty) {
+            Found::Known(ty) => ty,
+            Found::Open(..) => ty,
+        }
+    }
+
+    fn find(&self, ty: TypeId) -> Found {
+        let Type::Variable(mut id) = self.types.get(ty) else { return Found::Known(ty) };
         loop {
             match self.states[id] {
-                State::Known(ty) => return Look::Known(ty),
-                State::Open(kind) => return Look::Open(id, kind),
-                State::SameAs(parent) => {
-                    if let State::SameAs(_) = self.states[parent] {
-                        self.states[id] = self.states[parent];
-                    }
-                    id = parent;
-                }
+                State::Known(ty) => return Found::Known(ty),
+                State::Open(kind) => return Found::Open(id, kind),
+                State::SameAs(parent) => id = parent,
             }
         }
     }
 
-    /// Makes two types equal, or returns `false` when they can't be.
+    /// Makes the path that `find` follows shorter. Must not run while `unify` may still undo something.
+    fn shorten(&mut self, ty: TypeId) {
+        let Type::Variable(mut id) = self.types.get(ty) else { return };
+        while let State::SameAs(parent) = self.states[id] {
+            if let State::SameAs(_) = self.states[parent] {
+                self.states[id] = self.states[parent];
+            }
+            id = parent;
+        }
+    }
+
+    fn set(&mut self, id: VariableId, state: State) {
+        self.changed.push((id, std::mem::replace(&mut self.states[id], state)));
+    }
+
+    /// Makes two types equal, or returns `false` and changes nothing when they can't be.
     ///
     /// `Error` equals everything, and spreads to variables so that nothing complains about them later.
-    pub fn unify(&mut self, a: Ty, b: Ty) -> bool {
-        match (self.look(a), self.look(b)) {
-            (Look::Known(a), Look::Known(b)) => a == b || a == Type::Error || b == Type::Error,
-            (Look::Known(ty), Look::Open(id, kind)) | (Look::Open(id, kind), Look::Known(ty)) => {
-                let fits = kind.accepts(ty);
-                if fits {
-                    self.states[id] = State::Known(ty);
-                }
-                fits
+    pub fn unify(&mut self, a: TypeId, b: TypeId) -> bool {
+        self.shorten(a);
+        self.shorten(b);
+        let fits = self.join(a, b, &mut FxHashSet::default());
+        if !fits {
+            while let Some((id, before)) = self.changed.pop() {
+                self.states[id] = before;
             }
-            (Look::Open(a, _), Look::Open(b, _)) if a == b => true,
-            (Look::Open(a, kind_a), Look::Open(b, kind_b)) => match kind_a.merge(kind_b) {
-                Some(kind) => {
-                    self.states[a] = State::SameAs(b);
-                    self.states[b] = State::Open(kind);
-                    true
+        }
+        if !self.changed.is_empty() {
+            self.changed.clear();
+            self.finished.clear();
+        }
+        fits
+    }
+
+    /// `done` has the pairs of types with parts that were joined already, since types can share parts.
+    fn join(&mut self, a: TypeId, b: TypeId, done: &mut FxHashSet<(TypeId, TypeId)>) -> bool {
+        let (a, b) = match (self.find(a), self.find(b)) {
+            (Found::Known(a), Found::Known(b)) => (a, b),
+            (Found::Known(ty), Found::Open(id, kind)) | (Found::Open(id, kind), Found::Known(ty)) => {
+                let fits =
+                    kind.accepts(self.types.get(ty)) && !self.contains(ty, id, &mut FxHashSet::default());
+                if fits {
+                    self.set(id, State::Known(ty));
                 }
-                None => false,
-            },
+                return fits;
+            }
+            (Found::Open(a, _), Found::Open(b, _)) if a == b => return true,
+            (Found::Open(a, kind_a), Found::Open(b, kind_b)) => {
+                let Some(kind) = kind_a.merge(kind_b) else { return false };
+                self.set(a, State::SameAs(b));
+                self.set(b, State::Open(kind));
+                return true;
+            }
+        };
+        if a == b || done.contains(&(a, b)) {
+            return true;
+        }
+        match (self.types.get(a), self.types.get(b)) {
+            (Type::Error, _) | (_, Type::Error) => {
+                self.spread_error(a, &mut FxHashSet::default());
+                self.spread_error(b, &mut FxHashSet::default());
+                return true;
+            }
+            (Type::Pointer { mutable: m, .. }, Type::Pointer { mutable: n, .. })
+            | (Type::Slice { mutable: m, .. }, Type::Slice { mutable: n, .. })
+                if m == n => {}
+            (Type::Array { len: m, .. }, Type::Array { len: n, .. }) if m == n => {}
+            (Type::Tuple(_), Type::Tuple(_)) => {}
+            _ => return false,
+        }
+        done.insert((a, b));
+        let (a, b) = (self.parts(a), self.parts(b));
+        a.len() == b.len() && a.into_iter().zip(b).all(|(a, b)| self.join(a, b, done))
+    }
+
+    /// The types directly inside of a type.
+    fn parts(&self, ty: TypeId) -> Vec<TypeId> {
+        match self.types.get(ty) {
+            Type::Pointer { to: part, .. } | Type::Slice { of: part, .. } | Type::Array { of: part, .. } => {
+                vec![part]
+            }
+            Type::Tuple(parts) => self.types.list(parts).to_vec(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether a variable is a part of a type. It can't be equal to that type then.
+    fn contains(&self, ty: TypeId, variable: VariableId, seen: &mut FxHashSet<TypeId>) -> bool {
+        if !self.types.has_variables(ty) {
+            return false;
+        }
+        match self.find(ty) {
+            Found::Open(id, _) => id == variable,
+            Found::Known(ty) => {
+                seen.insert(ty) && self.parts(ty).into_iter().any(|part| self.contains(part, variable, seen))
+            }
+        }
+    }
+
+    /// Makes every variable in a type an error.
+    fn spread_error(&mut self, ty: TypeId, seen: &mut FxHashSet<TypeId>) {
+        if !self.types.has_variables(ty) || !seen.insert(ty) {
+            return;
+        }
+        match self.find(ty) {
+            Found::Open(id, _) => self.set(id, State::Known(TypeId::ERROR)),
+            Found::Known(ty) => self.parts(ty).into_iter().for_each(|part| self.spread_error(part, seen)),
         }
     }
 
     /// The final type. Numbers that nothing else decided become `i32` and `f64`.
-    pub fn finish(&mut self, ty: Ty) -> Option<Type> {
-        match self.look(ty) {
-            Look::Known(ty) => Some(ty),
-            Look::Open(_, Kind::Any) => None,
-            Look::Open(_, Kind::Diverging) => Some(Type::Unit),
-            Look::Open(_, Kind::Int) => Some(Type::Int(IntType::I32)),
-            Look::Open(_, Kind::Float) => Some(Type::Float(FloatType::F64)),
+    ///
+    /// Returns `None` when a part of it isn't known.
+    pub fn finish(&mut self, ty: TypeId) -> Option<TypeId> {
+        if !self.types.has_variables(ty) {
+            return Some(ty);
         }
+        self.shorten(ty);
+        let known = match self.find(ty) {
+            Found::Known(ty) => ty,
+            Found::Open(_, Kind::Any) => return None,
+            Found::Open(_, Kind::Diverging) => return Some(TypeId::UNIT),
+            Found::Open(_, Kind::Int) => return Some(TypeId::I32),
+            Found::Open(_, Kind::Float) => return Some(TypeId::F64),
+        };
+        if !self.types.has_variables(known) {
+            return Some(known);
+        }
+        if let Some(result) = self.finished.get(&known) {
+            return *result;
+        }
+        let parts: Option<Vec<_>> = self.parts(known).into_iter().map(|part| self.finish(part)).collect();
+        let result = parts.map(|parts| self.rebuild(known, &parts));
+        self.finished.insert(known, result);
+        result
+    }
+
+    /// The same type with other parts.
+    fn rebuild(&mut self, ty: TypeId, parts: &[TypeId]) -> TypeId {
+        let ty = match self.types.get(ty) {
+            Type::Pointer { mutable, .. } => Type::Pointer { to: parts[0], mutable },
+            Type::Slice { mutable, .. } => Type::Slice { of: parts[0], mutable },
+            Type::Array { len, .. } => Type::Array { of: parts[0], len },
+            Type::Tuple(_) => Type::Tuple(self.types.intern_list(parts)),
+            _ => return ty,
+        };
+        self.types.intern(ty)
     }
 }
 
@@ -134,51 +269,148 @@ impl Kind {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{FloatType, IntType};
+    use crate::types::Types;
 
-    const U8: Type = Type::Int(IntType::U8);
+    fn with(check: impl FnOnce(&mut Inference)) {
+        let types = Types::default();
+        check(&mut Inference::new(&types));
+    }
+
+    fn pointer(all: &mut Inference, to: TypeId, mutable: bool) -> TypeId {
+        all.types.intern(Type::Pointer { to, mutable })
+    }
+
+    fn tuple(all: &mut Inference, items: &[TypeId]) -> TypeId {
+        let items = all.types.intern_list(items);
+        all.types.intern(Type::Tuple(items))
+    }
 
     #[test]
     fn a_long_chain_of_variables_has_one_type() {
-        let mut variables = Variables::default();
-        let all: Vec<Ty> = (0..100_000).map(|_| variables.fresh(Kind::Any)).collect();
-        for pair in all.windows(2) {
-            assert!(variables.unify(pair[0], pair[1]));
-        }
-        assert!(variables.unify(all[0], Ty::Known(U8)));
-        assert!(all.iter().all(|&ty| variables.look(ty) == Look::Known(U8)));
+        with(|all| {
+            let chain: Vec<TypeId> = (0..100_000).map(|_| all.fresh(Kind::Any)).collect();
+            for pair in chain.windows(2) {
+                assert!(all.unify(pair[0], pair[1]));
+            }
+            assert!(all.unify(chain[0], TypeId::U8));
+            assert!(chain.iter().all(|&ty| all.finish(ty) == Some(TypeId::U8)));
+        });
     }
 
     #[test]
     fn number_variables_accept_only_their_kind() {
-        let mut variables = Variables::default();
-        let (int, float) = (variables.fresh(Kind::Int), variables.fresh(Kind::Float));
-        assert!(!variables.unify(int, float));
-        assert!(!variables.unify(int, Ty::Known(Type::Bool)));
-        assert!(variables.unify(float, Ty::Known(Type::Float(FloatType::F32))));
-        assert_eq!(variables.finish(int), Some(Type::Int(IntType::I32)));
+        with(|all| {
+            let (int, float) = (all.fresh(Kind::Int), all.fresh(Kind::Float));
+            assert!(!all.unify(int, float));
+            assert!(!all.unify(int, TypeId::BOOL));
+            assert!(all.unify(float, TypeId::F32));
+            assert_eq!(all.finish(int), Some(TypeId::I32));
+            let to_int = pointer(all, int, true);
+            assert!(!all.unify(int, to_int));
+        });
     }
 
     #[test]
     fn an_error_spreads_to_open_variables() {
-        let mut variables = Variables::default();
-        let open = variables.fresh(Kind::Any);
-        assert!(variables.unify(open, Ty::Known(Type::Error)));
-        assert!(variables.unify(Ty::Known(U8), open));
-        assert_eq!(variables.look(open), Look::Known(Type::Error));
+        with(|all| {
+            let (open, inner) = (all.fresh(Kind::Any), all.fresh(Kind::Any));
+            assert!(all.unify(open, TypeId::ERROR));
+            assert!(all.unify(TypeId::U8, open));
+            assert_eq!(all.finish(open), Some(TypeId::ERROR));
+            let around = pointer(all, inner, true);
+            assert!(all.unify(around, TypeId::ERROR));
+            assert_eq!(all.finish(inner), Some(TypeId::ERROR));
+        });
     }
 
     #[test]
     fn defaults() {
-        let mut variables = Variables::default();
-        for (kind, want) in [
-            (Kind::Any, None),
-            (Kind::Int, Some(Type::Int(IntType::I32))),
-            (Kind::Float, Some(Type::Float(FloatType::F64))),
-            (Kind::Diverging, Some(Type::Unit)),
-        ] {
-            let variable = variables.fresh(kind);
-            assert_eq!(variables.finish(variable), want);
-        }
+        with(|all| {
+            for (kind, want) in [
+                (Kind::Any, None),
+                (Kind::Int, Some(TypeId::I32)),
+                (Kind::Float, Some(TypeId::F64)),
+                (Kind::Diverging, Some(TypeId::UNIT)),
+            ] {
+                let variable = all.fresh(kind);
+                assert_eq!(all.finish(variable), want);
+            }
+        });
+    }
+
+    #[test]
+    fn unify_goes_through_compound_types() {
+        with(|all| {
+            let (a, b) = (all.fresh(Kind::Any), all.fresh(Kind::Any));
+            let to_b = pointer(all, b, true);
+            let left = tuple(all, &[a, to_b]);
+            let to_u8 = pointer(all, TypeId::U8, true);
+            let right = tuple(all, &[TypeId::I32, to_u8]);
+            assert!(all.unify(left, right));
+            assert_eq!((all.finish(a), all.finish(b)), (Some(TypeId::I32), Some(TypeId::U8)));
+            assert_eq!(all.finish(left), Some(right));
+            let longer = tuple(all, &[TypeId::I32, to_u8, to_u8]);
+            assert!(!all.unify(left, longer));
+        });
+    }
+
+    #[test]
+    fn pointers_of_different_kinds_are_different() {
+        with(|all| {
+            let (plain, constant) = (pointer(all, TypeId::I32, true), pointer(all, TypeId::I32, false));
+            assert!(!all.unify(plain, constant));
+            let array = |all: &mut Inference, len| all.types.intern(Type::Array { of: TypeId::I32, len });
+            let (three, four) = (array(all, 3), array(all, 4));
+            assert!(!all.unify(three, four));
+        });
+    }
+
+    #[test]
+    fn a_type_never_contains_itself() {
+        with(|all| {
+            let a = all.fresh(Kind::Any);
+            let around = pointer(all, a, true);
+            assert!(!all.unify(a, around));
+            assert_eq!(all.finish(a), None);
+            let b = all.fresh(Kind::Any);
+            let around_b = pointer(all, b, true);
+            assert!(all.unify(a, around_b));
+            assert!(!all.unify(b, around), "through another variable");
+            assert_eq!(all.finish(b), None);
+        });
+    }
+
+    #[test]
+    fn a_failed_unify_leaves_no_trace() {
+        with(|all| {
+            let (a, b) = (all.fresh(Kind::Any), all.fresh(Kind::Any));
+            assert!(all.unify(a, b));
+            let left = tuple(all, &[b, a, TypeId::I32]);
+            let right = tuple(all, &[TypeId::U8, TypeId::U8, TypeId::BOOL]);
+            assert!(!all.unify(left, right));
+            assert_eq!((all.finish(a), all.finish(b)), (None, None));
+            assert!(all.unify(a, TypeId::I64), "still open");
+            assert_eq!(all.finish(b), Some(TypeId::I64));
+        });
+    }
+
+    /// `let b = (a, a); let c = (b, b); …` has types that would take forever to walk as trees.
+    #[test]
+    fn types_that_share_parts_stay_fast() {
+        with(|all| {
+            let double = |all: &mut Inference, mut ty| {
+                for _ in 0..200 {
+                    ty = tuple(all, &[ty, ty]);
+                }
+                ty
+            };
+            let (a, b) = (all.fresh(Kind::Int), all.fresh(Kind::Any));
+            let (left, right) = (double(all, a), double(all, b));
+            assert!(all.unify(left, right));
+            assert!(all.unify(b, TypeId::U8));
+            let want = double(all, TypeId::U8);
+            assert_eq!(all.finish(left), Some(want));
+            assert!(all.types.name(want, &Default::default()).len() < 500);
+        });
     }
 }

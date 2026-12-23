@@ -1,7 +1,7 @@
 //! Prints MIR as text, for tests and `--dump=mir`.
 
 use crust_source::{Id, Interner};
-use crust_typeck::{FloatType, Type, TypeId, Types};
+use crust_typeck::{TypeId, TypeStore, Types};
 
 use crate::mir::*;
 
@@ -20,7 +20,7 @@ pub(crate) struct Printer<'a> {
 
 impl Printer<'_> {
     fn ty(&self, id: TypeId) -> String {
-        self.types.name(id)
+        self.types.name(id, self.names)
     }
 
     fn function(&self, function: &Function) -> String {
@@ -104,7 +104,7 @@ impl Printer<'_> {
         match operand {
             Operand::Slot(slot) => format!("_{}", slot.index()),
             Operand::Int(value, ty) => format!("{value}_{}", self.ty(*ty)),
-            Operand::Float(value, ty) if self.types.get(*ty) == Type::Float(FloatType::F32) => {
+            Operand::Float(value, ty) if *ty == TypeId::F32 => {
                 format!("{:?}_f32", *value as f32)
             }
             Operand::Float(value, ty) => format!("{value:?}_{}", self.ty(*ty)),

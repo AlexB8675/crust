@@ -6,7 +6,7 @@ use crust_resolve::resolve;
 use crust_source::{Interner, SourceMap};
 use crust_syntax::{lex, parse};
 
-use crate::check;
+use crate::{TypeStore, check};
 
 struct Checked {
     /// The name and final type of every variable, in order.
@@ -28,7 +28,7 @@ fn checked(source: &str) -> Checked {
     for (id, function) in program.fns.iter_enumerated() {
         let (Some(body), Some(types)) = (&function.body, &typed.bodies[id]) else { continue };
         for (local, ty) in types.locals.iter_enumerated() {
-            locals.push((names.get(body.locals[local].name.name).to_string(), typed.types.name(*ty)));
+            locals.push((names.get(body.locals[local].name.name).to_string(), typed.types.name(*ty, &names)));
         }
     }
     Checked { locals, errors: out.into_sorted() }

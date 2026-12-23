@@ -5,22 +5,28 @@ use crust_hir::{ExprId, ExprKind};
 use crust_resolve::FnId;
 use crust_source::{Ident, Span};
 
-use crate::check::{BOOL, Because, Checker, Expected, Needs, larger_type};
-use crate::infer::{Kind, Look, Ty};
-use crate::types::{IntType, Type};
+use crate::check::{Because, Checker, Expected, Needs, larger_type};
+use crate::infer::{Kind, Look};
+use crate::types::{Type, TypeId, TypeStore};
 
 impl Checker<'_> {
     fn span(&self, id: ExprId) -> Span {
         self.body.exprs[id].span
     }
 
+    /// The type as it is written in the source. A part that isn't known yet is `_`.
+    fn name_of(&mut self, ty: TypeId) -> String {
+        let ty = self.infer.finish(ty).unwrap_or_else(|| self.infer.shallow(ty));
+        self.infer.types.name(ty, self.names)
+    }
+
     /// How a message refers to a type.
-    fn describe(&mut self, ty: Ty) -> String {
-        match self.variables.look(ty) {
-            Look::Known(ty) => format!("`{ty}`"),
-            Look::Open(_, Kind::Int) => "a whole number".into(),
-            Look::Open(_, Kind::Float) => "a number with a decimal point".into(),
-            Look::Open(_, Kind::Any | Kind::Diverging) => "an unknown type".into(),
+    fn describe(&mut self, ty: TypeId) -> String {
+        match self.infer.look(ty) {
+            Look::Known(_) => format!("`{}`", self.name_of(ty)),
+            Look::Open(Kind::Int) => "a whole number".into(),
+            Look::Open(Kind::Float) => "a number with a decimal point".into(),
+            Look::Open(Kind::Any | Kind::Diverging) => "an unknown type".into(),
         }
     }
 
@@ -36,7 +42,7 @@ impl Checker<'_> {
         }
     }
 
-    pub fn mismatch(&mut self, id: ExprId, found: Ty, expected: Expected) {
+    pub fn mismatch(&mut self, id: ExprId, found: TypeId, expected: Expected) {
         let (found_name, expected_name) = (self.describe(found), self.describe(expected.ty));
         let message = format!("expected {expected_name}, found {found_name}");
         let diagnostic =
@@ -47,23 +53,25 @@ impl Checker<'_> {
     }
 
     /// Suggests a way to give an expression the expected type.
-    fn how_to_fit(&mut self, id: ExprId, found: Ty, expected: Expected) -> Option<String> {
-        let found = self.variables.look(found);
-        match (&self.body.exprs[id].kind, found, self.variables.look(expected.ty)) {
-            (ExprKind::Assign { .. }, _, _) if expected.ty == BOOL => Some("write `==` to compare".into()),
+    fn how_to_fit(&mut self, id: ExprId, found: TypeId, expected: Expected) -> Option<String> {
+        let kinds = (&self.body.exprs[id].kind, self.infer.look(found), self.infer.look(expected.ty));
+        match kinds {
+            (ExprKind::Assign { .. }, _, _) if expected.ty == TypeId::BOOL => {
+                Some("write `==` to compare".into())
+            }
             (ExprKind::Int { value, .. }, Look::Open(..), Look::Known(Type::Float(_))) => {
                 Some(format!("write `{value}.0`"))
             }
             (_, Look::Known(from), Look::Known(to)) if from.is_number() && to.is_number() => {
                 Some(match expected.because {
                     // Convert the smaller of two operands, so that nothing is lost.
-                    Because::SameAs(other) if size(from) > size(to) => self.conversion(other, from),
-                    _ => self.conversion(id, to),
+                    Because::SameAs(other) if size(from) > size(to) => self.conversion(other, found),
+                    _ => self.conversion(id, expected.ty),
                 })
             }
-            _ => match (expected.because, found) {
-                (Because::NoReturnType(_), Look::Known(ty)) => {
-                    Some(format!("give the function a return type: `-> {ty}`"))
+            (_, found_kind, _) => match (expected.because, found_kind) {
+                (Because::NoReturnType(_), Look::Known(_)) => {
+                    Some(format!("give the function a return type: `-> {}`", self.name_of(found)))
                 }
                 (Because::NoReturnType(_), Look::Open(..)) => Some("give the function a return type".into()),
                 _ => None,
@@ -71,7 +79,8 @@ impl Checker<'_> {
         }
     }
 
-    fn conversion(&self, id: ExprId, to: Type) -> String {
+    fn conversion(&mut self, id: ExprId, to: TypeId) -> String {
+        let to = self.name_of(to);
         match self.body.exprs[id].kind {
             ExprKind::Local(local) => {
                 let name = self.names.get(self.body.locals[local].name.name);
@@ -86,7 +95,7 @@ impl Checker<'_> {
         let name = self.describe(expected.ty);
         let last = last.filter(|last| {
             let ty = self.type_of(*last);
-            self.variables.look(ty) != Look::Known(Type::Unit) && self.variables.unify(ty, expected.ty)
+            self.infer.look(ty) != Look::Known(Type::Unit) && self.infer.unify(ty, expected.ty)
         });
         let block = self.span(block);
         let end = Span { start: block.end - 1, ..block };
@@ -136,7 +145,7 @@ impl Checker<'_> {
         );
     }
 
-    pub fn not_a_function(&mut self, callee: ExprId, ty: Ty) {
+    pub fn not_a_function(&mut self, callee: ExprId, ty: TypeId) {
         let ty = self.describe(ty);
         self.out.push(
             Diagnostic::error(Code::E0309, self.span(callee), "only functions can be called")
@@ -153,7 +162,8 @@ impl Checker<'_> {
         );
     }
 
-    pub fn wrong_operand(&mut self, op: &str, needs: Needs, ty: Type, operand: ExprId) {
+    pub fn wrong_operand(&mut self, op: &str, needs: Needs, ty: TypeId, operand: ExprId) {
+        let ty = self.name_of(ty);
         let works_on = match needs {
             Needs::Number => "numbers",
             Needs::SignedNumber => "signed numbers",
@@ -168,23 +178,26 @@ impl Checker<'_> {
         );
     }
 
-    pub fn wrong_cast(&mut self, value: ExprId, from: Type, to: Type) {
+    pub fn wrong_cast(&mut self, value: ExprId, from: TypeId, to: TypeId) {
+        let is_test = to == TypeId::BOOL && self.infer.types.get(from).is_number();
+        let (from, to) = (self.name_of(from), self.name_of(to));
         let mut diagnostic = Diagnostic::error(
             Code::E0306,
             self.span(value),
             format!("`{from}` can't be converted to `{to}`"),
         )
         .label(format!("this is `{from}`"));
-        if to == Type::Bool && from.is_number() {
+        if is_test {
             diagnostic = diagnostic.help("compare it instead, such as `value != 0`");
         }
         self.out.push(diagnostic);
     }
 
-    pub fn literal_out_of_range(&mut self, literal: ExprId, whole: ExprId, ty: Type) {
+    pub fn literal_out_of_range(&mut self, literal: ExprId, whole: ExprId, id: TypeId) {
+        let (ty, kind) = (self.name_of(id), self.infer.types.get(id));
         let sign = if literal == whole { "" } else { "-" };
         let at = self.span(whole);
-        let mut diagnostic = match (&self.body.exprs[literal].kind, ty) {
+        let mut diagnostic = match (&self.body.exprs[literal].kind, kind) {
             (ExprKind::Int { value, .. }, Type::Int(int)) => {
                 Diagnostic::error(Code::E0308, at, format!("`{sign}{value}` doesn't fit in `{ty}`"))
                     .label(format!("`{ty}` holds {} to {}", int.min(), int.max()))
@@ -192,10 +205,10 @@ impl Checker<'_> {
             _ => Diagnostic::error(Code::E0308, at, format!("this number is too large for `{ty}`")),
         };
         if let ExprKind::Int { value, suffix: None } = self.body.exprs[literal].kind
-            && ty == Type::Int(IntType::I32)
+            && id == TypeId::I32
             && let Some(larger) = larger_type(value, literal != whole)
         {
-            diagnostic = diagnostic.help(format!("write `{sign}{value}{}`", Type::Int(larger)));
+            diagnostic = diagnostic.help(format!("write `{sign}{value}{}`", self.name_of(larger)));
         }
         self.out.push(diagnostic);
     }

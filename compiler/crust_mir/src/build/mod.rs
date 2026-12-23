@@ -7,7 +7,7 @@ mod expressions;
 
 use crust_hir as hir;
 use crust_source::{Id, IdVec, Span};
-use crust_typeck::{BodyTypes, IntType, Type, TypeId, Typed, Types};
+use crust_typeck::{BodyTypes, TypeId, Typed, Types};
 
 use crate::mir::*;
 
@@ -21,12 +21,7 @@ pub struct BuildOptions {
 ///
 /// The result still has marks for the checks, and one block per step of control flow. Run
 /// [`check_initialized`](crate::check_initialized) on it, then [`simplify`](crate::simplify).
-pub fn build(program: &hir::Program, typed: &mut Typed, options: BuildOptions) -> Program {
-    let common = CommonTypes {
-        bool: typed.types.intern(Type::Bool),
-        unit: typed.types.intern(Type::Unit),
-        u64: typed.types.intern(Type::Int(IntType::U64)),
-    };
+pub fn build(program: &hir::Program, typed: &Typed, options: BuildOptions) -> Program {
     let mut fns = IdVec::new();
     for (id, function) in program.fns.iter_enumerated() {
         let signature = typed.signatures[id].clone();
@@ -44,7 +39,6 @@ pub fn build(program: &hir::Program, typed: &mut Typed, options: BuildOptions) -
                 body,
                 body_types,
                 types: &typed.types,
-                common,
                 options,
                 contains_assignment: contains_assignment(body),
                 slots,
@@ -71,14 +65,6 @@ fn contains_assignment(body: &hir::Body) -> Vec<bool> {
     contains
 }
 
-/// Types that the builder needs whatever the program uses.
-#[derive(Clone, Copy)]
-struct CommonTypes {
-    bool: TypeId,
-    unit: TypeId,
-    u64: TypeId,
-}
-
 /// A block that may not be finished yet.
 #[derive(Default)]
 struct PendingBlock {
@@ -98,7 +84,6 @@ struct Builder<'a> {
     body: &'a hir::Body,
     body_types: &'a BodyTypes,
     types: &'a Types,
-    common: CommonTypes,
     options: BuildOptions,
     contains_assignment: Vec<bool>,
     slots: IdVec<Slot, SlotDecl>,
@@ -127,7 +112,7 @@ impl Builder<'_> {
 
     /// Where a returned value goes, or `None` when there is nothing to return.
     fn return_slot(&self) -> Option<Slot> {
-        (self.slots[Slot::RETURN].ty != self.common.unit).then_some(Slot::RETURN)
+        (self.slots[Slot::RETURN].ty != TypeId::UNIT).then_some(Slot::RETURN)
     }
 
     fn slot_of(&self, local: hir::LocalId) -> Slot {

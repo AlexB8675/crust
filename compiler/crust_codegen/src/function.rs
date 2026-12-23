@@ -8,7 +8,7 @@ use crust_mir::{
 };
 use crust_resolve::FnId;
 use crust_source::{IdVec, Span};
-use crust_typeck::{Type, TypeId};
+use crust_typeck::{Type, TypeId, TypeStore};
 use llvm_sys::{LLVMIntPredicate, LLVMOpcode, LLVMRealPredicate};
 
 use crate::llvm::{Block, Function, Session, Value};
@@ -23,8 +23,8 @@ pub fn define(module: &mut Module, id: FnId, body: &Body) {
 
     session.continue_in(start);
     let types = module.input.types;
-    let allocate = |ty| match types.get(ty) {
-        Type::Bool => Some(session.allocate(session.int_type(8))),
+    let allocate = |ty| match ty {
+        TypeId::BOOL => Some(session.allocate(session.int_type(8))),
         _ => value_type(session, types, ty).map(|ty| session.allocate(ty)),
     };
     let slots: IdVec<Slot, _> = body.slots.iter().map(|decl| allocate(decl.ty)).collect();
@@ -76,7 +76,7 @@ struct FunctionGenerator<'a, 'm> {
 
 impl FunctionGenerator<'_, '_> {
     fn type_of(&self, operand: &Operand) -> Type {
-        self.body.type_of(operand, self.module.input.types)
+        self.module.input.types.get(self.body.type_of(operand))
     }
 
     fn llvm_type(&self, ty: TypeId) -> crate::llvm::Type {
@@ -84,7 +84,7 @@ impl FunctionGenerator<'_, '_> {
     }
 
     fn is_bool(&self, slot: Slot) -> bool {
-        self.module.input.types.get(self.body.slots[slot].ty) == Type::Bool
+        self.body.slots[slot].ty == TypeId::BOOL
     }
 
     /// Stores a value in its slot. In memory, a `bool` is a byte.

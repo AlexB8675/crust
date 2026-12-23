@@ -9,7 +9,7 @@ use crust_expand::Expanded;
 use crust_mir::{self as mir, BuildOptions};
 use crust_resolve::FnId;
 use crust_source::{FileId, Interner, SourceMap, Span};
-use crust_typeck::{IntType, Type, Types};
+use crust_typeck::{TypeId, Types};
 
 use crate::link;
 
@@ -111,12 +111,12 @@ fn lower(session: &mut Session, file: FileId) -> crust_hir::Program {
 pub fn check(session: &mut Session, file: FileId, profile: Profile) -> Option<Checked> {
     let hir = lower(session, file);
     let Session { names, diagnostics, .. } = session;
-    let mut typed = crust_typeck::check(&hir, names, diagnostics);
+    let typed = crust_typeck::check(&hir, names, diagnostics);
     if diagnostics.has_errors() {
         return None;
     }
     let options = BuildOptions { overflow_checks: profile == Profile::Debug };
-    let mut program = mir::build(&hir, &mut typed, options);
+    let mut program = mir::build(&hir, &typed, options);
     let types = typed.types;
     assert_valid(|| mir::verify(&program, &types));
     mir::check_initialized(&program, names, diagnostics);
@@ -200,8 +200,8 @@ fn find_main(checked: &Checked, file: FileId, out: &mut Diagnostics) -> Option<F
         return None;
     };
     let function = &checked.program.fns[main];
-    let returns = checked.types.get(function.signature.ret);
-    if function.signature.params.is_empty() && matches!(returns, Type::Unit | Type::Int(IntType::I32)) {
+    let returns = function.signature.ret;
+    if function.signature.params.is_empty() && matches!(returns, TypeId::UNIT | TypeId::I32) {
         return Some(main);
     }
     let error = Diagnostic::error(Code::E0206, function.name.span, "`main` has the wrong signature");

@@ -4,7 +4,7 @@ use crust_hir::lower;
 use crust_resolve::{FnId, resolve};
 use crust_source::{Id, Interner, SourceMap};
 use crust_syntax::{lex, parse, with_deep_stack};
-use crust_typeck::{IntType, Type, Typed, check};
+use crust_typeck::{TypeId, Typed, check};
 
 use crate::*;
 
@@ -27,10 +27,10 @@ fn unsimplified(source: &str, options: BuildOptions) -> Built {
     let expanded = expand(parse(&tokens, &names, &mut out), &mut out);
     let resolutions = resolve(&expanded.file, &names, &mut out);
     let hir = lower(&expanded, &resolutions, &names, &mut out);
-    let mut typed = check(&hir, &names, &mut out);
+    let typed = check(&hir, &names, &mut out);
     let errors = out.into_sorted();
     assert!(errors.is_empty(), "{source}: {errors:?}");
-    let program = build(&hir, &mut typed, options);
+    let program = build(&hir, &typed, options);
     assert_eq!(verify(&program, &typed.types), Ok(()), "{source}");
     Built { program, typed, names }
 }
@@ -289,40 +289,34 @@ fn set_terminator(body: &mut Body, kind: TerminatorKind) {
 
 #[test]
 fn verifier_catches_wrong_types_and_bad_blocks() {
-    type Change = fn(&mut Body, &mut Typed);
+    type Change = fn(&mut Body);
     let changes: [(Change, &str); 7] = [
-        (|body, _| set_value(body, Rvalue::Use(Operand::Bool(true))), "bool"),
-        (|body, _| set_terminator(body, TerminatorKind::Goto(BlockId::from_index(9))), "bb9"),
-        (|body, _| set_value(body, Rvalue::Use(Operand::Slot(Slot::from_index(7)))), "_7"),
+        (|body| set_value(body, Rvalue::Use(Operand::Bool(true))), "Bool"),
+        (|body| set_terminator(body, TerminatorKind::Goto(BlockId::from_index(9))), "bb9"),
+        (|body| set_value(body, Rvalue::Use(Operand::Slot(Slot::from_index(7)))), "_7"),
+        (|body| set_value(body, Rvalue::Use(Operand::Int(300, TypeId::U8))), "300"),
         (
-            |body, typed| {
-                let u8 = typed.types.intern(Type::Int(IntType::U8));
-                set_value(body, Rvalue::Use(Operand::Int(300, u8)));
-            },
-            "300",
-        ),
-        (
-            |body, _| {
+            |body| {
                 let cond = Operand::Slot(Slot::from_index(1));
                 set_terminator(
                     body,
                     TerminatorKind::If { cond, then: BlockId::ENTRY, otherwise: BlockId::ENTRY },
                 );
             },
-            "bool",
+            "Bool",
         ),
         (
-            |body, _| {
+            |body| {
                 let (callee, target, next) = (FnId::from_index(0), Slot::RETURN, BlockId::ENTRY);
                 set_terminator(body, TerminatorKind::Call { callee, args: vec![], target, next });
             },
             "argument",
         ),
-        (|body, _| body.param_count = 5, "parameter"),
+        (|body| body.param_count = 5, "parameter"),
     ];
     for (change, want) in changes {
         let mut built = built("fn f(a: i32) -> i32 { a + 1 }", RELEASE);
-        change(built.program.fns[FnId::from_index(0)].body.as_mut().unwrap(), &mut built.typed);
+        change(built.program.fns[FnId::from_index(0)].body.as_mut().unwrap());
         let error = verify(&built.program, &built.typed.types).unwrap_err();
         assert!(error.contains(want), "{error}");
     }

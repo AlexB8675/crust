@@ -2,7 +2,7 @@
 
 use crust_hir::BinaryOp;
 use crust_source::Span;
-use crust_typeck::{IntType, Type, TypeId};
+use crust_typeck::{IntType, Type, TypeId, TypeStore};
 
 use super::Builder;
 use crate::mir::*;
@@ -24,7 +24,7 @@ impl Builder<'_> {
         };
         let right = match op {
             Add | Sub | Mul if self.options.overflow_checks => {
-                let overflows = self.store(Rvalue::Overflows(op, left, right), self.common.bool, span);
+                let overflows = self.store(Rvalue::Overflows(op, left, right), TypeId::BOOL, span);
                 self.panic_if(overflows, PanicKind::Overflow(op), span);
                 right
             }
@@ -41,7 +41,7 @@ impl Builder<'_> {
     /// Stores whether an operand equals a constant.
     fn equals(&mut self, operand: Operand, constant: i128, ty: TypeId, span: Span) -> Operand {
         let value = Rvalue::Binary(BinaryOp::Eq, operand, Operand::Int(constant, ty));
-        self.store(value, self.common.bool, span)
+        self.store(value, TypeId::BOOL, span)
     }
 
     /// Dividing by zero, and the smallest integer by -1, panic in every build.
@@ -55,7 +55,7 @@ impl Builder<'_> {
             let is_smallest = self.equals(left, ty.min(), id, span);
             let is_minus_one = self.equals(right, -1, id, span);
             let both = Rvalue::Binary(BinaryOp::BitAnd, is_smallest, is_minus_one);
-            let overflows = self.store(both, self.common.bool, span);
+            let overflows = self.store(both, TypeId::BOOL, span);
             self.panic_if(overflows, PanicKind::DivideOverflow, span);
         }
     }
@@ -70,9 +70,9 @@ impl Builder<'_> {
         }
         if self.options.overflow_checks {
             // As a `u64`, a negative amount is larger than any width.
-            let unsigned = self.convert(amount, self.common.u64, span);
-            let limit = Operand::Int(bits, self.common.u64);
-            let too_large = self.store(Rvalue::Binary(BinaryOp::Ge, unsigned, limit), self.common.bool, span);
+            let unsigned = self.convert(amount, TypeId::U64, span);
+            let limit = Operand::Int(bits, TypeId::U64);
+            let too_large = self.store(Rvalue::Binary(BinaryOp::Ge, unsigned, limit), TypeId::BOOL, span);
             self.panic_if(too_large, PanicKind::ShiftTooLarge, span);
             return self.convert(amount, id, span);
         }

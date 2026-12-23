@@ -3,7 +3,7 @@
 use crust_hir::{BinaryOp, UnaryOp};
 use crust_resolve::FnId;
 use crust_source::{Id, IdVec, Ident, Span};
-use crust_typeck::{Signature, Type, TypeId, Types};
+use crust_typeck::{Signature, TypeId};
 
 crust_source::define_id!(
     /// A place in a [`Body`] that holds one value. `_0` is the return value, then come the parameters.
@@ -175,12 +175,12 @@ impl Body {
     }
 
     /// The type of an operand. Its slot must exist.
-    pub fn type_of(&self, operand: &Operand, types: &Types) -> Type {
+    pub fn type_of(&self, operand: &Operand) -> TypeId {
         match operand {
-            Operand::Slot(slot) => types.get(self.slots[*slot].ty),
-            Operand::Int(_, ty) | Operand::Float(_, ty) => types.get(*ty),
-            Operand::Bool(_) => Type::Bool,
-            Operand::Unit => Type::Unit,
+            Operand::Slot(slot) => self.slots[*slot].ty,
+            Operand::Int(_, ty) | Operand::Float(_, ty) => *ty,
+            Operand::Bool(_) => TypeId::BOOL,
+            Operand::Unit => TypeId::UNIT,
         }
     }
 }

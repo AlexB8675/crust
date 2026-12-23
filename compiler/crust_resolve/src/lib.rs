@@ -21,6 +21,11 @@ crust_source::define_id!(
     pub struct FnId
 );
 
+crust_source::define_id!(
+    /// A struct or an enum, numbered in source order.
+    pub struct AdtId
+);
+
 /// What a name refers to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Resolution {

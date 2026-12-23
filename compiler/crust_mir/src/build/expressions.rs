@@ -2,7 +2,7 @@
 
 use crust_hir::{ExprId, ExprKind, FloatValue, UnaryOp};
 use crust_source::{Id, Span};
-use crust_typeck::{FloatType, Type, TypeId};
+use crust_typeck::TypeId;
 
 use super::{Builder, LoopBlocks};
 use crate::mir::*;
@@ -23,7 +23,7 @@ impl Builder<'_> {
         }
         let (body, span) = (self.body, self.span(id));
         if let Some(target) = target
-            && self.slots[target].ty == self.common.unit
+            && self.slots[target].ty == TypeId::UNIT
         {
             self.expr_into(None, id);
             self.assign(target, Rvalue::Use(Operand::Unit), span);
@@ -193,7 +193,7 @@ impl Builder<'_> {
                 }
                 self.operand(*tail)
             }
-            _ if matches!(self.types.get(ty), Type::Unit | Type::Never) => {
+            _ if matches!(ty, TypeId::UNIT | TypeId::NEVER) => {
                 self.expr_into(None, id);
                 Operand::Unit
             }
@@ -234,10 +234,7 @@ impl Builder<'_> {
     }
 
     fn float(&self, value: FloatValue, ty: TypeId) -> f64 {
-        match self.types.get(ty) {
-            Type::Float(FloatType::F32) => value.as_f32.into(),
-            _ => value.as_f64,
-        }
+        if ty == TypeId::F32 { value.as_f32.into() } else { value.as_f64 }
     }
 
     /// Runs the operands of an operator and returns the computation that is left.
@@ -273,8 +270,8 @@ impl Builder<'_> {
         match operand {
             Operand::Slot(slot) => self.slots[slot].ty,
             Operand::Int(_, ty) | Operand::Float(_, ty) => ty,
-            Operand::Bool(_) => self.common.bool,
-            Operand::Unit => self.common.unit,
+            Operand::Bool(_) => TypeId::BOOL,
+            Operand::Unit => TypeId::UNIT,
         }
     }
 }

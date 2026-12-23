@@ -5,9 +5,11 @@
 mod check;
 mod errors;
 mod infer;
+mod overlay;
 #[cfg(test)]
 mod tests;
 mod types;
 
 pub use check::{BodyTypes, Signature, Typed, check};
-pub use types::{FloatType, IntType, Type, TypeId, Types};
+pub use overlay::{Added, Overlay, Remap};
+pub use types::{FloatType, IntType, ListId, Type, TypeId, TypeStore, Types, VariableId};
