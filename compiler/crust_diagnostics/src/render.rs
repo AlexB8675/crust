@@ -26,7 +26,7 @@ pub fn render(diagnostic: &Diagnostic, sources: &SourceMap) -> String {
 
     let file = primary.span.file;
     let at = sources.location(file, primary.span.start);
-    let path = sources.path(file).display().to_string().replace('\\', "/");
+    let path = sources.display_path(file);
     let gutter = markers.last().map_or(1, |last| last.line.to_string().len());
     let empty = " ".repeat(gutter);
 

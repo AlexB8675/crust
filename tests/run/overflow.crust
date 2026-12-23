@@ -1,0 +1,11 @@
+// debug exit: 101
+// debug stderr: overflow.crust:6:5: overflow in addition
+// release exit: 7
+
+fn next(n: i32) -> i32 {
+    n + 1
+}
+
+fn main() -> i32 {
+    if next(2147483647) == -2147483648 { 7 } else { 1 }
+}

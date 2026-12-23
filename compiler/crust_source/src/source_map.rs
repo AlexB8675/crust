@@ -45,6 +45,11 @@ impl SourceMap {
         &self.files[file].path
     }
 
+    /// The path as it appears in messages, which is the same on every system.
+    pub fn display_path(&self, file: FileId) -> String {
+        self.path(file).display().to_string().replace('\\', "/")
+    }
+
     /// The line and column of a byte offset, found by binary search.
     pub fn location(&self, file: FileId, offset: u32) -> Location {
         let source = &self.files[file];

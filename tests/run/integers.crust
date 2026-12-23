@@ -1,0 +1,28 @@
+// The same results in both builds.
+
+fn id(n: i32) -> i32 { n }
+
+fn main() -> i32 {
+    // Division rounds towards zero, and the remainder has the sign of the left side.
+    if id(-7) / 2 != -3 || id(-7) % 2 != -1 || id(7) % -2 != 1 { return 1; }
+    if id(-1) as u32 / 2 != 2147483647 { return 2; }
+
+    // Conversions keep the low bits, and widen by the type they come from.
+    if id(300) as u8 != 44 || id(200) as i8 != -56 { return 3; }
+    if id(-1) as i64 != -1 || id(-1) as u8 as i64 != 255 { return 4; }
+    if id(-1) as u64 != 18446744073709551615 { return 5; }
+    if (id(1) == 1) as i32 + (id(1) == 2) as i32 != 1 { return 6; }
+
+    // `>>` copies the sign of signed numbers. The right side can have any integer type.
+    if id(-16) >> 2 != -4 || id(-16) as u32 >> 28u8 != 15 { return 7; }
+    if id(1) << 31 != -2147483648 || 1u64 << id(40) != 1099511627776 { return 8; }
+    if id(6) & 3 != 2 || id(6) | 3 != 7 || id(6) ^ 3 != 5 || !id(6) != -7 { return 9; }
+
+    if id(-1) < 0 && id(-1) as u32 > 0 { } else { return 10; }
+    if -128i8 as i32 != id(-128) || 0xff != id(255) || 0b101 != id(5) || 0o17 != id(15) { return 11; }
+
+    let mut n = id(100);
+    n += 5; n -= 1; n *= 2; n /= 3; n %= 50; n <<= 2; n >>= 1; n |= 1; n &= 30; n ^= 3;
+    if n != 5 { return 12; }
+    0
+}

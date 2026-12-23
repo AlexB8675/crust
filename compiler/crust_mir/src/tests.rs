@@ -51,9 +51,7 @@ pub(crate) fn check_errors(source: &str) -> Vec<Diagnostic> {
 }
 
 fn simplify_all(program: &mut Program) {
-    for index in 0..program.fns.len() {
-        program.fns[FnId::from_index(index)].body.as_mut().into_iter().for_each(simplify);
-    }
+    program.fns.iter_mut().filter_map(|function| function.body.as_mut()).for_each(simplify);
 }
 
 fn mir(source: &str, options: BuildOptions) -> String {

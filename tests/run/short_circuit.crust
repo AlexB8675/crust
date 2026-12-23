@@ -1,0 +1,18 @@
+// stdout: abcd
+
+extern "C" {
+    fn putchar(c: i32) -> i32;
+}
+
+fn say(c: i32, result: bool) -> bool {
+    putchar(c);
+    result
+}
+
+fn main() -> i32 {
+    if say(97, false) && say(120, true) { return 1; }
+    if !(say(98, true) || say(120, true)) { return 2; }
+    let both = say(99, true) && say(100, true);
+    let either = false || !both;
+    if either { 3 } else { 0 }
+}

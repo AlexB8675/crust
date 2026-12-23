@@ -1,0 +1,22 @@
+// stdout: abcdef
+// Everything runs from left to right, and the right side of an assignment before its left side.
+
+extern "C" {
+    fn putchar(c: i32) -> i32;
+}
+
+fn say(c: i32) -> i32 { putchar(c); c }
+
+fn three(a: i32, b: i32, c: i32) -> i32 { a * 100 + b * 10 + c }
+
+fn main() -> i32 {
+    if say(97) + say(98) != 195 { return 1; }
+    three(say(99), say(100), say(101));
+    let mut x = 1;
+    if x + { x = 2; x } != 3 { return 2; }
+    if three(x, { x = 3; x }, x) != 233 { return 3; }
+    x += { x = 10; 1 };
+    if x != 11 { return 4; }
+    say(102);
+    0
+}

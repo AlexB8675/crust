@@ -1,0 +1,10 @@
+// debug exit: 101
+// debug stderr: overflow in negation
+// release exit: 3
+
+fn negate(n: i8) -> i8 { -n }
+
+fn main() -> i32 {
+    if negate(5) != -5 { return 1; }
+    if negate(-128) == -128 { 3 } else { 2 }
+}

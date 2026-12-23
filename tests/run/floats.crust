@@ -1,0 +1,28 @@
+fn half(x: f64) -> f64 { x / 2.0 }
+
+fn zero() -> f64 { 0.0 }
+
+fn main() -> i32 {
+    if half(5.0) != 2.5 { return 1; }
+    if 0.1 + 0.2 == 0.3 { return 2; }
+    if 0.1f32 + 0.2f32 != 0.3f32 { return 3; }
+    if 7.5 % 2.0 != 1.5 { return 4; }
+    if -half(3.0) != -1.5 { return 5; }
+
+    // Too large, too small, and not a number.
+    if half(1e300) as i32 != 2147483647 { return 6; }
+    if half(-1e300) as i32 != -2147483648 { return 7; }
+    if half(-9.0) as u8 != 0 { return 8; }
+    if half(1000.0) as u8 != 255 { return 9; }
+    let nan = zero() / zero();
+    if nan as i32 != 0 { return 10; }
+    if nan == nan || nan < 1.0 || nan >= 1.0 { return 11; }
+    if !(nan != nan) { return 12; }
+
+    // Towards zero.
+    if half(5.9) as i32 != 2 || half(-5.9) as i32 != -2 { return 13; }
+    if 3 as f64 != 3.0 || 255u8 as f32 != 255.0 { return 14; }
+    if half(1.0) as f32 as f64 != 0.5 { return 15; }
+    if 18446744073709551615u64 as f64 != 18446744073709551616.0 { return 16; }
+    0
+}

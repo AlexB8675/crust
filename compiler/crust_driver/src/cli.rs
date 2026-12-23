@@ -1,0 +1,173 @@
+//! Reads the command line.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use crust_codegen::{DEFAULT_CPU, Profile};
+use crust_diagnostics::Code;
+
+use crate::pipeline::{BuildRequest, Dump};
+
+pub const USAGE: &str = "\
+Usage: crust <command>
+
+Commands:
+  build FILE      Build a program
+  run FILE        Build a program and run it
+  check FILE      Look for errors without building
+  explain CODE    Explain an error, such as E0300
+  help            Show this text
+
+Options for build, run and check:
+  --release       Optimize the program, and let integers wrap instead of panic
+  --cpu NAME      Build for x86-64, x86-64-v2, x86-64-v3 (default), x86-64-v4 or native
+  --dump STAGE    Print what the compiler made of the program, and stop:
+                  ast, hir, mir, mir-graph or llvm-ir
+  -o PATH         Where to put the program (default: build/debug or build/release,
+                  beside the source file)
+";
+
+#[derive(Debug)]
+pub enum Command {
+    Help,
+    Version,
+    Explain(Code),
+    Compile(Compile),
+}
+
+#[derive(Debug)]
+pub struct Compile {
+    pub action: Action,
+    pub file: PathBuf,
+    pub dump: Option<Dump>,
+    pub request: BuildRequest,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Action {
+    Build,
+    Run,
+    Check,
+}
+
+/// Reads the arguments after `crust`. The error says what is wrong with them.
+pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
+    let mut args = args.into_iter();
+    let command = args.next().ok_or("a command is missing")?;
+    match command.to_str() {
+        Some("build") => compile(Action::Build, args),
+        Some("run") => compile(Action::Run, args),
+        Some("check") => compile(Action::Check, args),
+        Some("explain") => explain(args.next()),
+        Some("help" | "--help" | "-h") => Ok(Command::Help),
+        Some("version" | "--version" | "-V") => Ok(Command::Version),
+        _ => Err(format!("unknown command `{}`", command.display())),
+    }
+}
+
+fn explain(code: Option<OsString>) -> Result<Command, String> {
+    let name = code.ok_or("`crust explain` needs an error code, such as E0300")?;
+    let name = name.display().to_string().to_uppercase();
+    let code = Code::ALL.iter().find(|code| code.as_str() == name);
+    code.map(|code| Command::Explain(*code)).ok_or(format!("there is no error `{name}`"))
+}
+
+fn compile(action: Action, mut args: impl Iterator<Item = OsString>) -> Result<Command, String> {
+    let mut file = None;
+    let mut dump = None;
+    let mut request = BuildRequest { profile: Profile::Debug, cpu: DEFAULT_CPU.into(), output: None };
+    while let Some(arg) = args.next() {
+        // A path may contain anything, but options are plain text: `--name`, `--name value` or `--name=value`.
+        let text = arg.to_str().unwrap_or_default();
+        let (name, given) = match text.split_once('=') {
+            Some((name, value)) if name.starts_with("--") => (name, Some(OsString::from(value))),
+            _ => (text, None),
+        };
+        let value = |what| given.or_else(|| args.next()).ok_or(format!("`{name}` needs {what}"));
+        match name {
+            "--release" => request.profile = Profile::Release,
+            "--cpu" => request.cpu = value("the name of a processor")?.display().to_string(),
+            "--dump" => dump = Some(stage(&value("a stage")?)?),
+            "-o" => request.output = Some(value("a path")?.into()),
+            "--help" | "-h" => return Ok(Command::Help),
+            _ if name.starts_with('-') => return Err(format!("unknown option `{text}`")),
+            _ if file.is_some() => {
+                return Err(format!("only one file can be given, but `{text}` is another"));
+            }
+            _ => file = Some(PathBuf::from(&arg)),
+        }
+    }
+    let file = file.ok_or("a source file is missing")?;
+    Ok(Command::Compile(Compile { action, file, dump, request }))
+}
+
+fn stage(name: &OsString) -> Result<Dump, String> {
+    match name.to_str() {
+        Some("ast") => Ok(Dump::Ast),
+        Some("hir") => Ok(Dump::Hir),
+        Some("mir") => Ok(Dump::Mir),
+        Some("mir-graph") => Ok(Dump::MirGraph),
+        Some("llvm-ir") => Ok(Dump::LlvmIr),
+        _ => Err(format!("unknown stage `{}`; use ast, hir, mir, mir-graph or llvm-ir", name.display())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parsed(args: &str) -> Result<Command, String> {
+        parse(args.split_whitespace().map(OsString::from))
+    }
+
+    fn compiled(args: &str) -> Compile {
+        match parsed(args) {
+            Ok(Command::Compile(compile)) => compile,
+            other => panic!("{args}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn options_can_be_in_any_order() {
+        let first = compiled("build a.crust --release --cpu native -o out/a.exe");
+        let second = compiled("build -o out/a.exe --cpu=native --release a.crust");
+        for compile in [first, second] {
+            assert_eq!((compile.action, compile.dump), (Action::Build, None));
+            assert_eq!(compile.file, PathBuf::from("a.crust"));
+            assert_eq!(compile.request.profile, Profile::Release);
+            assert_eq!(compile.request.cpu, "native");
+            assert_eq!(compile.request.output, Some("out/a.exe".into()));
+        }
+    }
+
+    #[test]
+    fn defaults() {
+        let compile = compiled("run a=b.crust");
+        assert_eq!((compile.action, compile.file), (Action::Run, "a=b.crust".into()));
+        assert_eq!((compile.request.profile, compile.request.output), (Profile::Debug, None));
+        assert_eq!(compile.request.cpu, "x86-64-v3");
+        assert_eq!(compiled("check --dump mir-graph a.crust").dump, Some(Dump::MirGraph));
+    }
+
+    #[test]
+    fn mistakes() {
+        for (args, problem) in [
+            ("", "a command is missing"),
+            ("build", "a source file is missing"),
+            ("build a.crust b.crust", "only one file can be given, but `b.crust` is another"),
+            ("build a.crust --cpu", "`--cpu` needs the name of a processor"),
+            ("build a.crust -o", "`-o` needs a path"),
+            ("check a.crust --dump=all", "unknown stage `all`; use ast, hir, mir, mir-graph or llvm-ir"),
+            ("explain", "`crust explain` needs an error code, such as E0300"),
+        ] {
+            assert_eq!(parsed(args).unwrap_err(), problem, "{args}");
+        }
+    }
+
+    #[test]
+    fn help_works_everywhere() {
+        for args in ["help", "--help", "-h", "build --help", "run a.crust -h"] {
+            assert!(matches!(parsed(args), Ok(Command::Help)), "{args}");
+        }
+    }
+}

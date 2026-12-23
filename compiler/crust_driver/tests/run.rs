@@ -1,0 +1,52 @@
+//! Builds and runs every program in `tests/run`. Comments at the top of each file say what must happen:
+//!
+//! - `// exit: N` is the exit code, 0 if it isn't given.
+//! - `// stdout: TEXT` is everything the program prints.
+//! - `// stderr: TEXT` is a part of what it prints to the error stream. Without it, nothing may be printed.
+//!
+//! With `debug` or `release` in front, as in `// debug exit: 101`, a line is for that build only.
+
+mod common;
+
+use std::path::Path;
+
+/// What is wrong with one program in one build, if anything.
+fn problem(source: &Path, build: &str) -> Option<String> {
+    let content = std::fs::read_to_string(source).unwrap();
+    let expected = |key: &str| -> Vec<&str> {
+        let comments = content.lines().map_while(|line| line.strip_prefix("// "));
+        let own = comments.map(|line| line.strip_prefix(build).map_or(line, str::trim_start));
+        own.filter_map(|line| line.strip_prefix(key)?.strip_prefix(": ")).collect()
+    };
+
+    let name = source.file_stem().unwrap().to_str().unwrap();
+    let exe = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("run-{name}-{build}.exe"));
+    let mut args = vec!["run".as_ref(), source.as_os_str(), "-o".as_ref(), exe.as_os_str()];
+    if build == "release" {
+        args.push("--release".as_ref());
+    }
+    let output = common::crust(args);
+    let (stdout, stderr) = (common::text(&output.stdout), common::text(&output.stderr));
+
+    let exit = expected("exit").first().map_or(0, |code| code.parse().unwrap());
+    let wanted = expected("stderr");
+    let is_right = output.status.code() == Some(exit)
+        && stdout == expected("stdout").concat()
+        && wanted.iter().all(|text| stderr.contains(text))
+        && stderr.is_empty() == wanted.is_empty();
+    let found =
+        || format!("{name} ({build}): exit {:?}\nstdout: {stdout}\nstderr: {stderr}", output.status.code());
+    (!is_right).then(found)
+}
+
+#[test]
+fn programs_do_what_their_comments_say() {
+    let sources = common::sources("run");
+    let runs: Vec<_> = sources.iter().flat_map(|source| [(source, "debug"), (source, "release")]).collect();
+    let problems: Vec<_> = std::thread::scope(|scope| {
+        let running: Vec<_> =
+            runs.iter().map(|(source, build)| scope.spawn(move || problem(source, build))).collect();
+        running.into_iter().filter_map(|run| run.join().unwrap()).collect()
+    });
+    assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+}

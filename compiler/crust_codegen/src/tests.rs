@@ -1,7 +1,7 @@
 use crust_diagnostics::Diagnostics;
 use crust_mir::BuildOptions;
 use crust_resolve::FnId;
-use crust_source::{Id, Interner, SourceMap};
+use crust_source::{Interner, SourceMap};
 use crust_syntax::PrimitiveType;
 use crust_typeck::Types;
 
@@ -43,9 +43,7 @@ fn compile(source: &str, profile: Profile) -> Compiled {
     let errors = out.into_sorted();
     assert!(errors.is_empty(), "{source}: {errors:?}");
     let mut program = crust_mir::build(&hir, &mut typed, BuildOptions { overflow_checks: profile == Debug });
-    for index in 0..program.fns.len() {
-        program.fns[FnId::from_index(index)].body.as_mut().into_iter().for_each(crust_mir::simplify);
-    }
+    program.fns.iter_mut().filter_map(|function| function.body.as_mut()).for_each(crust_mir::simplify);
     assert_eq!(crust_mir::verify(&program, &typed.types), Ok(()));
     let functions = crust_mono::reachable(&program, program.main.unwrap());
     Compiled { program, functions, types: typed.types, names, sources }

@@ -273,8 +273,8 @@ impl FunctionGenerator<'_, '_> {
     /// Ends the program with a message that says where it happened.
     fn panic(&mut self, panic: PanicKind, span: Span) {
         let sources = self.module.input.sources;
-        let (path, at) = (sources.path(span.file), sources.location(span.file, span.start));
-        let text = format!("panic at {}:{}:{}: {}\n", path.display(), at.line, at.column, panic.message());
+        let (path, at) = (sources.display_path(span.file), sources.location(span.file, span.start));
+        let text = format!("panic at {path}:{}:{}: {}\n", at.line, at.column, panic.message());
         let length = self.session.int(self.session.int_type(64), text.len() as i128, false);
         let function = self.module.panic();
         self.session.call(function, &[self.session.text(&text), length]);

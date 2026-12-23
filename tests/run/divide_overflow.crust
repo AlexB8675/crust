@@ -1,0 +1,16 @@
+// exit: 101
+// stdout: before
+// stderr: overflow in division
+
+extern "C" {
+    fn putchar(c: i32) -> i32;
+}
+
+fn remainder(a: i64, b: i64) -> i64 { a % b }
+
+fn main() -> i32 {
+    // What was printed before a panic is not lost.
+    putchar(98); putchar(101); putchar(102); putchar(111); putchar(114); putchar(101);
+    if remainder(-9223372036854775808, 2) != 0 { return 1; }
+    remainder(-9223372036854775808, -1) as i32
+}

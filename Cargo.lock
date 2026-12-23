@@ -65,6 +65,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "crust_driver"
+version = "0.1.0"
+dependencies = [
+ "crust_codegen",
+ "crust_diagnostics",
+ "crust_expand",
+ "crust_hir",
+ "crust_mir",
+ "crust_mono",
+ "crust_resolve",
+ "crust_source",
+ "crust_syntax",
+ "crust_typeck",
+ "find-msvc-tools",
+]
+
+[[package]]
 name = "crust_expand"
 version = "0.1.0"
 dependencies = [
