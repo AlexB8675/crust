@@ -138,6 +138,9 @@ cargo test --release -p crust_driver --test speed -- --ignored --nocapture
 
 The examples on the pages in `docs/compiler` and `docs/errors` are tested too.
 
+Run them for the optimized compiler as well, with `cargo test --release`. It calls LLVM through C functions, and a
+mistake with a pointer there often shows only after optimization.
+
 When the text of an error changes, write the expected files again and read them before committing:
 
 ```

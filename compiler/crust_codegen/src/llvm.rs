@@ -423,11 +423,7 @@ impl Session {
     /// points into.
     pub fn offset(&self, pointer: Value, size: u64, count: Value, exists: bool) -> Value {
         let flags = if exists { LLVMGEPFlagInBounds } else { 0 };
-        // SAFETY: both values belong to this session, and LLVM only reads the list of the one index.
-        Value(unsafe {
-            let (bytes, index) = (self.bytes_type(size).0, [count.0].as_mut_ptr());
-            LLVMBuildGEPWithNoWrapFlags(self.builder, bytes, pointer.0, index, 1, NO_NAME, flags)
-        })
+        self.address_after(pointer, self.bytes_type(size), count, flags)
     }
 
     /// The address of a part, this many bytes after the start of the whole. `exists` promises that the pointer
@@ -438,11 +434,16 @@ impl Session {
         }
         let flags = if exists { LLVMGEPFlagInBounds | LLVMGEPFlagNUW } else { 0 };
         let offset = self.int(self.int_type(64), offset.into(), false);
-        // SAFETY: both values belong to this session, and LLVM only reads the list of the one index.
-        Value(unsafe {
-            let (byte, index) = (self.int_type(8).0, [offset.0].as_mut_ptr());
-            LLVMBuildGEPWithNoWrapFlags(self.builder, byte, pointer.0, index, 1, NO_NAME, flags)
-        })
+        self.address_after(pointer, self.int_type(8), offset, flags)
+    }
+
+    /// Moves a pointer by `count` values of a type.
+    fn address_after(&self, pointer: Value, ty: Type, count: Value, flags: LLVMGEPNoWrapFlags) -> Value {
+        // It must live until the call is over, so it can't be a part of an expression before that.
+        let mut indices = [count.0];
+        let start = indices.as_mut_ptr();
+        // SAFETY: the type and both values belong to this session, and LLVM only reads the list.
+        Value(unsafe { LLVMBuildGEPWithNoWrapFlags(self.builder, ty.0, pointer.0, start, 1, NO_NAME, flags) })
     }
 
     pub fn call(&self, function: Function, args: &[Value]) -> Value {
