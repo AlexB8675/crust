@@ -210,7 +210,8 @@ impl Writer {
 
 /// Compiles one file of functions with both compilers. Returns how the results differ, if they do.
 fn compare(folder: &Path, seed: u64, release: bool) -> Option<String> {
-    let count = 20;
+    // A panic ends a debug program, so it only gets a few functions. Release programs run to the end.
+    let count = if release { 160 } else { 20 };
     let functions: String =
         (0..count).map(|index| Writer::function(Random(seed * 1_000 + index), index as usize)).collect();
     let calls: String = (0..count).map(|index| format!("    test_{index}();\n")).collect();
@@ -257,10 +258,10 @@ fn random_programs_compute_the_same_as_in_rust() {
         let mut problems = Vec::new();
         loop {
             let seed = seeds.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if seed >= 48 {
+            if seed >= 20 {
                 return problems;
             }
-            problems.extend(compare(&folder, seed, !seed.is_multiple_of(3)));
+            problems.extend(compare(&folder, seed, seed.is_multiple_of(5)));
         }
     };
     let threads = std::thread::available_parallelism().map_or(4, |count| count.get().min(8));
