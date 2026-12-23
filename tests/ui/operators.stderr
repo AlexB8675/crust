@@ -1,0 +1,57 @@
+error[E0305]: `+` doesn't work on `bool`
+ --> operators.crust:3:5
+  |
+3 |     yes + yes;
+  |     ^^^ this is `bool`
+  |
+  = help: `+` works on numbers
+
+error[E0305]: `-` doesn't work on `bool`
+ --> operators.crust:4:6
+  |
+4 |     -yes;
+  |      ^^^ this is `bool`
+  |
+  = help: `-` works on signed numbers
+
+error[E0305]: `-` doesn't work on `u8`
+ --> operators.crust:5:6
+  |
+5 |     -5u8;
+  |      ^^^ this is `u8`
+  |
+  = help: `-` works on signed numbers
+
+error[E0305]: `&` doesn't work on `f64`
+ --> operators.crust:6:5
+  |
+6 |     1.5 % 2.0 & 1.0;
+  |     ^^^^^^^^^ this is `f64`
+  |
+  = help: `&` works on whole numbers and `bool`
+
+error[E0305]: `!` doesn't work on `f64`
+ --> operators.crust:7:6
+  |
+7 |     !2.5;
+  |      ^^^ this is `f64`
+  |
+  = help: `!` works on whole numbers and `bool`
+
+error[E0305]: `<` doesn't work on `bool`
+ --> operators.crust:8:5
+  |
+8 |     yes < false;
+  |     ^^^ this is `bool`
+  |
+  = help: `<` works on numbers
+
+error[E0305]: `<<` doesn't work on `f64`
+ --> operators.crust:9:5
+  |
+9 |     1.5 << 2;
+  |     ^^^ this is `f64`
+  |
+  = help: `<<` works on whole numbers
+
+7 errors

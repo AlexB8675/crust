@@ -1,0 +1,15 @@
+error[E0105]: this code is nested too deeply
+  --> nested_too_deeply.crust:22:5
+   |
+22 |     ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((
+   |     ^ more than 2000 levels here
+   |
+   = help: split it into several variables or functions
+
+error[E0200]: unknown name `unknown`
+  --> nested_too_deeply.crust:47:13
+   |
+47 | fn next() { unknown(); }
+   |             ^^^^^^^ not found
+
+2 errors

@@ -35,7 +35,7 @@ fn checked(source: &str) -> Checked {
 }
 
 fn codes(source: &str) -> Vec<Code> {
-    checked(source).errors.iter().map(|error| error.code).collect()
+    crust_syntax::with_deep_stack(|| checked(source).errors.iter().map(|error| error.code).collect())
 }
 
 /// The type of the last variable with this name, in a program without errors.
@@ -230,4 +230,20 @@ fn argument_count_is_explained() {
     assert_eq!(wrong.message, "`g` takes 1 argument, but 0 were given");
     assert_eq!((wrong.primary.span.start, wrong.secondary[0].span.start), (26, 3));
     assert_eq!(error("fn g() { } fn f() { g(1); }").message, "`g` takes 0 arguments, but 1 was given");
+}
+
+#[test]
+fn a_broken_block_has_no_type_errors() {
+    for (source, want) in [
+        ("fn f() -> i32 { (1 + 2 }", E0102),
+        ("fn f() -> i32 { 1 + 2 3 }", E0100),
+        ("fn f() -> i32 { let a = 1 }", E0101),
+        ("fn f() -> i32 { 40 § 2 }", E0001),
+        ("fn f() -> i32 { if true { 1 + } else { 2 } }", E0100),
+        ("fn f() { 1 + }", E0100),
+    ] {
+        assert_eq!(codes(source), [want], "{source}");
+    }
+    let deep = format!("fn f() -> i32 {{ {}1{} }}", "(".repeat(3_000), ")".repeat(3_000));
+    assert_eq!(codes(&deep), [E0105]);
 }

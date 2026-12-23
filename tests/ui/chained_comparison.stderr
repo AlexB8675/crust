@@ -1,0 +1,9 @@
+error[E0103]: comparisons can't be chained
+ --> chained_comparison.crust:2:13
+  |
+2 |     48 <= c <= 57
+  |             ^^ second comparison
+  |
+  = help: join two comparisons with `&&`, such as `a < b && b < c`
+
+1 error

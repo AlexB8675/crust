@@ -60,6 +60,12 @@ fn compound_assignment(kind: TokenKind) -> Option<BinaryOp> {
     })
 }
 
+/// Whether this token is a whole value by itself, or stands for one.
+fn is_single_value(kind: TokenKind) -> bool {
+    use TokenKind::*;
+    matches!(kind, Ident(_) | Int { .. } | Float { .. } | Str(_) | True | False | Error)
+}
+
 fn starts_expression(kind: TokenKind) -> bool {
     use TokenKind::*;
     matches!(
@@ -191,14 +197,34 @@ impl Parser<'_> {
     /// Reads a value and the calls after it.
     fn call(&mut self) -> Expr {
         let mut callee = self.primary();
-        while self.at(TokenKind::LeftParen) {
+        loop {
+            let next = self.peek();
+            if next.kind == TokenKind::Error && !next.starts_line {
+                let rest = self.reported();
+                callee = self.expr(ExprKind::Error, callee.span.to(rest.span));
+                continue;
+            }
+            if next.kind != TokenKind::LeftParen {
+                return callee;
+            }
             let open = self.position;
             self.advance();
             let args = self.list(open, "an argument", starts_expression, Self::expression);
             let span = self.span_from(callee.span);
             callee = self.expr(ExprKind::Call { callee: Box::new(callee), args }, span);
         }
-        callee
+    }
+
+    /// Skips something the lexer has reported, and the values after it on the same line. They are part of the
+    /// same mistake: `$5`, or `a § b`.
+    fn reported(&mut self) -> Expr {
+        let start = self.advance().span;
+        self.recovery.count += 1;
+        while !self.peek().starts_line && is_single_value(self.peek().kind) {
+            self.advance();
+        }
+        let span = self.span_from(start);
+        self.expr(ExprKind::Error, span)
     }
 
     /// Reads an expression that has no operators around it.
@@ -232,7 +258,7 @@ impl Parser<'_> {
             TokenKind::Ident(name) => ExprKind::Name(Ident { name, span: token.span }),
             TokenKind::Break => ExprKind::Break,
             TokenKind::Continue => ExprKind::Continue,
-            TokenKind::Error => ExprKind::Error,
+            TokenKind::Error => return self.reported(),
             _ => {
                 self.unexpected("an expression");
                 return self.expr(ExprKind::Error, token.span);

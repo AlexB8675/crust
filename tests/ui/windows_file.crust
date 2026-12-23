@@ -1,0 +1,5 @@
+﻿fn main() {
+	/* größer */ let größe = 1;
+	let y = größe + b;	// Ä
+	let z: bool = 1;
+}

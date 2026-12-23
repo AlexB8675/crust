@@ -1,0 +1,25 @@
+error[E0101]: missing `;`
+ --> missing_semicolon.crust:2:14
+  |
+2 |     let a = 1
+  |              ^ add `;` here
+
+error[E0101]: missing `;`
+ --> missing_semicolon.crust:4:9
+  |
+4 |     f(a)
+  |         ^ add `;` here
+
+error[E0101]: missing `;`
+ --> missing_semicolon.crust:5:9
+  |
+5 |     f(b)
+  |         ^ add `;` here
+
+error[E0101]: missing `;`
+ --> missing_semicolon.crust:6:10
+  |
+6 |     a = 3 return b;
+  |          ^ add `;` here
+
+4 errors

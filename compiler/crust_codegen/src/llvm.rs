@@ -9,6 +9,7 @@
 
 use std::ffi::{CStr, CString, c_char};
 use std::ptr;
+use std::sync::Once;
 
 use llvm_sys::analysis::*;
 use llvm_sys::core::*;
@@ -23,6 +24,9 @@ use crate::{CodegenError, Options, Profile};
 
 /// The names of the processors that LLVM groups by what they can do. `native` is this computer's own.
 const CPUS: [&str; 4] = ["x86-64", "x86-64-v2", "x86-64-v3", "x86-64-v4"];
+
+/// LLVM must not register its targets on two threads at once.
+static REGISTER_TARGETS: Once = Once::new();
 
 const NO_NAME: *const c_char = c"".as_ptr();
 
@@ -106,13 +110,16 @@ fn create_machine(options: &Options) -> Result<LLVMTargetMachineRef, CodegenErro
         Profile::Release => LLVMCodeGenOptLevel::LLVMCodeGenLevelAggressive,
     };
     let (reloc, model) = (LLVMRelocMode::LLVMRelocDefault, LLVMCodeModel::LLVMCodeModelDefault);
-    // SAFETY: the texts live until the end of the block, and LLVM copies what it keeps. `target` is only used
-    // once LLVM has filled it in.
-    let machine = unsafe {
+    // SAFETY: `Once` makes sure that nothing else registers targets at the same time.
+    REGISTER_TARGETS.call_once(|| unsafe {
         LLVMInitializeX86TargetInfo();
         LLVMInitializeX86Target();
         LLVMInitializeX86TargetMC();
         LLVMInitializeX86AsmPrinter();
+    });
+    // SAFETY: the texts live until the end of the block, and LLVM copies what it keeps. `target` is only used
+    // once LLVM has filled it in.
+    let machine = unsafe {
         let triple = LLVMGetDefaultTargetTriple();
         let (mut target, mut message) = (ptr::null_mut(), ptr::null_mut());
         if LLVMGetTargetFromTriple(triple, &mut target, &mut message) != 0 {

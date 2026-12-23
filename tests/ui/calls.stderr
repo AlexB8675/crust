@@ -1,0 +1,39 @@
+error[E0301]: `add` takes 2 arguments, but 1 was given
+ --> calls.crust:8:5
+  |
+5 | fn add(a: i32, b: i32) -> i32 { a + b }
+  |    --- defined here
+8 |     add(1);
+  |     ^^^^^^
+
+error[E0301]: `add` takes 2 arguments, but 3 were given
+ --> calls.crust:9:5
+  |
+5 | fn add(a: i32, b: i32) -> i32 { a + b }
+  |    --- defined here
+9 |     add(1, 2, 3);
+  |     ^^^^^^^^^^^^
+
+error[E0301]: `putchar` takes 1 argument, but 0 were given
+  --> calls.crust:10:5
+   |
+ 2 |     fn putchar(c: i32) -> i32;
+   |        ------- defined here
+10 |     putchar();
+   |     ^^^^^^^^^
+
+error[E0309]: only functions can be called
+  --> calls.crust:12:5
+   |
+12 |     n(1);
+   |     ^ this is a whole number
+
+error[E0300]: expected a value, found the function `add`
+  --> calls.crust:13:13
+   |
+13 |     let f = add;
+   |             ^^^
+   |
+   = help: call it with `add()`
+
+5 errors

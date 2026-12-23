@@ -1,0 +1,9 @@
+error[E0205]: this program has no `main` function
+ --> no_main.crust:1:1
+  |
+1 | // build
+  | ^
+  |
+  = help: add `fn main() { }`, where the program starts
+
+1 error

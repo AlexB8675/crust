@@ -1,0 +1,3 @@
+fn main() { }
+
+/* The inner comment /* is closed */ but the outer one is not.

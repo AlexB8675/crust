@@ -1,0 +1,5 @@
+fn main() {
+    break;
+    if true { continue; }
+    while true { break; }
+}

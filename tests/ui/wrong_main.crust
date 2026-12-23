@@ -1,0 +1,2 @@
+// build
+fn main(count: i32) -> bool { true }

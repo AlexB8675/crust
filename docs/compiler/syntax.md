@@ -61,7 +61,8 @@ From tightest to loosest. Operators in one row group from left to right, except 
 
 The goal is one error per mistake.
 
-1. **Nothing is reported twice at the same token**, or at a token the lexer already reported.
+1. **Nothing is reported twice at the same token**, or at a token the lexer already reported. Values right
+   after such a token on the same line belong to the same mistake, as in `$5` or `a § b`.
 2. **A forgotten `;`** is reported just after the previous token, and parsing continues as if it were
    there. This applies when the next token starts a line or a statement.
 3. **Brackets.** When something unexpected is inside brackets, the parser looks up the partner of the
@@ -71,6 +72,7 @@ The goal is one error per mistake.
 4. **A forgotten comma** between parameters or arguments doesn't lose the one after it.
 5. **Anything else** skips to the next `;`, `}`, `fn`, `pub` or `extern`, or to a `let` that starts a line,
    jumping over whole bracket pairs.
+6. **A block that ends in a broken statement** has an unknown value, so its type isn't reported as well.
 
 The partners of all brackets are found in one pass, at the first error that needs them, so recovery is
 linear too.

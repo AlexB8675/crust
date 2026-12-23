@@ -155,6 +155,7 @@ dependencies = [
  "crust_diagnostics",
  "crust_source",
  "insta",
+ "rustc-hash",
 ]
 
 [[package]]

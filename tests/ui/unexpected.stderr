@@ -1,0 +1,49 @@
+error[E0100]: expected a variable name, found `=`
+ --> unexpected.crust:2:9
+  |
+2 |     let = 5;
+  |         ^
+
+error[E0100]: expected an expression, found `*`
+ --> unexpected.crust:3:13
+  |
+3 |     let y = * 2;
+  |             ^
+
+error[E0100]: expected an expression, found `;`
+ --> unexpected.crust:4:17
+  |
+4 |     let z = 1 + ;
+  |                 ^
+
+error[E0200]: unknown name `foo`
+ --> unexpected.crust:5:5
+  |
+5 |     foo(1, , 2);
+  |     ^^^ not found
+
+error[E0100]: expected an argument or `)`, found `,`
+ --> unexpected.crust:5:12
+  |
+5 |     foo(1, , 2);
+  |            ^
+
+error[E0100]: expected `fn`, `pub` or `extern`, found name `struct`
+ --> unexpected.crust:8:1
+  |
+8 | struct Point { x: i32 }
+  | ^^^^^^
+
+error[E0100]: expected a function name, found `(`
+  --> unexpected.crust:10:4
+   |
+10 | fn (a: i32) { }
+   |    ^
+
+error[E0100]: expected `:`, found name `i32`
+  --> unexpected.crust:12:11
+   |
+12 | fn last(a i32) { }
+   |           ^^^
+
+8 errors

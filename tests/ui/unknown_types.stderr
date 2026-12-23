@@ -1,0 +1,35 @@
+error[E0202]: unknown type `int`
+ --> unknown_types.crust:1:9
+  |
+1 | fn f(a: int, b: Bool) -> u23 {
+  |         ^^^ not found
+  |
+  = help: did you mean `i32`?
+
+error[E0202]: unknown type `Bool`
+ --> unknown_types.crust:1:17
+  |
+1 | fn f(a: int, b: Bool) -> u23 {
+  |                 ^^^^ not found
+  |
+  = help: did you mean `bool`?
+
+error[E0202]: unknown type `u23`
+ --> unknown_types.crust:1:26
+  |
+1 | fn f(a: int, b: Bool) -> u23 {
+  |                          ^^^ not found
+
+error[E0202]: unknown type `string`
+ --> unknown_types.crust:2:12
+  |
+2 |     let x: string = 1;
+  |            ^^^^^^ not found
+
+error[E0202]: unknown type `i23`
+ --> unknown_types.crust:3:10
+  |
+3 |     1 as i23
+  |          ^^^ not found
+
+5 errors

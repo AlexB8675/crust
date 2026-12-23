@@ -1,0 +1,33 @@
+error[E0308]: `256` doesn't fit in `u8`
+ --> number_ranges.crust:2:17
+  |
+2 |     let a: u8 = 256;
+  |                 ^^^ `u8` holds 0 to 255
+
+error[E0308]: `3000000000` doesn't fit in `i32`
+ --> number_ranges.crust:3:13
+  |
+3 |     let b = 3000000000;
+  |             ^^^^^^^^^^ `i32` holds -2147483648 to 2147483647
+  |
+  = help: give it a larger type: `3000000000i64`
+
+error[E0308]: `-129` doesn't fit in `i8`
+ --> number_ranges.crust:4:13
+  |
+4 |     let c = -129i8;
+  |             ^^^^^^ `i8` holds -128 to 127
+
+error[E0308]: `300` doesn't fit in `u8`
+ --> number_ranges.crust:5:13
+  |
+5 |     let d = 300 as u8;
+  |             ^^^ `u8` holds 0 to 255
+
+error[E0308]: `18446744073709551616` doesn't fit in `u64`
+ --> number_ranges.crust:8:13
+  |
+8 |     let e = 18446744073709551616u64;
+  |             ^^^^^^^^^^^^^^^^^^^^^^^ `u64` holds 0 to 18446744073709551615
+
+5 errors

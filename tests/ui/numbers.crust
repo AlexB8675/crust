@@ -1,0 +1,8 @@
+fn main() {
+    let binary = 0b102;
+    let empty = 0x;
+    let suffix = 12abc;
+    let float = 1.5i32;
+    let exponent = 2e;
+    let huge = 999999999999999999999999999999999999999999;
+}

@@ -1,0 +1,4 @@
+fn f(a: int, b: Bool) -> u23 {
+    let x: string = 1;
+    1 as i23
+}

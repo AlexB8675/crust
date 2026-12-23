@@ -1,0 +1,10 @@
+fn main() {
+    let yes = true;
+    yes + yes;
+    -yes;
+    -5u8;
+    1.5 % 2.0 & 1.0;
+    !2.5;
+    yes < false;
+    1.5 << 2;
+}

@@ -1,0 +1,9 @@
+fn main() {
+    let a: u8 = 256;
+    let b = 3000000000;
+    let c = -129i8;
+    let d = 300 as u8;
+    let smallest = -2147483648;
+    let largest = 18446744073709551615u64;
+    let e = 18446744073709551616u64;
+}

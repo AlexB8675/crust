@@ -1,0 +1,22 @@
+error[E0001]: a name can't contain `ö`
+ --> windows_file.crust:2:21
+  |
+2 |     /* größer */ let größe = 1;
+  |                        ^
+  |
+  = help: names use the letters a to z, digits and `_`
+
+error[E0200]: unknown name `b`
+ --> windows_file.crust:3:18
+  |
+3 |     let y = größe + b;    // Ä
+  |                     ^ not found
+
+error[E0300]: expected `bool`, found a whole number
+ --> windows_file.crust:4:16
+  |
+4 |     let z: bool = 1;
+  |            ---- expected `bool` because of this
+  |                   ^ this is a whole number
+
+3 errors

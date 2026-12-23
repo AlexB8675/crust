@@ -1,19 +1,22 @@
 //! Splits the text of a file into tokens, in one pass.
 
 use crust_diagnostics::{Code, Diagnostic, Diagnostics};
-use crust_source::{FileId, Interner, SourceMap, Span};
+use crust_source::{FileId, Interner, SourceMap, Span, Symbol};
+use rustc_hash::FxHashSet;
 
 use crate::primitive::primitive;
 use crate::token::{LONGEST_SYMBOL, Token, TokenKind};
 
 /// Turns a file into tokens. The last one is always [`TokenKind::Eof`].
 pub fn lex(file: FileId, sources: &SourceMap, names: &mut Interner, out: &mut Diagnostics) -> Vec<Token> {
-    let mut lexer = Lexer { text: sources.text(file), position: 0, file, names, out };
+    let (text, reported) = (sources.text(file), FxHashSet::default());
+    let mut lexer = Lexer { text, position: 0, file, names, reported, out };
     let mut tokens = Vec::with_capacity(lexer.text.len() / 4);
     loop {
         let crossed_line = lexer.skip_blanks();
         let start = lexer.position;
         let kind = lexer.token();
+        debug_assert!(lexer.position > start || kind == TokenKind::Eof, "the lexer is stuck at byte {start}");
         tokens.push(Token {
             kind,
             span: lexer.span_from(start),
@@ -31,6 +34,8 @@ struct Lexer<'a> {
     position: usize,
     file: FileId,
     names: &'a mut Interner,
+    /// Names with foreign letters that have been reported. Each one gets a single error.
+    reported: FxHashSet<Symbol>,
     out: &'a mut Diagnostics,
 }
 
@@ -101,7 +106,7 @@ impl<'a> Lexer<'a> {
         let Some(first) = self.peek() else { return TokenKind::Eof };
         if first.is_ascii_digit() {
             self.number()
-        } else if first == '_' || first.is_alphabetic() {
+        } else if starts_name(first) {
             self.name()
         } else if first == '"' {
             self.string()
@@ -113,7 +118,9 @@ impl<'a> Lexer<'a> {
     fn name(&mut self) -> TokenKind {
         let start = self.position;
         let name = self.take_while(is_name_part);
-        if let Some(foreign) = name.find(|c: char| !c.is_ascii()) {
+        if let Some(foreign) = name.find(|c: char| !c.is_ascii())
+            && self.reported.insert(self.names.intern(name))
+        {
             let letter = name[foreign..].chars().next().unwrap_or_default();
             let at = (start + foreign) as u32;
             let span = Span::new(self.file, at, at + letter.len_utf8() as u32);
@@ -135,7 +142,8 @@ impl<'a> Lexer<'a> {
         Some(kind)
     }
 
-    /// Reads text in double quotes, which must end on the same line.
+    /// Reads text in double quotes, which must end on the same line. If it doesn't, brackets and punctuation
+    /// at the end of the line are taken as code, as in `extern "C {`.
     fn string(&mut self) -> TokenKind {
         let start = self.position;
         self.position += 1;
@@ -144,11 +152,13 @@ impl<'a> Lexer<'a> {
             self.position += 1;
             return TokenKind::Str(self.names.intern(content));
         }
+        let content = content.trim_end_matches([' ', '\t', '(', ')', '{', '}', ';', ',']);
+        self.position = start + 1 + content.len();
         self.out.push(
             Diagnostic::error(Code::E0002, self.span_from(start), "this text is never closed")
                 .help("add `\"` at the end"),
         );
-        TokenKind::Error
+        TokenKind::Str(self.names.intern(content))
     }
 
     fn number(&mut self) -> TokenKind {
@@ -173,6 +183,9 @@ impl<'a> Lexer<'a> {
         }
         if let Some(digit) = suffix.chars().next().filter(char::is_ascii_digit) {
             return self.invalid_number(start, &format!("`{digit}` isn't a digit in base {base}"), None);
+        }
+        if base == 10 && suffix.trim_end_matches('_').eq_ignore_ascii_case("e") {
+            return self.invalid_number(start, "the exponent has no digits", None);
         }
         let ty = primitive(suffix).filter(|ty| ty.is_float() || ty.is_integer());
         if !suffix.is_empty() && ty.is_none() {
@@ -228,7 +241,7 @@ impl<'a> Lexer<'a> {
     fn unknown(&mut self) -> TokenKind {
         let start = self.position;
         let run = self.take_while(|c| {
-            let is_known = c.is_whitespace() || is_name_part(c) || c == '"';
+            let is_known = c.is_whitespace() || starts_name(c) || c.is_ascii_digit() || c == '"';
             !is_known && TokenKind::fixed(c.encode_utf8(&mut [0; 4])).is_none()
         });
         let noun = if run.chars().count() == 1 { "character" } else { "characters" };
@@ -238,6 +251,10 @@ impl<'a> Lexer<'a> {
         self.out.push(diagnostic);
         TokenKind::Error
     }
+}
+
+fn starts_name(c: char) -> bool {
+    c == '_' || c.is_alphabetic()
 }
 
 fn is_name_part(c: char) -> bool {
@@ -309,6 +326,35 @@ mod tests {
     }
 
     #[test]
+    fn text_that_is_not_closed_ends_before_the_punctuation() {
+        assert_eq!(lexed("extern \"C {\n").text, "extern \"C {");
+        assert_eq!(lexed("f(\"a, b);").text, "f ( \"a, b ) ;");
+        assert_eq!(codes("extern \"C {\n f(\"a);"), [Code::E0002, Code::E0002]);
+        assert_eq!(lexed("\"").text, "\"");
+    }
+
+    /// These count as digits in Unicode, but neither numbers nor names can start with them.
+    #[test]
+    fn foreign_digits_are_unknown_characters() {
+        assert_eq!(lexed("²").errors[0].message, "unknown character `²`");
+        assert_eq!(lexed("a ٣½ b").kinds, ["name `a`", "an invalid token", "name `b`"]);
+        assert_eq!(codes("x² 2²"), [Code::E0001, Code::E0003]);
+    }
+
+    #[test]
+    fn a_foreign_name_is_reported_once() {
+        assert_eq!(codes("größe + größe + höhe + größe"), [Code::E0001, Code::E0001]);
+    }
+
+    #[test]
+    fn an_exponent_needs_digits() {
+        for source in ["2e", "2E", "1.5e+", "2e_"] {
+            let errors = lexed(source).errors;
+            assert_eq!(errors[0].message, "the exponent has no digits", "{source}");
+        }
+    }
+
+    #[test]
     fn numbers() {
         for (source, want) in [
             ("0", "int 0"),
@@ -372,7 +418,7 @@ mod tests {
     fn text_ends_on_its_own_line() {
         assert_eq!(lexed("\"C\" {").kinds, ["text", "`{`"]);
         let broken = lexed("\"C {\n}");
-        assert_eq!(broken.kinds, ["an invalid token", "`}`"]);
+        assert_eq!(broken.kinds, ["text", "`{`", "`}`"]);
         assert_eq!(broken.errors[0].code, Code::E0002);
     }
 

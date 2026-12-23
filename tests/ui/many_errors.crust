@@ -1,0 +1,20 @@
+// Six mistakes that have nothing to do with each other give exactly six errors.
+fn area(width: i32, height: i32) -> i32 {
+    widht * height
+}
+
+fn missing() {
+    let a = 1
+    let b = 2;
+}
+
+fn broken( { }
+
+fn wrong() -> bool { 5 }
+
+fn main() -> i32 {
+    let x: i32 = area(1);
+    x + $ 1;
+    broken();
+    x
+}

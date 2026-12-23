@@ -22,7 +22,9 @@ impl Parser<'_> {
         let start = self.advance().span;
         let mut stmts = Vec::new();
         let mut tail = None;
+        let mut last_is_broken = false;
         while tail.is_none() && !ends_statements(self.peek().kind) {
+            let (start, errors_before) = (self.position, self.recovery.count);
             match self.peek().kind {
                 TokenKind::Semicolon => _ = self.advance(),
                 TokenKind::Let => stmts.extend(self.let_statement()),
@@ -40,6 +42,11 @@ impl Parser<'_> {
                     }
                 }
             }
+            last_is_broken = self.recovery.count > errors_before;
+            debug_assert!(self.position > start, "the parser is stuck at token {start}");
+        }
+        if tail.is_none() && last_is_broken {
+            tail = Some(self.missing_value());
         }
         self.close(open, "`}`");
         Block { stmts, tail, span: self.span_from(start) }
@@ -47,9 +54,12 @@ impl Parser<'_> {
 
     /// Stands in for a block that isn't there. Its value is an error, so nothing complains about it.
     pub(super) fn missing_block(&mut self) -> Block {
-        let span = self.peek().span;
-        let error = Expr { id: self.node(), kind: ExprKind::Error, span };
-        Block { stmts: Vec::new(), tail: Some(Box::new(error)), span }
+        Block { stmts: Vec::new(), tail: Some(self.missing_value()), span: self.peek().span }
+    }
+
+    /// Stands in for a value that is unknown because of a mistake that has been reported.
+    fn missing_value(&mut self) -> Box<Expr> {
+        Box::new(Expr { id: self.node(), kind: ExprKind::Error, span: self.peek().span })
     }
 
     /// Reads an expression at the start of a statement, and returns whether a `;` must follow it.

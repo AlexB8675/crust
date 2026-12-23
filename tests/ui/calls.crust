@@ -1,0 +1,14 @@
+extern "C" {
+    fn putchar(c: i32) -> i32;
+}
+
+fn add(a: i32, b: i32) -> i32 { a + b }
+
+fn main() {
+    add(1);
+    add(1, 2, 3);
+    putchar();
+    let n = 5;
+    n(1);
+    let f = add;
+}

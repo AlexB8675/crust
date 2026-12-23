@@ -1,0 +1,17 @@
+error[E0303]: `x` might not have a value here
+ --> no_value_yet.crust:4:5
+  |
+2 |     let x;
+  |         - declared here without a value
+4 |     x
+  |     ^ used here
+
+error[E0303]: `y` has no value yet
+ --> no_value_yet.crust:9:5
+  |
+8 |     let y: i32;
+  |         - declared here without a value
+9 |     y + 1;
+  |     ^ used here
+
+2 errors

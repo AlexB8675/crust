@@ -1,0 +1,6 @@
+fn main() {
+    let yes = true;
+    2 as bool;
+    yes as f64;
+    1.5 as ();
+}

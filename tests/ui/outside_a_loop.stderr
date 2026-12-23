@@ -1,0 +1,13 @@
+error[E0203]: `break` can only be used inside the body of a loop
+ --> outside_a_loop.crust:2:5
+  |
+2 |     break;
+  |     ^^^^^
+
+error[E0203]: `continue` can only be used inside the body of a loop
+ --> outside_a_loop.crust:3:15
+  |
+3 |     if true { continue; }
+  |               ^^^^^^^^
+
+2 errors

@@ -1,0 +1,9 @@
+fn main() -> i32 {
+    let a = 1
+    let b = 2;
+    f(a)
+    f(b)
+    a = 3 return b;
+}
+
+fn f(n: i32) { }

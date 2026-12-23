@@ -1,0 +1,43 @@
+error[E0200]: unknown name `widht`
+ --> many_errors.crust:3:5
+  |
+3 |     widht * height
+  |     ^^^^^ not found
+  |
+  = help: did you mean `width`?
+
+error[E0101]: missing `;`
+ --> many_errors.crust:7:14
+  |
+7 |     let a = 1
+  |              ^ add `;` here
+
+error[E0102]: `(` is never closed
+  --> many_errors.crust:11:10
+   |
+11 | fn broken( { }
+   |          ^ never closed
+   |            - expected `)` before this
+
+error[E0300]: expected `bool`, found a whole number
+  --> many_errors.crust:13:22
+   |
+13 | fn wrong() -> bool { 5 }
+   |               ---- expected `bool` because of this
+   |                      ^ this is a whole number
+
+error[E0301]: `area` takes 2 arguments, but 1 was given
+  --> many_errors.crust:16:18
+   |
+ 2 | fn area(width: i32, height: i32) -> i32 {
+   |    ---- defined here
+16 |     let x: i32 = area(1);
+   |                  ^^^^^^^
+
+error[E0001]: unknown character `$`
+  --> many_errors.crust:17:9
+   |
+17 |     x + $ 1;
+   |         ^
+
+6 errors

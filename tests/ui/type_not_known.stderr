@@ -1,0 +1,9 @@
+error[E0304]: the type of `x` can't be worked out
+ --> type_not_known.crust:2:9
+  |
+2 |     let x;
+  |         ^ never given a value
+  |
+  = help: write its type, such as `let x: i32`
+
+1 error

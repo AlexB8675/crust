@@ -1,0 +1,18 @@
+extern "C" {
+    fn putchar(c: i32) -> i32;
+}
+
+fn twice(n: i32) -> i32 { n * 2 }
+
+fn twice(n: i64) -> i64 { n * 2 }
+
+fn same(a: i32, a: i32) { }
+
+fn main() {
+    let count = 1;
+    putchat(65);
+    cuont + 1;
+    { let inner = 2; }
+    inner;
+    completely_different();
+}

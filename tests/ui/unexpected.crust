@@ -1,0 +1,12 @@
+fn main() {
+    let = 5;
+    let y = * 2;
+    let z = 1 + ;
+    foo(1, , 2);
+}
+
+struct Point { x: i32 }
+
+fn (a: i32) { }
+
+fn last(a i32) { }

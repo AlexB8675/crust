@@ -1,0 +1,41 @@
+error[E0003]: `2` isn't a digit in base 2
+ --> numbers.crust:2:18
+  |
+2 |     let binary = 0b102;
+  |                  ^^^^^
+
+error[E0003]: this number has no digits
+ --> numbers.crust:3:17
+  |
+3 |     let empty = 0x;
+  |                 ^^
+
+error[E0003]: unknown number suffix `abc`
+ --> numbers.crust:4:18
+  |
+4 |     let suffix = 12abc;
+  |                  ^^^^^
+  |
+  = help: a suffix is the name of a number type, such as `u8` or `f64`
+
+error[E0003]: `i32` can't hold a number with a fraction or exponent
+ --> numbers.crust:5:17
+  |
+5 |     let float = 1.5i32;
+  |                 ^^^^^^
+  |
+  = help: use `f32` or `f64`
+
+error[E0003]: the exponent has no digits
+ --> numbers.crust:6:20
+  |
+6 |     let exponent = 2e;
+  |                    ^^
+
+error[E0003]: this number is too large for any type
+ --> numbers.crust:7:16
+  |
+7 |     let huge = 999999999999999999999999999999999999999999;
+  |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+6 errors

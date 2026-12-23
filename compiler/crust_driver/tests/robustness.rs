@@ -1,0 +1,221 @@
+//! Feeds the compiler thousands of strange programs. It may report errors, but it must never crash.
+//!
+//! Every program comes from a number, the seed. A failure prints both.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use crust_codegen::Profile;
+use crust_driver::{BuildError, BuildRequest, Dump, Session, dump};
+use crust_syntax::with_deep_stack;
+
+const SUM: &str = include_str!("../../../tests/run/sum.crust");
+const TOKENS: &[&str] = &[
+    "fn", "pub", "extern", "\"C\"", "let", "mut", "if", "else", "while", "break", "continue", "return",
+    "true", "false", "as", "i32", "u8", "f64", "bool", "main", "a", "b", "0", "1", "300", "1.5", "2u8", "0x",
+    "(", ")", "{", "}", "[", "]", ",", ";", ":", "->", "=", "+=", "<<=", "+", "-", "*", "/", "%", "&", "|",
+    "^", "!", "~", "<<", ">>", "==", "!=", "<", "<=", "&&", "||", "\"", "/*", "*/", "//", "$", "ö", "\n",
+    ".", "#",
+];
+
+/// The SplitMix64 generator: the same seed always gives the same numbers.
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut mixed = self.0;
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        mixed ^ (mixed >> 31)
+    }
+
+    fn below(&mut self, limit: usize) -> usize {
+        (self.next() % limit as u64) as usize
+    }
+
+    fn pick<'a>(&mut self, choices: &[&'a str]) -> &'a str {
+        choices[self.below(choices.len())]
+    }
+}
+
+fn random_text(random: &mut Random) -> String {
+    let length = random.below(200);
+    let bytes: Vec<u8> = (0..length).map(|_| random.next() as u8).collect();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn random_tokens(random: &mut Random) -> String {
+    let length = random.below(100);
+    (0..length).map(|_| random.pick(TOKENS).to_string() + random.pick(&["", " ", " "])).collect()
+}
+
+/// The sample program with a few pieces removed, added or cut off.
+fn broken_sample(random: &mut Random) -> String {
+    let mut text = SUM.to_string();
+    for _ in 0..=random.below(5) {
+        let from = random.below(text.len() + 1);
+        let to = (from + random.below(12)).min(text.len());
+        match random.below(8) {
+            0 => text.truncate(from),
+            1..=3 => text.replace_range(from..to, ""),
+            4 => {
+                let copy = text[from..to].to_string();
+                text.insert_str(from, &copy);
+            }
+            _ => text.insert_str(from, random.pick(TOKENS)),
+        }
+        // The sample is ASCII, but one of the tokens isn't.
+        text = text.replace('ö', "$");
+    }
+    text
+}
+
+/// Writes programs that are nearly always correct, so that they reach the later stages.
+struct Writer<'a> {
+    random: &'a mut Random,
+    int: &'static str,
+}
+
+impl Writer<'_> {
+    fn program(random: &mut Random) -> String {
+        let ints = ["i32", "i8", "u8", "i64", "u32", "u64", "i16", "usize"];
+        let int = ints[random.below(ints.len())];
+        let mut writer = Writer { random, int };
+        let (value, body, last) = (writer.int(3), writer.statements(3), writer.int(3));
+        format!(
+            "fn f(n: {int}, q: bool) -> {int} {{
+                let mut a = n; let mut b = n; let mut p = q; let late = n; let mut x = 2.5;
+                {value}
+            }}
+            fn main() -> i32 {{
+                let mut a: {int} = 1; let mut b: {int} = 2; let mut p = true; let n: {int} = 3; let q = false;
+                let late: {int}; let mut x = 1.5;
+                {body} ({last}) as i32
+            }}"
+        )
+    }
+
+    fn int(&mut self, depth: usize) -> String {
+        let int = self.int;
+        if depth == 0 {
+            return self.random.pick(&["a", "b", "n", "0", "1", "7", "100", "late"]).into();
+        }
+        let next = depth - 1;
+        match self.random.below(10) {
+            0..=3 => {
+                let op = self.random.pick(&["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"]);
+                format!("({} {op} {})", self.int(next), self.int(next))
+            }
+            4 => format!("if {} {{ {} }} else {{ {} }}", self.bool(next), self.int(next), self.int(next)),
+            5 => format!("{{ {} {} }}", self.statements(next), self.int(next)),
+            6 => format!("f({}, {})", self.int(next), self.bool(next)),
+            7 => format!(
+                "(({}) as {} as {int})",
+                self.int(next),
+                self.random.pick(&["u8", "i64", "f32", "f64"])
+            ),
+            8 => format!("!{}", self.int(0)),
+            _ => self.int(0),
+        }
+    }
+
+    fn bool(&mut self, depth: usize) -> String {
+        if depth == 0 {
+            return self.random.pick(&["p", "q", "true", "false", "x < 2.0"]).into();
+        }
+        let next = depth - 1;
+        match self.random.below(6) {
+            0 | 1 => {
+                let op = self.random.pick(&["<", "<=", "==", "!=", ">", ">="]);
+                format!("({} {op} {})", self.int(next), self.int(next))
+            }
+            2 => format!("({} && {})", self.bool(next), self.bool(next)),
+            3 => format!("({} || {})", self.bool(next), self.bool(next)),
+            4 => format!("!({})", self.bool(next)),
+            _ => format!("({{ {} {} }})", self.statements(next), self.bool(next)),
+        }
+    }
+
+    fn statements(&mut self, depth: usize) -> String {
+        let count = self.random.below(4);
+        (0..count).map(|_| self.statement(depth) + " ").collect()
+    }
+
+    fn statement(&mut self, depth: usize) -> String {
+        let next = depth.saturating_sub(1);
+        match self.random.below(if depth == 0 { 5 } else { 9 }) {
+            0 => format!("a = {};", self.int(next)),
+            1 => {
+                let op = self.random.pick(&["+=", "-=", "*=", "/=", "%=", "<<=", ">>=", "^="]);
+                format!("b {op} {};", self.int(next))
+            }
+            2 => format!("p = {};", self.bool(next)),
+            3 => format!("x = x * 0.5 + ({}) as f64;", self.int(0)),
+            4 => format!("let {} = {};", self.random.pick(&["n", "mut a", "c"]), self.int(next)),
+            5 => format!("while {} {{ {} }}", self.bool(next), self.loop_body(next)),
+            6 => format!("if {} {{ {} }}", self.bool(next), self.statements(next)),
+            7 => format!("{};", self.int(next)),
+            _ => format!("if {} {{ late = 1; }} else {{ late = 2; }}", self.bool(next)),
+        }
+    }
+
+    fn loop_body(&mut self, depth: usize) -> String {
+        let end =
+            self.random.pick(&["", "break;", "continue;", "if p { break; }", "if q { continue; } a = 1;"]);
+        self.statements(depth) + end
+    }
+}
+
+/// Runs every stage on a program. Returns whether it has no errors.
+fn compile(source: &str, profile: Profile) -> bool {
+    let mut session = Session::default();
+    let file = session.sources.add("random.crust".into(), source.into());
+    let request = BuildRequest { profile, cpu: "x86-64-v3".into(), output: None };
+    let result = dump(&mut session, file, &request, Dump::LlvmIr);
+    let errors = session.take_errors();
+    match result {
+        Ok(_) => assert!(errors.is_empty(), "{errors}"),
+        Err(BuildError::Program) => assert!(!errors.is_empty(), "it failed without an error"),
+        Err(BuildError::Tool(problem)) => panic!("{problem}"),
+    }
+    errors.is_empty()
+}
+
+/// Compiles `count` programs on all processors, and returns how many of them have no errors.
+fn compile_many(count: u64, profile: Profile, generate: impl Fn(&mut Random, u64) -> String + Sync) -> usize {
+    let threads = std::thread::available_parallelism().map_or(4, |count| count.get() as u64);
+    let work = |thread| {
+        let mut correct = 0;
+        for seed in (thread..count).step_by(threads as usize) {
+            let source = generate(&mut Random(seed), seed);
+            let result = catch_unwind(AssertUnwindSafe(|| compile(&source, profile)));
+            correct +=
+                usize::from(result.unwrap_or_else(|_| panic!("seed {seed} crashed the compiler:\n{source}")));
+        }
+        correct
+    };
+    std::thread::scope(|scope| {
+        let work = &work;
+        let running: Vec<_> =
+            (0..threads).map(|thread| scope.spawn(move || with_deep_stack(|| work(thread)))).collect();
+        running.into_iter().map(|thread| thread.join().unwrap()).sum()
+    })
+}
+
+#[test]
+fn random_input_never_panics() {
+    compile_many(20_000, Profile::Debug, |random, seed| match seed % 3 {
+        0 => random_text(random),
+        1 => random_tokens(random),
+        _ => broken_sample(random),
+    });
+}
+
+#[test]
+fn random_programs_compile() {
+    for profile in [Profile::Debug, Profile::Release] {
+        let correct = compile_many(1_500, profile, |random, _| Writer::program(random));
+        // Otherwise this test says nothing about the later stages.
+        assert!(correct > 500, "only {correct} programs have no errors");
+    }
+}

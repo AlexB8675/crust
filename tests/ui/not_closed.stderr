@@ -1,0 +1,23 @@
+error[E0102]: `{` is never closed
+ --> not_closed.crust:1:12
+  |
+1 | fn first() {
+  |            ^ never closed
+7 | fn second() { third(); }
+  | -- expected `}` before this
+
+error[E0102]: `(` is never closed
+ --> not_closed.crust:2:13
+  |
+2 |     let x = (1 + 2;
+  |             ^ never closed
+  |                   - expected `)` before this
+
+error[E0102]: `(` is never closed
+ --> not_closed.crust:9:20
+  |
+9 | fn third() { second(; }
+  |                    ^ never closed
+  |                     - expected `)` before this
+
+3 errors

@@ -1,0 +1,9 @@
+fn first() {
+    let x = (1 + 2;
+    if x > 2 {
+        first();
+}
+
+fn second() { third(); }
+
+fn third() { second(; }

@@ -1,0 +1,109 @@
+error[E0300]: expected `i32`, found `bool`
+ --> types.crust:3:28
+  |
+3 | fn wrong_result() -> i32 { true }
+  |                      --- expected `i32` because of this
+  |                            ^^^^ this is `bool`
+
+error[E0300]: expected `i32`, found `()`
+ --> types.crust:7:5
+  |
+5 | fn no_result() -> i32 {
+  |                   --- expected `i32` because of this
+7 |     x + 1;
+  |     ^^^^^ the `;` drops this value
+  |
+  = help: remove the `;` after it
+
+error[E0300]: expected a whole number, found a number with a decimal point
+  --> types.crust:11:31
+   |
+11 |     let b = if a { 1 } else { 2.5 };
+   |                    - this is a whole number
+   |                               ^^^ this is a number with a decimal point
+
+error[E0300]: expected `i32`, found `bool`
+  --> types.crust:12:23
+   |
+10 | fn branches(a: bool) -> i32 {
+   |                         --- expected `i32` because of this
+12 |     if a { 1 } else { false }
+   |                       ^^^^^ this is `bool`
+
+error[E0300]: expected `i32`, found `()`
+  --> types.crust:16:5
+   |
+15 | fn without_else(a: bool) -> i32 {
+   |                             --- expected `i32` because of this
+16 |     if a { 1 }
+   |     ^^^^^^^^^^ without an `else`, this has no value
+   |
+   = help: add an `else`
+
+error[E0300]: expected `i32`, found `u8`
+  --> types.crust:21:22
+   |
+21 |     let total: i32 = count;
+   |                --- expected `i32` because of this
+   |                      ^^^^^ this is `u8`
+   |
+   = help: convert it with `count as i32`
+
+error[E0300]: expected `f64`, found `i32`
+  --> types.crust:22:10
+   |
+ 1 | fn half(n: f64) -> f64 { n / 2.0 }
+   |            --- expected `f64` because of this
+22 |     half(total);
+   |          ^^^^^ this is `i32`
+   |
+   = help: convert it with `total as f64`
+
+error[E0300]: expected `f64`, found a whole number
+  --> types.crust:23:10
+   |
+ 1 | fn half(n: f64) -> f64 { n / 2.0 }
+   |            --- expected `f64` because of this
+23 |     half(1);
+   |          ^ this is a whole number
+   |
+   = help: write `1.0`
+
+error[E0300]: expected `bool`, found `u8`
+  --> types.crust:24:8
+   |
+24 |     if count { }
+   |        ^^^^^ this is `u8`
+
+error[E0300]: expected `bool`, found a whole number
+  --> types.crust:25:11
+   |
+25 |     while 1 { }
+   |           ^ this is a whole number
+
+error[E0300]: expected `bool`, found a whole number
+  --> types.crust:27:12
+   |
+26 |     let mut done = false;
+   |             ---- this variable is `bool`
+27 |     done = 0;
+   |            ^ this is a whole number
+
+error[E0300]: expected a whole number, found a number with a decimal point
+  --> types.crust:28:9
+   |
+28 |     1 + 2.0;
+   |     - this is a whole number
+   |         ^^^ this is a number with a decimal point
+
+error[E0300]: expected `()`, found a whole number
+  --> types.crust:29:12
+   |
+19 | fn main() {
+   |    ---- this function returns nothing
+29 |     return 5;
+   |            ^ this is a whole number
+   |
+   = help: give the function a return type
+
+13 errors

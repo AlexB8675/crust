@@ -1,0 +1,44 @@
+error[E0201]: the function `twice` is defined twice
+ --> names.crust:7:4
+  |
+5 | fn twice(n: i32) -> i32 { n * 2 }
+  |    ----- first defined here
+7 | fn twice(n: i64) -> i64 { n * 2 }
+  |    ^^^^^ defined again here
+
+error[E0201]: the parameter `a` is defined twice
+ --> names.crust:9:17
+  |
+9 | fn same(a: i32, a: i32) { }
+  |         - first defined here
+  |                 ^ defined again here
+
+error[E0200]: unknown name `putchat`
+  --> names.crust:13:5
+   |
+13 |     putchat(65);
+   |     ^^^^^^^ not found
+   |
+   = help: did you mean `putchar`?
+
+error[E0200]: unknown name `cuont`
+  --> names.crust:14:5
+   |
+14 |     cuont + 1;
+   |     ^^^^^ not found
+   |
+   = help: did you mean `count`?
+
+error[E0200]: unknown name `inner`
+  --> names.crust:16:5
+   |
+16 |     inner;
+   |     ^^^^^ not found
+
+error[E0200]: unknown name `completely_different`
+  --> names.crust:17:5
+   |
+17 |     completely_different();
+   |     ^^^^^^^^^^^^^^^^^^^^ not found
+
+6 errors

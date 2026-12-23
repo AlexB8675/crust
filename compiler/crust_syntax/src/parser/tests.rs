@@ -251,3 +251,31 @@ fn many_mistakes_take_linear_time() {
         assert!(start.elapsed().as_secs() < 5, "{garbage}: took {:?}", start.elapsed());
     }
 }
+
+#[test]
+fn what_the_lexer_reports_is_not_reported_again() {
+    for source in [
+        "fn f() { let a = $5; }",
+        "fn f() { let a = “x”; }",
+        "fn f() { 40 § 2 }",
+        "fn f() { g(1 § 2, § 3, 4 §); }",
+        "fn f() { $\n g(); }",
+        "fn f() { g() $\n g(); let a = 1; @ }",
+        "fn f() { if $ { g(); } while a $ { } }",
+        "fn f(a: $int, b: i32) -> § { }",
+        "fn f() { let $a = 1; 1 + 0b2 + 3; }",
+        "@ fn f() { } $",
+    ] {
+        let found = codes(source);
+        let is_lexical = |code: &Code| matches!(code, Code::E0001 | Code::E0003);
+        assert!(!found.is_empty() && found.iter().all(is_lexical), "{source}: {found:?}");
+    }
+    let many = format!("fn f() {{ {} }}", "$ 1 ".repeat(5_000));
+    assert!(codes(&many).iter().all(|code| *code == Code::E0001));
+}
+
+#[test]
+fn a_reported_character_does_not_stop_the_parser() {
+    assert_eq!(codes("fn f() { $\n) }"), [Code::E0001, Code::E0100]);
+    assert_eq!(codes("fn f() { $\n, 1; $\n] g(); }"), [Code::E0001, Code::E0100, Code::E0001, Code::E0100]);
+}

@@ -1,0 +1,30 @@
+fn half(n: f64) -> f64 { n / 2.0 }
+
+fn wrong_result() -> i32 { true }
+
+fn no_result() -> i32 {
+    let x = 1;
+    x + 1;
+}
+
+fn branches(a: bool) -> i32 {
+    let b = if a { 1 } else { 2.5 };
+    if a { 1 } else { false }
+}
+
+fn without_else(a: bool) -> i32 {
+    if a { 1 }
+}
+
+fn main() {
+    let count: u8 = 1;
+    let total: i32 = count;
+    half(total);
+    half(1);
+    if count { }
+    while 1 { }
+    let mut done = false;
+    done = 0;
+    1 + 2.0;
+    return 5;
+}

@@ -1,0 +1,9 @@
+error[E0002]: this text is never closed
+ --> text_not_closed.crust:1:8
+  |
+1 | extern "C {
+  |        ^^
+  |
+  = help: add `"` at the end
+
+1 error

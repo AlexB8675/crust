@@ -1,0 +1,10 @@
+fn f(n: i32) {
+    n += 1;
+}
+
+fn main() {
+    let x = 1;
+    x = 2;
+    let once: i32;
+    while x > 0 { once = 3; }
+}

@@ -1,0 +1,9 @@
+error[E0206]: `main` has the wrong signature
+ --> wrong_main.crust:2:4
+  |
+2 | fn main(count: i32) -> bool { true }
+  |    ^^^^
+  |
+  = help: write `fn main()` or `fn main() -> i32`
+
+1 error

@@ -1,0 +1,8 @@
+fn main() {
+    let price = $5;
+    let name = “x”;
+    let x = 1; @
+    ²;
+    $
+    ) x;
+}

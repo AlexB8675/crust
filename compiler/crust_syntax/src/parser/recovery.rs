@@ -90,6 +90,11 @@ impl Parser<'_> {
             return;
         }
         let next = self.peek();
+        let follows_reported = next.starts_line && self.tokens[self.position - 1].kind == TokenKind::Error;
+        if follows_reported && !self.has_error_here() {
+            // What the lexer has reported may have stood for the `;`.
+            return;
+        }
         let is_forgotten = next.starts_line || starts_statement(next.kind) || ends_statements(next.kind);
         if self.has_error_here() || !is_forgotten {
             self.unexpected("`;`");

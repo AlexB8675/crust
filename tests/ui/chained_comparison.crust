@@ -1,0 +1,3 @@
+fn is_digit(c: i32) -> bool {
+    48 <= c <= 57
+}

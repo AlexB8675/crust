@@ -1,1 +1,4 @@
+# The tests compare files exactly, so they need the same line endings on every computer.
 * text=auto eol=lf
+# This one has Windows line endings on purpose.
+tests/ui/windows_file.crust -text
