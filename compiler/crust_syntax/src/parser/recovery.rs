@@ -52,6 +52,12 @@ impl Parser<'_> {
         self.error_here(diagnostic);
     }
 
+    /// Reports a mistake that isn't at the next token.
+    pub(super) fn report(&mut self, at: Span, message: &str, help: &str) {
+        self.recovery.count += 1;
+        self.out.push(Diagnostic::error(Code::E0100, at, message).help(help));
+    }
+
     /// Reads the bracket that closes `open`, the index of an opening one.
     ///
     /// If something else is here but the closing bracket exists, skips to it. If it doesn't exist,
@@ -210,7 +216,7 @@ fn is_opening(kind: TokenKind) -> bool {
 }
 
 /// The bracket that closes `open`.
-fn closing(open: TokenKind) -> TokenKind {
+pub(super) fn closing(open: TokenKind) -> TokenKind {
     match open {
         TokenKind::LeftParen => TokenKind::RightParen,
         TokenKind::LeftBracket => TokenKind::RightBracket,
@@ -219,7 +225,8 @@ fn closing(open: TokenKind) -> TokenKind {
 }
 
 pub(super) fn starts_item(kind: TokenKind) -> bool {
-    matches!(kind, TokenKind::Fn | TokenKind::Pub | TokenKind::Extern)
+    use TokenKind::*;
+    matches!(kind, Fn | Pub | Extern | Struct | Impl)
 }
 
 /// Whether no statement can continue past this token.

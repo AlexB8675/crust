@@ -1,0 +1,100 @@
+// exit: 0
+
+extern "C" {
+    fn exit(code: i32);
+}
+
+fn check(holds: bool, code: i32) {
+    if !holds {
+        exit(code);
+    }
+}
+
+struct Counter {
+    count: i32,
+    step: i32,
+}
+
+impl Counter {
+    fn new(step: i32) -> Self {
+        Self { count: 0, step: step }
+    }
+
+    fn next(*self) -> i32 {
+        self.count += self.step;
+        self.count
+    }
+
+    fn peek(*const self) -> i32 {
+        self.count + self.step
+    }
+
+    fn doubled(self) -> Counter {
+        Counter { count: self.count * 2, step: self.step * 2 }
+    }
+
+    // Calls others, with and without a pointer.
+    fn skip(*self, times: i32) -> *Self {
+        let mut left = times;
+        while left > 0 {
+            self.next();
+            left -= 1;
+        }
+        self
+    }
+
+    fn difference(*const self, other: *const Counter) -> i32 {
+        self.peek() - other.peek()
+    }
+}
+
+struct Two {
+    first: Counter,
+    second: *Counter,
+}
+
+impl Two {
+    fn next(*self) -> i32 {
+        self.first.next() + self.second.next()
+    }
+}
+
+fn next(counter: *Counter) -> i32 {
+    counter.next() * 100
+}
+
+fn main() {
+    let mut counter = Counter::new(3);
+    check(counter.next() == 3 && counter.next() == 6, 1);
+    check(counter.peek() == 9 && counter.count == 6, 2);
+
+    // A method that takes the value itself gets a copy.
+    let doubled = counter.doubled();
+    check(doubled.count == 12 && counter.count == 6, 3);
+    check(counter.doubled().doubled().peek() == 36, 4);
+
+    // Through pointers, and in chains.
+    let pointer = &counter;
+    let mut second = pointer;
+    let third = &second;
+    check(pointer.next() == 9 && third.next() == 12, 5);
+    check(third.doubled().count == 24, 6);
+    check(counter.skip(2).skip(3).peek() == 30 && counter.count == 27, 7);
+
+    // As plain functions.
+    check(Counter::next(&counter) == 30 && next(&counter) == 3300, 8);
+    check(Counter::peek(&doubled) == 18, 9);
+
+    // On parts of other values, and on values that are in no variable.
+    let mut two = Two { first: Counter::new(1), second: &counter };
+    check(two.next() == 37 && two.first.count == 1 && counter.count == 36, 10);
+    check(Counter::new(5).next() == 5 && Counter { count: 1, step: 1 }.next() == 2, 11);
+    check(two.first.difference(two.second) == 2 - 39, 12);
+
+    // What `self` stands for is decided before the other arguments run.
+    let mut a = Counter { count: 1, step: 1 };
+    let mut b = Counter { count: 50, step: 1 };
+    let mut current = &a;
+    current.skip({ current = &b; 4 });
+    check(a.count == 5 && b.count == 50 && current.count == 50, 13);
+}

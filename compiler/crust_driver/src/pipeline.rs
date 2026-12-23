@@ -9,7 +9,7 @@ use crust_expand::Expanded;
 use crust_mir::{self as mir, BuildOptions};
 use crust_resolve::FnId;
 use crust_source::{FileId, Interner, SourceMap, Span};
-use crust_typeck::{TypeId, Types};
+use crust_typeck::{Layouts, TypeId, Typed, Types};
 
 use crate::link;
 
@@ -28,6 +28,7 @@ pub struct Session {
 pub struct Checked {
     pub program: mir::Program,
     pub types: Types,
+    pub layouts: Layouts,
 }
 
 /// The stages whose result can be printed.
@@ -117,15 +118,15 @@ pub fn check(session: &mut Session, file: FileId, profile: Profile) -> Option<Ch
     }
     let options = BuildOptions { overflow_checks: profile == Profile::Debug };
     let mut program = mir::build(&hir, &typed, options);
-    let types = typed.types;
+    let Typed { types, layouts, .. } = typed;
     assert_valid(|| mir::verify(&program, &types));
-    mir::check_initialized(&program, names, diagnostics);
+    mir::check_initialized(&program, &types, names, diagnostics);
     if diagnostics.has_errors() {
         return None;
     }
     program.fns.iter_mut().filter_map(|function| function.body.as_mut()).for_each(mir::simplify);
     assert_valid(|| mir::verify(&program, &types));
-    Some(Checked { program, types })
+    Some(Checked { program, types, layouts })
 }
 
 /// In debug builds of the compiler, stops if a stage has broken its own rules.
@@ -183,11 +184,11 @@ fn generate<T>(
     request: &BuildRequest,
     emit: impl FnOnce(&Input, &Options) -> Result<T, crust_codegen::CodegenError>,
 ) -> Result<T, BuildError> {
-    let Checked { program, types } = checked;
+    let Checked { program, types, layouts } = checked;
     let main = find_main(checked, file, &mut session.diagnostics).ok_or(BuildError::Program)?;
     let functions = crust_mono::reachable(program, main);
     let (names, sources) = (&session.names, &session.sources);
-    let input = Input { program, functions: &functions, types, names, sources };
+    let input = Input { program, functions: &functions, types, layouts, names, sources };
     emit(&input, &Options { profile: request.profile, cpu: request.cpu.clone() }).map_err(tool)
 }
 

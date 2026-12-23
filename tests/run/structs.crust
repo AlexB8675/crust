@@ -1,0 +1,157 @@
+// exit: 0
+
+// Each check that fails gives another exit code.
+
+extern "C" {
+    fn malloc(size: usize) -> *u8;
+    fn free(memory: *u8);
+    fn exit(code: i32);
+}
+
+fn check(holds: bool, code: i32) {
+    if !holds {
+        exit(code);
+    }
+}
+
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+// The fields are not in the order of their alignment.
+struct Mixed {
+    a: u8,
+    b: u64,
+    c: bool,
+    point: Point,
+    d: u16,
+    none: (),
+}
+
+struct Meters(f64);
+
+struct Marker;
+
+struct Node {
+    value: i32,
+    next: *Node,
+}
+
+fn mixed() -> Mixed {
+    Mixed { d: 4, c: true, point: Point { y: 6, x: 5 }, none: (), a: 1, b: 1 << 40 }
+}
+
+fn swapped(point: Point) -> Point {
+    Point { x: point.y, y: point.x }
+}
+
+fn divide(a: i32, b: i32) -> (i32, i32) {
+    (a / b, a % b)
+}
+
+fn longer(a: Meters, b: Meters) -> Meters {
+    if a.0 > b.0 { a } else { b }
+}
+
+fn same(marker: Marker) -> Marker {
+    marker
+}
+
+fn main() {
+    // Every field keeps its value.
+    let mut all = mixed();
+    check(all.a == 1 && all.b == 1 << 40 && all.c && all.d == 4, 1);
+    check(all.point.x == 5 && all.point.y == 6, 2);
+    all.c = false;
+    all.point.y += 10;
+    all.d = 65535;
+    check(all.a == 1 && all.b == 1 << 40 && !all.c && all.d == 65535, 3);
+    check(all.point.x == 5 && all.point.y == 16, 4);
+
+    // Copies are independent.
+    let copy = all;
+    all.point.x = 0;
+    all.b = 0;
+    check(copy.point.x == 5 && copy.b == 1 << 40, 5);
+    let mut inner = copy.point;
+    inner.x = 1;
+    check(copy.point.x == 5 && inner.y == 16, 6);
+
+    // A new value can use the old one.
+    let mut p = Point { x: 1, y: 2 };
+    p = Point { x: p.y, y: p.x };
+    check(p.x == 2 && p.y == 1, 7);
+    p = swapped(p);
+    check(p.x == 1 && p.y == 2, 8);
+    p = if p.x == 1 { Point { y: p.x, x: p.y } } else { p };
+    check(p.x == 2 && p.y == 1, 9);
+    let through = &p;
+    *through = Point { x: through.y, y: through.x };
+    check(p.x == 1 && p.y == 2, 10);
+    let q = Point { x: p.y, y: p.x };
+    check(q.x == 2 && q.y == 1, 11);
+
+    // Fields through several pointers.
+    let mut pointer = &all;
+    let second = &pointer;
+    second.point.x = 42;
+    (*pointer).a = 9;
+    let y = &second.point.y;
+    *y += 1;
+    check(all.point.x == 42 && all.a == 9 && all.point.y == 17, 12);
+
+    // Tuples, also inside each other.
+    let result = divide(17, 5);
+    check(result.0 == 3 && result.1 == 2, 13);
+    let mut nested = ((1, 2.5), (true, Point { x: 3, y: 4 }), ());
+    nested.0.0 = 7;
+    nested.1.1.y = 8;
+    check(nested.0.0 == 7 && nested.0.1 == 2.5 && nested.1.0, 14);
+    check(nested.1.1.x == 3 && nested.1.1.y == 8, 15);
+    let mut pair = (1, 2);
+    pair = (pair.1, pair.0);
+    check(pair.0 == 2 && pair.1 == 1, 16);
+    let one = (5,);
+    check(one.0 == 5, 17);
+
+    // Structs with one field and with none.
+    check(longer(Meters(1.5), Meters(2.5)).0 == 2.5, 18);
+    let marker = same(Marker);
+    let markers = (marker, 3, same(marker));
+    check(markers.1 == 3, 19);
+
+    // A list on the stack.
+    let end = 0usize as *Node;
+    let mut third = Node { value: 3, next: end };
+    let mut middle = Node { value: 2, next: &third };
+    let first = Node { value: 1, next: &middle };
+    check(first.next.next.value == 3, 20);
+    first.next.next.value = 30;
+    check(third.value == 30 && first.next.value == 2, 21);
+
+    // Many values in one piece of memory. Each one takes 24 bytes.
+    let many = malloc(240) as *Mixed;
+    let mut i = 0usize;
+    while i < 10 {
+        let x = i as i32;
+        let y = x * x;
+        many[i] = Mixed { a: i as u8, b: 0, c: false, point: Point { x, y }, d: 0, none: () };
+        i += 1;
+    }
+    many[3].point.x += many[9].point.y;
+    let fourth = &many[4];
+    check(many[3].point.x == 84 && many[9].a == 9 && (fourth - 1).point.y == 9, 22);
+    check(&many[9] - many == 9 && many[8].point.y == 64, 23);
+    free(many as *u8);
+
+    // The parts run in the order of the source.
+    let mut order = 0;
+    let ordered = Mixed {
+        d: { order = order * 10 + 1; order as u16 },
+        a: { order = order * 10 + 2; order as u8 },
+        point: Point { y: { order = order * 10 + 3; order }, x: 0 },
+        c: false, b: 0, none: (),
+    };
+    check(ordered.d == 1 && ordered.a == 12 && ordered.point.y == 123, 24);
+}

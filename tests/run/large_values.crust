@@ -1,0 +1,141 @@
+// exit: 0
+
+// Values that are too large for registers are passed around in memory. Nobody must be able to tell.
+
+extern "C" {
+    fn exit(code: i32);
+}
+
+fn check(holds: bool, code: i32) {
+    if !holds {
+        exit(code);
+    }
+}
+
+struct Row { a: i64, b: i64, c: i64, d: i64 }
+
+struct Large { first: Row, second: Row }
+
+impl Row {
+    fn all(value: i64) -> Row {
+        Row { a: value, b: value + 1, c: value + 2, d: value + 3 }
+    }
+
+    fn sum(self) -> i64 {
+        self.a + self.b + self.c + self.d
+    }
+
+    fn reversed(*const self) -> Row {
+        Row { a: self.d, b: self.c, c: self.b, d: self.a }
+    }
+}
+
+impl Large {
+    fn new(value: i64) -> Self {
+        Large { first: Row::all(value), second: Row::all(value * 10) }
+    }
+
+    fn sum(*const self) -> i64 {
+        self.first.sum() + self.second.sum()
+    }
+
+    fn swapped(self) -> Self {
+        Large { first: self.second, second: self.first }
+    }
+}
+
+fn clear(row: *Row) {
+    *row = Row { a: 0, b: 0, c: 0, d: 0 };
+}
+
+// Changes its own copy through a pointer.
+fn spoil(large: Large, extra: i64) -> i64 {
+    let mut copy = large;
+    clear(&copy.first);
+    copy.first.a = extra;
+    copy.sum()
+}
+
+// Changes what its argument was copied from.
+fn changes_source(large: Large, source: *Large) -> i64 {
+    clear(&source.first);
+    clear(&source.second);
+    large.sum()
+}
+
+fn from_pointer(source: *const Large) -> Large {
+    Large { second: source.first, first: source.second }
+}
+
+fn choose(which: bool, a: Large, b: Large) -> Large {
+    if which { a } else { b }
+}
+
+fn grow(large: Large, times: i32) -> Large {
+    if times == 0 {
+        return large;
+    }
+    let mut next = large;
+    next.first.a += 1;
+    next.second.d += next.first.a;
+    grow(next, times - 1)
+}
+
+fn both(value: i64) -> (Large, i32, Large) {
+    (Large::new(value), 7, Large::new(value + 1))
+}
+
+fn main() {
+    let mut x = Large::new(1);
+    check(x.sum() == 10 + 46, 1);
+    check(x.first.sum() == 10 && x.second.d == 13, 2);
+
+    // A variable that is both the argument and the result.
+    x = x.swapped();
+    check(x.first.a == 10 && x.second.a == 1 && x.second.d == 4, 3);
+    x = from_pointer(&x);
+    check(x.first.a == 1 && x.second.a == 10 && x.first.d == 4, 4);
+    let mut y = Large::new(1);
+    y = y.swapped();
+    y = Large { first: y.second, second: y.first };
+    check(y.first.a == 1 && y.second.a == 10, 5);
+
+    // Changes inside a function stay there.
+    check(spoil(x, 100) == 146 && spoil(x, 5) == 51 && x.sum() == 56, 6);
+    let mut source = x;
+    check(changes_source(source, &source) == 56 && source.sum() == 0, 7);
+    source = x;
+    check(source.sum() == 56, 8);
+
+    // Results used directly as arguments.
+    check(choose(false, Large::new(0), choose(true, Large::new(2), x)).sum() == 14 + 86, 9);
+    check(spoil(Large::new(1).swapped(), 0) == 10, 10);
+
+    // Recursion.
+    let grown = grow(x, 100);
+    check(grown.first.a == 101 && grown.second.d == 13 + 5150 && x.first.a == 1, 11);
+
+    // Parts of larger values, and assignments through pointers.
+    let mut two = both(1);
+    check(two.0.sum() == 56 && two.1 == 7 && two.2.first.a == 2, 12);
+    two.0 = two.2;
+    two.2.first = two.2.first.reversed();
+    check(two.0.first.a == 2 && two.2.first.a == 5 && two.2.first.d == 2, 13);
+    let p = &two.0;
+    *p = *p;
+    *p = p.swapped();
+    check(two.0.first.a == 20 && two.0.second.a == 2, 14);
+    *p = *&two.2;
+    check(two.0.first.a == 5 && two.0.second.b == 21, 15);
+
+    // In loops, each round has its own value.
+    let mut total = 0;
+    let mut i = 0i64;
+    while i < 10 {
+        let large = Large::new(i);
+        let again = large.swapped();
+        total += again.second.a + large.second.a;
+        i += 1;
+    }
+    check(total == 45 + 450, 16);
+}

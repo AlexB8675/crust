@@ -1,8 +1,8 @@
 use crust_diagnostics::Code::*;
 use crust_diagnostics::{Code, Diagnostics};
 use crust_expand::expand;
-use crust_resolve::{PrimitiveType, resolve};
-use crust_source::{Id, IdVec, Interner, SourceMap, Span};
+use crust_resolve::{AdtId, PrimitiveType, resolve};
+use crust_source::{Id, IdVec, Interner, SourceMap, Span, Symbol};
 use crust_syntax::{lex, parse};
 
 use crate::*;
@@ -177,7 +177,13 @@ fn f() -> () { }
     );
 }
 
-/// A function whose body is `root`, the last of `kinds`.
+fn some_name() -> crust_source::Ident {
+    let mut sources = SourceMap::default();
+    let span = Span::new(sources.add("test.crust".into(), String::new()), 0, 0);
+    crust_source::Ident { name: Symbol::UNDERSCORE, span }
+}
+
+/// A function whose body is `root`, the last of `kinds`, and a struct with two fields.
 fn program(kinds: Vec<ExprKind>) -> Program {
     let (mut names, mut sources) = (Interner::default(), SourceMap::default());
     let span = Span::new(sources.add("test.crust".into(), String::new()), 0, 0);
@@ -189,14 +195,31 @@ fn program(kinds: Vec<ExprKind>) -> Program {
     }
     let body = Body { locals: IdVec::new(), exprs, root: root.unwrap() };
     let mut fns = IdVec::new();
-    fns.push(Function { name, is_extern: false, params: vec![], ret: None, body: Some(body), span });
-    Program { fns, types: IdVec::new(), main: None }
+    fns.push(Function {
+        name,
+        owner: None,
+        is_extern: false,
+        has_receiver: false,
+        is_broken: false,
+        params: vec![],
+        ret: None,
+        body: Some(body),
+        span,
+    });
+    let (mut adts, mut types) = (IdVec::new(), IdVec::new());
+    let ty = types.push(TypeRef { kind: TypeRefKind::Unit, span });
+    let field = || Field { name: Some(name), ty };
+    let variants = vec![Variant { name, shape: Shape::Named, fields: vec![field(), field()] }];
+    adts.push(Adt { name, variants });
+    Program { fns, adts, types, main: None }
 }
 
 #[test]
 fn the_verifier_rejects_broken_programs() {
     let id = ExprId::from_index;
     let unit = || ExprKind::Block { stmts: vec![], tail: None };
+    let construct =
+        |adt, variant, fields| ExprKind::Construct { adt: AdtId::from_index(adt), variant, fields };
     for (kinds, want) in [
         (vec![ExprKind::Local(LocalId::from_index(9))], "_9"),
         (vec![ExprKind::Fn(crust_resolve::FnId::from_index(4))], "function 4"),
@@ -208,6 +231,12 @@ fn the_verifier_rejects_broken_programs() {
             vec![ExprKind::Bool(true), ExprKind::Bool(true), ExprKind::Assign { place: id(0), value: id(1) }],
             "assigned",
         ),
+        (vec![construct(1, 0, vec![])], "struct 1"),
+        (vec![construct(0, 1, vec![])], "variant 1"),
+        (vec![unit(), construct(0, 0, vec![(0, id(0))])], "every field once"),
+        (vec![unit(), unit(), construct(0, 0, vec![(1, id(0)), (1, id(1))])], "every field once"),
+        (vec![unit(), unit(), construct(0, 0, vec![(0, id(0)), (2, id(1))])], "every field once"),
+        (vec![ExprKind::TypeMember { ty: TypeRefId::from_index(5), name: some_name() }], "type 5"),
     ] {
         let error = verify(&program(kinds)).unwrap_err();
         assert!(error.contains(want), "{error}");
@@ -238,9 +267,17 @@ fn places_can_be_assigned_to() {
 #[test]
 fn the_verifier_rejects_types_that_do_not_exist() {
     let missing = TypeRefId::from_index(3);
+    assert_eq!(verify(&program(vec![ExprKind::Block { stmts: vec![], tail: None }])), Ok(()));
     let unit = || ExprKind::Block { stmts: vec![], tail: None };
     let span = program(vec![unit()]).fns[crust_resolve::FnId::from_index(0)].span;
-    let broken: [fn(&mut Program, TypeRefId); 4] = [
+    let broken: [fn(&mut Program, TypeRefId); 6] = [
+        |program, ty| {
+            let span = program.fns.iter().next().unwrap().span;
+            program
+                .types
+                .push(TypeRef { kind: TypeRefKind::Tuple(vec![TypeRefId::from_index(0), ty]), span });
+        },
+        |program, ty| program.adts.iter_mut().for_each(|adt| adt.variants[0].fields[1].ty = ty),
         |program, ty| program.fns.iter_mut().for_each(|function| function.ret = Some(ty)),
         |program, ty| {
             program.fns.iter_mut().for_each(|function| function.params.push((function.name, ty)));
@@ -262,7 +299,114 @@ fn the_verifier_rejects_types_that_do_not_exist() {
         assert!(error.contains("type 3"), "{error}");
     }
     let mut itself = program(vec![unit()]);
-    let to = TypeRefId::from_index(0);
+    let to = TypeRefId::from_index(1);
     itself.types.push(TypeRef { kind: TypeRefKind::Pointer { mutable: true, to }, span });
     assert!(verify(&itself).is_err(), "a type comes after those inside it");
+}
+
+const TYPES: &str = "struct P { x: f64, y: f64 } struct Meters(f64); struct Marker; struct Empty { }";
+
+/// The printed form of an expression that can use the structs in `TYPES`.
+fn with_types(source: &str) -> String {
+    let text = hir(&format!("{TYPES} fn f(p: *P) {{ {source} }}"));
+    let body = text.split_once("-> () {\n    ").unwrap().1;
+    body.strip_suffix("\n}\n").unwrap().into()
+}
+
+#[test]
+fn structs_and_methods() {
+    let source = "struct P { x: f64, next: *const P } struct Pair((i32, P), ()); struct Marker;
+        impl P { fn len(*const self) -> f64 { self.x } fn new(x: (f64,)) -> Self { Self { x: x.0, next: 0 as *P } } }
+        impl Marker { fn id(self) -> Self { self } }";
+    assert_eq!(
+        hir(source),
+        "\
+struct P { x: f64, next: *const P }
+struct Pair((i32, P), ());
+struct Marker;
+
+fn P::len(self: *const P) -> f64 {
+    self.x
+}
+
+fn P::new(x: (f64,)) -> P {
+    P { x: x.0, next: 0 as *P }
+}
+
+fn Marker::id(self: Marker) -> Marker {
+    self
+}
+"
+    );
+}
+
+#[test]
+fn uses_of_structs() {
+    for source in [
+        "P { y: 1.0, x: 2.0 }",
+        "P { x: p.x, y: (*p).y }.x",
+        "Meters(1.5).0",
+        "Marker",
+        "Empty { }",
+        "P::new(1, 2)",
+        "P::new",
+        "i32::new()",
+        "p.len(1, p.x).x[0].y()",
+        "(p.x)(1)",
+        "(1, (2, 3.0), (p,), ())",
+        "p.x = 1.0",
+        "p.both.x += 1.0",
+        "&p.x",
+        "(-p.x).y",
+        "&(&p).x",
+    ] {
+        assert_eq!(with_types(source), source);
+    }
+    assert_eq!(with_types("let x = 1; let y = 2; P { y, x }").lines().last(), Some("    P { y: y, x: x }"));
+    assert_eq!(with_types("Marker { }"), "Marker");
+}
+
+#[test]
+fn struct_literals_need_every_field_once() {
+    for (source, want) in [
+        ("P { x: 1.0 }", vec![E0314]),
+        ("P { }", vec![E0314]),
+        ("P { x: 1.0, x: 2.0, y: 3.0 }", vec![E0314]),
+        ("P { x: 1.0, x: 2.0 }", vec![E0314]),
+        ("P { x: 1.0, y: 1.0, z: 1.0 }", vec![E0311]),
+        ("P { x: 1.0, z: 1.0 }", vec![E0311]),
+        ("P { x: nope, z: nope }", vec![E0200, E0311]),
+        ("P { x: nope }", vec![E0314, E0200]),
+        ("Marker { x: 1 }", vec![E0311]),
+        ("Meters { }", vec![E0314]),
+        ("Meters { x: 1.0 }", vec![E0314]),
+        ("Meters()", vec![E0301]),
+        ("Meters(1.0, 2.0)", vec![E0301]),
+        ("Meters(1.0, 2 3)", vec![E0100]),
+        ("P(1.0, 2.0)", vec![E0300]),
+        ("P", vec![E0300]),
+        ("Meters", vec![E0300]),
+        ("Empty", vec![E0300]),
+        ("P = 1", vec![E0300]),
+        ("Marker = 1", vec![E0100]),
+    ] {
+        let source = format!("{TYPES} fn f() {{ {source}; }}");
+        assert_eq!(codes(&source), want, "{source}");
+    }
+}
+
+#[test]
+fn a_field_defined_twice_is_one_error() {
+    let source = "struct P { x: i32, x: i32 } fn f(p: *P) { P { x: 1 }; }";
+    assert_eq!(codes(source), [E0201]);
+}
+
+#[test]
+fn a_literal_with_very_many_fields_is_fast() {
+    let count = 20_000;
+    let list = |value: &str| (0..count).map(|index| format!("field{index}: {value}, ")).collect::<String>();
+    let source = format!("struct P {{ {} }} fn f() {{ P {{ {} }}; }}", list("i32"), list("1"));
+    let start = std::time::Instant::now();
+    assert_eq!(codes(&source), []);
+    assert!(start.elapsed().as_secs() < 5, "took {:?}", start.elapsed());
 }

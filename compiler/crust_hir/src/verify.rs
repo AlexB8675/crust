@@ -1,5 +1,6 @@
 //! Checks the rules every HIR program follows, to catch mistakes in the compiler itself.
 
+use crust_resolve::AdtId;
 use crust_source::Id;
 
 use crate::hir::*;
@@ -7,15 +8,23 @@ use crate::hir::*;
 /// Checks a program, and describes the first broken rule it finds.
 pub fn verify(program: &Program) -> Result<(), String> {
     for (id, ty) in program.types.iter_enumerated() {
-        if let TypeRefKind::Pointer { to, .. } = ty.kind
-            && to >= id
-        {
-            return Err(format!(
-                "type {} comes before type {}, which is a part of it",
-                id.index(),
-                to.index()
-            ));
+        let parts = match &ty.kind {
+            TypeRefKind::Pointer { to, .. } => std::slice::from_ref(to),
+            TypeRefKind::Tuple(parts) => parts,
+            TypeRefKind::Adt(adt) => {
+                adt_exists(program, *adt)?;
+                &[]
+            }
+            _ => &[],
+        };
+        if let Some(part) = parts.iter().find(|part| **part >= id) {
+            let (id, part) = (id.index(), part.index());
+            return Err(format!("type {id} comes before type {part}, which is a part of it"));
         }
+    }
+    let variants = program.adts.iter().flat_map(|adt| &adt.variants);
+    for field in variants.flat_map(|variant| &variant.fields) {
+        type_exists(program, field.ty)?;
     }
     for (id, function) in program.fns.iter_enumerated() {
         let in_function = |problem| format!("function {}: {problem}", id.index());
@@ -36,6 +45,13 @@ fn type_exists(program: &Program, ty: TypeRefId) -> Result<(), String> {
     match ty.index() < program.types.len() {
         true => Ok(()),
         false => Err(format!("uses type {}, which doesn't exist", ty.index())),
+    }
+}
+
+fn adt_exists(program: &Program, adt: AdtId) -> Result<(), String> {
+    match adt.index() < program.adts.len() {
+        true => Ok(()),
+        false => Err(format!("uses struct {}, which doesn't exist", adt.index())),
     }
 }
 
@@ -75,9 +91,17 @@ impl Verifier<'_> {
         result
     }
 
-    fn can_be_assigned(&self, place: ExprId) -> bool {
-        use ExprKind::*;
-        matches!(self.body.exprs[place].kind, Local(_) | Deref(_) | Index { .. } | Error)
+    fn construct(&self, adt: AdtId, variant: u32, fields: &[(u32, ExprId)]) -> Result<(), String> {
+        adt_exists(self.program, adt)?;
+        let Some(variant) = self.program.adts[adt].variants.get(variant as usize) else {
+            return Err(format!("makes variant {variant}, which doesn't exist"));
+        };
+        let mut indexes: Vec<_> = fields.iter().map(|(index, _)| *index as usize).collect();
+        indexes.sort_unstable();
+        match indexes.into_iter().eq(0..variant.fields.len()) {
+            true => Ok(()),
+            false => Err("doesn't have every field once".into()),
+        }
     }
 
     /// Checks everything about an expression except the ones inside it.
@@ -88,7 +112,8 @@ impl Verifier<'_> {
             {
                 Err(format!("uses _{}, which doesn't exist", local.index()))
             }
-            ExprKind::Cast { ty, .. } => type_exists(self.program, *ty),
+            ExprKind::Cast { ty, .. } | ExprKind::TypeMember { ty, .. } => type_exists(self.program, *ty),
+            ExprKind::Construct { adt, variant, fields } => self.construct(*adt, *variant, fields),
             ExprKind::Fn(id) if id.index() >= self.program.fns.len() => {
                 Err(format!("uses function {}, which doesn't exist", id.index()))
             }
@@ -96,7 +121,7 @@ impl Verifier<'_> {
                 Err("leaves or repeats a loop outside a loop".into())
             }
             ExprKind::Assign { place, .. } | ExprKind::AssignOp { place, .. }
-                if place.index() < self.body.exprs.len() && !self.can_be_assigned(*place) =>
+                if place.index() < self.body.exprs.len() && !self.body.exprs[*place].kind.is_place() =>
             {
                 Err("assigns to something that can't be assigned to".into())
             }

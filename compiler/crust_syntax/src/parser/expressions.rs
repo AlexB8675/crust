@@ -1,10 +1,10 @@
 //! Expressions, by precedence climbing.
 
 use crust_diagnostics::{Code, Diagnostic};
-use crust_source::{Ident, Span};
+use crust_source::{Ident, Span, Symbol};
 
 use super::{MAX_DEPTH, Parser};
-use crate::ast::{BinaryOp, Expr, ExprKind, UnaryOp};
+use crate::ast::{BinaryOp, Expr, ExprKind, FieldValue, Path, UnaryOp};
 use crate::token::{Token, TokenKind};
 
 /// An operator between two operands.
@@ -63,7 +63,7 @@ fn compound_assignment(kind: TokenKind) -> Option<BinaryOp> {
 /// Whether this token is a whole value by itself, or stands for one.
 fn is_single_value(kind: TokenKind) -> bool {
     use TokenKind::*;
-    matches!(kind, Ident(_) | Int { .. } | Float { .. } | Str(_) | True | False | Error)
+    matches!(kind, Ident(_) | SelfValue | Int { .. } | Float { .. } | Str(_) | True | False | Error)
 }
 
 fn starts_expression(kind: TokenKind) -> bool {
@@ -71,6 +71,8 @@ fn starts_expression(kind: TokenKind) -> bool {
     matches!(
         kind,
         Ident(_)
+            | SelfValue
+            | SelfType
             | Int { .. }
             | Float { .. }
             | True
@@ -196,7 +198,7 @@ impl Parser<'_> {
         if !matches!(place.kind, ExprKind::Error) {
             self.recovery.count += 1;
             let what = match place.kind {
-                ExprKind::Name(ident) => self.names.get(ident.name),
+                ExprKind::Path(Path { ref prefix, name }) if prefix.is_empty() => self.names.get(name.name),
                 _ => "…",
             };
             self.out.push(
@@ -263,44 +265,141 @@ impl Parser<'_> {
         self.expr(ExprKind::AddressOf(Box::new(inner)), span)
     }
 
-    /// Reads a value, the calls and indexes after it, and `++` and `--`, which are errors.
+    /// Reads a value and what follows it: calls, indexes, fields, and `++` and `--`, which are errors.
     fn call(&mut self) -> Expr {
-        let mut callee = self.primary();
+        let mut value = self.primary();
         loop {
             let next = self.peek();
-            if next.kind == TokenKind::Error && !next.starts_line {
-                let rest = self.reported();
-                callee = self.expr(ExprKind::Error, callee.span.to(rest.span));
-                continue;
-            }
-            let open = self.position;
-            if next.kind == TokenKind::LeftBracket {
-                self.advance();
-                let index = self.expression();
-                self.close(open, "`]`");
-                let span = self.span_from(callee.span);
-                let kind = ExprKind::Index { base: Box::new(callee), index: Box::new(index) };
-                callee = self.expr(kind, span);
-                continue;
-            }
-            if let Some(signs) = self.increment_after() {
-                self.position += 2;
-                callee = self.increment(signs, callee);
-                continue;
-            }
-            if next.kind != TokenKind::LeftParen {
-                return callee;
-            }
-            self.advance();
-            let errors_before = self.recovery.count;
-            let mut args = self.list(open, "an argument", starts_argument, Self::expression);
-            let span = self.span_from(callee.span);
-            if self.recovery.count > errors_before {
-                // Stands for arguments that couldn't be read, so that nothing complains about their number.
-                args.push(self.expr(ExprKind::Error, span));
-            }
-            callee = self.expr(ExprKind::Call { callee: Box::new(callee), args }, span);
+            let start = value.span;
+            let kind = match next.kind {
+                TokenKind::Error if !next.starts_line => {
+                    self.reported();
+                    ExprKind::Error
+                }
+                TokenKind::LeftBracket => {
+                    let open = self.position;
+                    self.advance();
+                    let index = self.in_brackets(Self::expression);
+                    self.close(open, "`]`");
+                    ExprKind::Index { base: Box::new(value), index: Box::new(index) }
+                }
+                TokenKind::LeftParen => {
+                    let args = self.arguments();
+                    ExprKind::Call { callee: Box::new(value), args }
+                }
+                TokenKind::Dot => {
+                    self.advance();
+                    match self.name("a field or a method") {
+                        Some(name) if self.at(TokenKind::LeftParen) => {
+                            let args = self.arguments();
+                            ExprKind::MethodCall { base: Box::new(value), name, args }
+                        }
+                        Some(name) => ExprKind::Field { base: Box::new(value), name },
+                        None => ExprKind::Error,
+                    }
+                }
+                _ => {
+                    let Some(signs) = self.increment_after() else { return value };
+                    self.position += 2;
+                    value = self.increment(signs, value);
+                    continue;
+                }
+            };
+            let span = self.span_from(start);
+            value = self.expr(kind, span);
         }
+    }
+
+    /// Reads the arguments of a call, with the parentheses.
+    fn arguments(&mut self) -> Vec<Expr> {
+        let (open, start) = (self.position, self.advance().span);
+        let errors_before = self.recovery.count;
+        let mut args = self.list(open, "an argument", starts_argument, Self::expression);
+        if self.recovery.count > errors_before {
+            // Stands for arguments that couldn't be read, so that nothing complains about their number.
+            let span = self.span_from(start);
+            args.push(self.expr(ExprKind::Error, span));
+        }
+        args
+    }
+
+    /// Reads something inside brackets, where a `{` can start a struct literal again.
+    fn in_brackets<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
+        let in_condition = std::mem::take(&mut self.in_condition);
+        let result = read(self);
+        self.in_condition = in_condition;
+        result
+    }
+
+    /// Reads the condition of an `if` or `while`. One with a syntax error is unknown.
+    fn condition(&mut self) -> Expr {
+        let errors_before = self.recovery.count;
+        let in_condition = std::mem::replace(&mut self.in_condition, true);
+        let mut cond = self.expression();
+        self.in_condition = in_condition;
+        if self.recovery.count > errors_before {
+            cond.kind = ExprKind::Error;
+        }
+        cond
+    }
+
+    /// Reads a name, and a struct literal if it is the start of one.
+    fn path(&mut self, first: Symbol) -> Expr {
+        let start = self.advance().span;
+        let mut path = Path { prefix: Vec::new(), name: Ident { name: first, span: start } };
+        while self.eat(TokenKind::ColonColon) {
+            let Some(name) = self.name("a name") else {
+                let span = self.span_from(start);
+                return self.expr(ExprKind::Error, span);
+            };
+            path.prefix.push(std::mem::replace(&mut path.name, name));
+        }
+        let is_literal = self.at(TokenKind::LeftBrace) && first != Symbol::SELF_VALUE;
+        if is_literal && (!self.in_condition || self.starts_fields()) {
+            return self.struct_literal(path, start);
+        }
+        let span = self.span_from(start);
+        self.expr(ExprKind::Path(path), span)
+    }
+
+    /// Whether the `{` that is next must start the fields of a struct literal: no block starts with `{ x:` or
+    /// `{ x,`.
+    fn starts_fields(&self) -> bool {
+        let kind = |offset: usize| self.tokens.get(self.position + offset).map(|token| token.kind);
+        matches!(kind(1), Some(TokenKind::Ident(_)))
+            && matches!(kind(2), Some(TokenKind::Colon | TokenKind::Comma))
+    }
+
+    fn struct_literal(&mut self, path: Path, start: Span) -> Expr {
+        let errors_before = self.recovery.count;
+        let open = self.position;
+        self.advance();
+        let is_field = |kind| matches!(kind, TokenKind::Ident(_));
+        let fields = self.list(open, "a field name", is_field, Self::field_value);
+        let span = self.span_from(start);
+        if self.in_condition && self.recovery.count == errors_before {
+            let name = self.names.get(path.name.name);
+            let help = &format!(
+                "write `({name} {{ … }})`, so that the `{{` doesn't look like the start of the block"
+            );
+            self.report(span, "a struct literal needs parentheses here", help);
+        }
+        let is_broken = self.recovery.count > errors_before;
+        let kind = if is_broken { ExprKind::Error } else { ExprKind::StructLiteral { path, fields } };
+        self.expr(kind, span)
+    }
+
+    /// Reads `x: 1`, or `x`, which stands for `x: x`.
+    fn field_value(&mut self) -> FieldValue {
+        let name = match self.advance() {
+            Token { kind: TokenKind::Ident(name), span, .. } => Ident { name, span },
+            token => unreachable!("{token:?} doesn't start a field"),
+        };
+        let value = match self.eat(TokenKind::Colon) {
+            true => self.expression(),
+            false => self.expr(ExprKind::Path(Path { prefix: Vec::new(), name }), name.span),
+        };
+        FieldValue { name, value }
     }
 
     /// Skips something the lexer has reported, and the values after it on the same line. They are part of the
@@ -326,9 +425,12 @@ impl Parser<'_> {
                 let span = block.span;
                 return self.expr(ExprKind::Block(block), span);
             }
+            TokenKind::Ident(name) => return self.path(name),
+            TokenKind::SelfValue => return self.path(Symbol::SELF_VALUE),
+            TokenKind::SelfType => return self.path(Symbol::SELF_TYPE),
             TokenKind::While => {
                 self.advance();
-                let cond = Box::new(self.expression());
+                let cond = Box::new(self.condition());
                 let body = self.block();
                 let span = self.span_from(token.span);
                 return self.expr(ExprKind::While { cond, body }, span);
@@ -344,7 +446,6 @@ impl Parser<'_> {
             TokenKind::Float { text, suffix } => ExprKind::Float { text, suffix },
             TokenKind::True => ExprKind::Bool(true),
             TokenKind::False => ExprKind::Bool(false),
-            TokenKind::Ident(name) => ExprKind::Name(Ident { name, span: token.span }),
             TokenKind::Break => ExprKind::Break,
             TokenKind::Continue => ExprKind::Continue,
             TokenKind::Error => return self.reported(),
@@ -359,17 +460,22 @@ impl Parser<'_> {
         self.expr(kind, token.span)
     }
 
+    /// Reads `(a)`, or a tuple.
     fn parenthesized(&mut self) -> Expr {
-        let open = self.position;
+        let (open, errors_before) = (self.position, self.recovery.count);
         let start = self.advance().span;
-        let inner = self.expression();
-        self.close(open, "`)`");
-        Expr { span: self.span_from(start), ..inner }
+        let mut values = self.list(open, "an expression", starts_argument, Self::expression);
+        let span = self.span_from(start);
+        if values.len() == 1 && !self.ended_with_comma() {
+            return Expr { span, ..values.remove(0) };
+        }
+        let is_broken = self.recovery.count > errors_before;
+        self.expr(if is_broken { ExprKind::Error } else { ExprKind::Tuple(values) }, span)
     }
 
     fn if_expression(&mut self) -> Expr {
         let start = self.advance().span;
-        let cond = Box::new(self.expression());
+        let cond = Box::new(self.condition());
         let then = self.block();
         let otherwise = self.eat(TokenKind::Else).then(|| {
             Box::new(self.nested(|parser| {

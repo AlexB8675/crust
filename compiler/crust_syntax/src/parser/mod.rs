@@ -43,6 +43,7 @@ pub fn parse(tokens: &[Token], names: &Interner, out: &mut Diagnostics) -> File 
         node_count: 0,
         depth: 0,
         height: 0,
+        in_condition: false,
         recovery: Recovery::default(),
     };
     let items = parser.items();
@@ -60,6 +61,8 @@ struct Parser<'a> {
     depth: u32,
     /// The height of the highest tree finished in the current call of `nested`.
     height: u32,
+    /// Whether a `{` after a name starts a block, as in `if a { … }`, and not a struct literal.
+    in_condition: bool,
     recovery: Recovery,
 }
 

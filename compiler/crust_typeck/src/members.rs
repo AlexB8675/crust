@@ -1,0 +1,261 @@
+//! Checks structs and tuples: their values, fields, methods, and functions such as `P::new`.
+
+use crust_hir::{ExprId, Program, Shape, TypeRefId};
+use crust_resolve::{AdtId, FnId};
+use crust_source::{IdVec, Ident, Interner, Symbol};
+use rustc_hash::FxHashMap;
+
+use crate::check::{Because, Checker, Expected};
+use crate::infer::{Kind, Look};
+use crate::pointers::Access;
+use crate::types::{Type, TypeId, TypeStore, written_type};
+
+/// What a name after a `.` or `::` refers to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Member {
+    /// The index of a field, in the order of the source.
+    Field(u32),
+    Function(FnId),
+}
+
+/// What happens to a value before its field or method is used.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Adjustment {
+    /// How many pointers are followed first.
+    pub derefs: u32,
+    /// For a method that takes a pointer: the type of that pointer. It gets the address of the value.
+    pub address: Option<TypeId>,
+}
+
+/// The members of every struct, by name.
+pub(crate) struct Members {
+    fields: FxHashMap<(AdtId, Symbol), u32>,
+    /// `None` stands for a function with an error in its definition.
+    functions: FxHashMap<(AdtId, Symbol), Option<FnId>>,
+    /// The names of all members, in source order.
+    names: IdVec<AdtId, Vec<Symbol>>,
+}
+
+impl Members {
+    pub fn new(program: &Program) -> Self {
+        let mut members =
+            Self { fields: FxHashMap::default(), functions: FxHashMap::default(), names: IdVec::new() };
+        for (id, adt) in program.adts.iter_enumerated() {
+            let fields = adt.variants[0].fields.iter().filter_map(|field| field.name);
+            for (index, name) in (0..).zip(fields.clone()) {
+                members.fields.insert((id, name.name), index);
+            }
+            members.names.push(fields.map(|name| name.name).collect());
+        }
+        for (id, function) in program.fns.iter_enumerated() {
+            let Some(owner) = function.owner else { continue };
+            members.names[owner].push(function.name.name);
+            let is_usable = |is_first| (is_first && !function.is_broken).then_some(id);
+            members
+                .functions
+                .entry((owner, function.name.name))
+                .and_modify(|found| *found = is_usable(false))
+                .or_insert(is_usable(true));
+        }
+        members
+    }
+
+    /// The names of a struct's fields and functions, or only of its functions.
+    pub fn names(&self, adt: AdtId, only_functions: bool) -> impl Iterator<Item = Symbol> {
+        let names = self.names[adt].iter().copied();
+        names.filter(move |name| !only_functions || self.functions.contains_key(&(adt, *name)))
+    }
+}
+
+/// What the search for a function finds.
+pub(crate) enum FoundFunction {
+    Usable(FnId),
+    /// Its definition has an error, so nothing more should be reported.
+    Broken,
+    Missing,
+}
+
+/// The type whose members are used, after following pointers to it.
+struct Owner {
+    ty: TypeId,
+    derefs: u32,
+}
+
+impl Checker<'_> {
+    /// Checks a tuple. With an expected type, each value is compared with its part of that.
+    pub fn tuple(&mut self, id: ExprId, values: &[ExprId], expected: Option<Expected>) -> TypeId {
+        let needed = expected.and_then(|expected| match self.infer.look(expected.ty) {
+            Look::Known(Type::Tuple(parts)) if self.infer.types.list(parts).len() == values.len() => {
+                Some((parts, expected.because))
+            }
+            _ => None,
+        });
+        let mut parts = Vec::with_capacity(values.len());
+        for (index, &value) in values.iter().enumerate() {
+            let expected =
+                needed.map(|(parts, because)| Expected { ty: self.infer.types.list(parts)[index], because });
+            parts.push(match self.expr(value, expected) {
+                TypeId::NEVER => self.infer.fresh(Kind::Diverging),
+                // With the known type instead of a variable, its depth is known too.
+                ty => self.infer.shallow(ty),
+            });
+        }
+        if parts.is_empty() {
+            return TypeId::UNIT;
+        }
+        let parts = self.infer.types.intern_list(&parts);
+        self.nested_type(id, Type::Tuple(parts))
+    }
+
+    /// Checks a new value of a struct.
+    pub fn construct(&mut self, adt: AdtId, variant: u32, fields: &[(u32, ExprId)]) -> TypeId {
+        let written = &self.program.adts[adt].variants[variant as usize].fields;
+        for &(index, value) in fields {
+            let because = Because::Declared(self.program.type_span(written[index as usize].ty));
+            let ty = self.infer.types.adt(adt).variants[variant as usize].fields[index as usize].ty;
+            self.expr(value, Some(Expected { ty, because }));
+        }
+        self.infer.types.intern(Type::Adt(adt))
+    }
+
+    pub fn field(&mut self, id: ExprId, base: ExprId, name: Ident) -> TypeId {
+        let found = self.expr(base, None);
+        let owner = match self.owner(base, found) {
+            Ok(owner) => owner,
+            Err(ty) => return ty,
+        };
+        let Some((index, ty)) = self.find_field(owner.ty, name.name) else {
+            self.no_such_field(owner.ty, name);
+            return TypeId::ERROR;
+        };
+        self.adjust(base, Adjustment { derefs: owner.derefs, address: None });
+        self.members_used.insert(id, Member::Field(index));
+        ty
+    }
+
+    pub fn method_call(&mut self, id: ExprId, base: ExprId, name: Ident, args: &[ExprId]) -> TypeId {
+        let found = self.expr(base, None);
+        let owner = match self.owner(base, found) {
+            Ok(owner) => owner,
+            Err(ty) => {
+                self.arguments_of_unknown(args);
+                return ty;
+            }
+        };
+        let function = match self.find_function(owner.ty, name.name) {
+            FoundFunction::Usable(function) if self.program.fns[function].has_receiver => function,
+            found => {
+                if !matches!(found, FoundFunction::Broken) {
+                    self.no_such_method(owner.ty, name);
+                }
+                self.arguments_of_unknown(args);
+                return TypeId::ERROR;
+            }
+        };
+        self.members_used.insert(id, Member::Function(function));
+
+        let receiver = self.signatures[function].params[0];
+        let mut adjustment = Adjustment { derefs: owner.derefs, address: None };
+        if let Type::Pointer { mutable, .. } = self.infer.types.get(receiver) {
+            adjustment.address = Some(receiver);
+            if mutable {
+                self.check_receiver_can_change(base, owner.derefs, name);
+            }
+        }
+        self.adjust(base, adjustment);
+        self.arguments(id, function, args, true)
+    }
+
+    /// Finds the function that `P::new` refers to. Reports it if there is none.
+    pub fn type_member(&mut self, id: ExprId, ty: TypeRefId, name: Ident) -> Option<FnId> {
+        let ty = written_type(self.program, ty, &mut self.infer.types);
+        match self.find_function(ty, name.name) {
+            FoundFunction::Usable(function) => {
+                self.members_used.insert(id, Member::Function(function));
+                Some(function)
+            }
+            FoundFunction::Broken => None,
+            FoundFunction::Missing => {
+                if ty != TypeId::ERROR {
+                    self.no_such_function(ty, name);
+                }
+                None
+            }
+        }
+    }
+
+    /// Follows the pointers from the type of `base` to the type whose members are used. If there is no such
+    /// type, the error is the type of the whole expression.
+    fn owner(&mut self, base: ExprId, ty: TypeId) -> Result<Owner, TypeId> {
+        let mut owner = Owner { ty: self.infer.shallow(ty), derefs: 0 };
+        while let Some((to, _)) = self.pointer(owner.ty) {
+            owner = Owner { ty: self.infer.shallow(to), derefs: owner.derefs + 1 };
+        }
+        match self.infer.look(owner.ty) {
+            Look::Known(Type::Error | Type::Never) => Err(owner.ty),
+            Look::Open(Kind::Any | Kind::Diverging) => {
+                self.not_known_yet(base, "its type is needed here", "Point");
+                self.infer.unify(owner.ty, TypeId::ERROR);
+                Err(TypeId::ERROR)
+            }
+            _ => Ok(owner),
+        }
+    }
+
+    fn adjust(&mut self, base: ExprId, adjustment: Adjustment) {
+        if adjustment != Adjustment::default() {
+            self.adjustments.insert(base, adjustment);
+        }
+    }
+
+    /// Finds a field, and returns its index and type.
+    pub fn find_field(&mut self, ty: TypeId, name: Symbol) -> Option<(u32, TypeId)> {
+        match self.infer.look(ty) {
+            Look::Known(Type::Adt(adt)) => {
+                let variant = &self.infer.types.adt(adt).variants[0];
+                let index = match variant.shape {
+                    Shape::Tuple => field_number(self.names, name)?,
+                    Shape::Named | Shape::Unit => *self.members.fields.get(&(adt, name))?,
+                };
+                Some((index, variant.fields.get(index as usize)?.ty))
+            }
+            Look::Known(Type::Tuple(parts)) => {
+                let index = field_number(self.names, name)?;
+                Some((index, *self.infer.types.list(parts).get(index as usize)?))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn find_function(&mut self, ty: TypeId, name: Symbol) -> FoundFunction {
+        let Look::Known(Type::Adt(adt)) = self.infer.look(ty) else { return FoundFunction::Missing };
+        match self.members.functions.get(&(adt, name)) {
+            Some(Some(function)) => FoundFunction::Usable(*function),
+            Some(None) => FoundFunction::Broken,
+            None => FoundFunction::Missing,
+        }
+    }
+
+    /// Reports a method that changes its value, called on one that can't change. A value that isn't in a
+    /// variable can: the method gets the address of a copy that nothing else uses.
+    fn check_receiver_can_change(&mut self, base: ExprId, derefs: u32, method: Ident) {
+        let label = |name: &str| format!("`{name}` changes this");
+        let label = label(self.names.get(method.name));
+        match self.access_through(base, derefs) {
+            Access::Pointer { pointer, to, mutable: false } => {
+                self.changed_through_const(base, label, pointer, to);
+            }
+            Access::Variable(local) if !self.body.locals[local].mutable => {
+                self.change_of_immutable(base, label, local);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Reads the name of a field in a tuple. `00` and `0x1` are names too, but not of any field.
+fn field_number(names: &Interner, name: Symbol) -> Option<u32> {
+    let text = names.get(name);
+    let number: u32 = text.parse().ok()?;
+    (number.to_string() == text).then_some(number)
+}

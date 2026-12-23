@@ -2,7 +2,7 @@
 
 use crust_hir::{BinaryOp, ExprId, ExprKind, UnaryOp};
 use crust_source::{Id, Span};
-use crust_typeck::{Type, TypeId};
+use crust_typeck::{Member, Type, TypeId};
 
 use super::{Builder, slot_of};
 use crate::mir::*;
@@ -24,12 +24,49 @@ impl Builder<'_> {
                 let element = self.store(Rvalue::Offset { pointer, by }, ty, span);
                 self.pointed_to(element)
             }
+            ExprKind::Field { base, .. } => {
+                let base = self.member_place(base);
+                match self.body_types.members.get(&id) {
+                    Some(Member::Field(index)) if self.current.is_some() => {
+                        self.project(base, Projection::Field(*index))
+                    }
+                    // `base` never finishes, so any place will do.
+                    _ => base,
+                }
+            }
             _ => {
                 let slot = self.temporary(self.type_of(id));
                 self.expr_into(Some(slot.into()), id);
                 slot.into()
             }
         }
+    }
+
+    /// The place whose field or method is used: `base`, or what it leads to after some pointers.
+    fn member_place(&mut self, base: ExprId) -> Place {
+        let derefs = self.body_types.adjustment(base).derefs;
+        if derefs == 0 {
+            let place = self.place(base);
+            // Changing one field needs a value in all of them.
+            self.mark_read(base);
+            return place;
+        }
+        let pointer = self.operand(base);
+        let first = self.pointed_to(pointer);
+        (1..derefs).fold(first, |place, _| self.pointed_to(Operand::Copy(place)))
+    }
+
+    /// What a method gets for `self`. `may_write` says whether its other arguments could change that.
+    pub(super) fn receiver(&mut self, base: ExprId, may_write: bool) -> Operand {
+        let (place, span) = (self.member_place(base), self.span(base));
+        let value = match self.body_types.adjustment(base).address {
+            None => Operand::Copy(place),
+            Some(ty) => match self.address_of_place(place) {
+                Rvalue::Use(pointer) => pointer,
+                address => return self.store(address, ty, span),
+            },
+        };
+        self.keep(value, span, may_write)
     }
 
     fn pointed_to(&mut self, pointer: Operand) -> Place {
@@ -41,7 +78,7 @@ impl Builder<'_> {
     }
 
     /// The place one step further.
-    fn project(&mut self, place: Place, step: Projection) -> Place {
+    pub(super) fn project(&mut self, place: Place, step: Projection) -> Place {
         let Path { mut start, len } = place.path;
         let (from, to) = (start as usize, start as usize + len as usize);
         if to != self.projections.len() {
@@ -75,13 +112,19 @@ impl Builder<'_> {
     pub(super) fn address_of(&mut self, id: ExprId) -> Rvalue {
         let place = self.place(id);
         self.mark_read(id);
+        self.address_of_place(place)
+    }
+
+    fn address_of_place(&mut self, place: Place) -> Rvalue {
         let Path { start, len } = place.path;
         if let Some(Projection::Deref) = place.path.steps(&self.projections).last() {
             // `&*p` is `p`.
             let path = if len == 1 { Path::default() } else { Path { start, len: len - 1 } };
             return Rvalue::Use(Operand::Copy(Place { slot: place.slot, path }));
         }
-        self.slots[place.slot].address_taken = true;
+        if !place.path.follows_pointer(&self.projections) {
+            self.slots[place.slot].address_taken = true;
+        }
         Rvalue::AddressOf(place)
     }
 

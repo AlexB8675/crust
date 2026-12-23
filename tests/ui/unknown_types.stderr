@@ -19,6 +19,8 @@ error[E0202]: unknown type `u23`
   |
 1 | fn f(a: int, b: Bool) -> u23 {
   |                          ^^^ not found
+  |
+  = help: did you mean `u32`?
 
 error[E0202]: unknown type `string`
  --> unknown_types.crust:2:12
@@ -31,5 +33,7 @@ error[E0202]: unknown type `i23`
   |
 3 |     1 as i23
   |          ^^^ not found
+  |
+  = help: did you mean `i32`?
 
 5 errors

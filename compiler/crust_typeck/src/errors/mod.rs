@@ -1,9 +1,15 @@
 //! The wording of type errors.
 
+mod changes;
+mod members;
+
+pub use changes::{VariableKind, change_of_immutable};
+pub(crate) use members::not_for_c;
+
 use crust_diagnostics::{Code, Diagnostic};
-use crust_hir::{ExprId, ExprKind, LocalId};
+use crust_hir::{ExprId, ExprKind};
 use crust_resolve::FnId;
-use crust_source::{Id, Ident, Span};
+use crust_source::{Ident, Span};
 
 use crate::check::{Because, Checker, Expected, Needs, larger_type};
 use crate::infer::{Kind, Look};
@@ -117,15 +123,6 @@ impl Checker<'_> {
         }
     }
 
-    fn how_to_make_mutable(&self, local: LocalId) -> String {
-        let name = self.names.get(self.body.locals[local].name.name);
-        let is_parameter = local.index() < self.function.params.len();
-        match is_parameter {
-            true => format!("copy it first: `let mut {name} = {name};`"),
-            false => format!("write `let mut {name}`"),
-        }
-    }
-
     fn conversion(&mut self, id: ExprId, to: TypeId) -> String {
         let to = self.name_of(to);
         match self.body.exprs[id].kind {
@@ -170,7 +167,7 @@ impl Checker<'_> {
     }
 
     pub fn function_as_value(&mut self, id: ExprId, function: FnId) {
-        let name = self.names.get(self.program.fns[function].name.name);
+        let name = self.program.function_name(&self.program.fns[function], self.names);
         self.out.push(
             Diagnostic::error(
                 Code::E0300,
@@ -181,9 +178,10 @@ impl Checker<'_> {
         );
     }
 
-    pub fn wrong_argument_count(&mut self, call: ExprId, function: FnId, given: usize) {
+    /// `takes` and `given` don't count the value that a method is called on.
+    pub fn wrong_argument_count(&mut self, call: ExprId, function: FnId, takes: usize, given: usize) {
         let called = &self.program.fns[function];
-        let (name, takes) = (self.names.get(called.name.name), called.params.len());
+        let name = self.program.function_name(called, self.names);
         let arguments = if takes == 1 { "argument" } else { "arguments" };
         let were = if given == 1 { "was" } else { "were" };
         let message = format!("`{name}` takes {takes} {arguments}, but {given} {were} given");
@@ -269,34 +267,6 @@ impl Checker<'_> {
         self.out.push(diagnostic);
     }
 
-    pub fn changed_through_const(&mut self, place: ExprId, pointer: ExprId) {
-        let (ty, to) = (self.name_of(self.type_of(pointer)), self.name_of(self.type_of(place)));
-        let mut diagnostic = Diagnostic::error(
-            Code::E0315,
-            self.span(place),
-            "this can't be changed through a `*const` pointer",
-        )
-        .label("changed here")
-        .help(format!("only a `*{to}` can change what it points to"));
-        if let ExprKind::Local(local) = self.body.exprs[pointer].kind {
-            let name = self.body.locals[local].name;
-            diagnostic = diagnostic.also(name.span, format!("`{}` is `{ty}`", self.names.get(name.name)));
-        }
-        self.out.push(diagnostic);
-    }
-
-    pub fn address_of_temporary(&mut self, id: ExprId) {
-        self.out.push(
-            Diagnostic::error(
-                Code::E0316,
-                self.span(id),
-                "this points to a value that is gone after this statement",
-            )
-            .label("address of a temporary value")
-            .help("store the value in a variable first, and take the address of that"),
-        );
-    }
-
     /// Reports a number of values to move a pointer by that has the wrong type.
     pub fn wrong_count(&mut self, id: ExprId, ty: TypeId) {
         let found = self.describe(ty);
@@ -309,13 +279,13 @@ impl Checker<'_> {
     }
 
     /// Reports a value that is used as a pointer before anything says what it is.
-    pub fn not_known_yet(&mut self, id: ExprId) {
+    /// Reports a value whose type is needed before anything has decided it. `example` is a type it could have.
+    pub fn not_known_yet(&mut self, id: ExprId, label: &str, example: &str) {
         let mut diagnostic =
-            Diagnostic::error(Code::E0304, self.span(id), "the type of this isn't known yet")
-                .label("used as a pointer here");
+            Diagnostic::error(Code::E0304, self.span(id), "the type of this isn't known yet").label(label);
         if let ExprKind::Local(local) = self.body.exprs[id].kind {
             let name = self.names.get(self.body.locals[local].name.name);
-            diagnostic = diagnostic.help(format!("write its type, such as `let {name}: *i32`"));
+            diagnostic = diagnostic.help(format!("write its type, such as `let {name}: {example}`"));
         }
         self.out.push(diagnostic);
     }

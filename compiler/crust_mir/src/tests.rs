@@ -14,7 +14,7 @@ const SUM: &str = include_str!("../../../tests/run/sum.crust");
 
 pub(crate) struct Built {
     pub program: Program,
-    typed: Typed,
+    pub typed: Typed,
     pub names: Interner,
 }
 
@@ -46,7 +46,7 @@ fn built(source: &str, options: BuildOptions) -> Built {
 pub(crate) fn check_errors(source: &str) -> Vec<Diagnostic> {
     let built = unsimplified(source, RELEASE);
     let mut out = Diagnostics::default();
-    check_initialized(&built.program, &built.names, &mut out);
+    check_initialized(&built.program, &built.typed.types, &built.names, &mut out);
     out.into_sorted()
 }
 
@@ -416,7 +416,7 @@ fn verifier_catches_wrong_types_and_bad_blocks() {
                 let place = Place { slot: Slot::from_index(1), path: Path { start: 0, len: 1 } };
                 set_value(body, Rvalue::Use(Operand::Copy(place)));
             },
-            "goes through",
+            "takes the step Deref from Int(I32)",
         ),
         (
             |body| {
@@ -458,4 +458,142 @@ fn sample_program_snapshots() {
     insta::assert_snapshot!("sum_debug", mir(SUM, DEBUG));
     let built = built(SUM, RELEASE);
     insta::assert_snapshot!("sum_graph", print_graph(&built.program, &built.typed.types, &built.names));
+}
+
+const POINT: &str = "struct P { x: i32, y: i32 }
+    impl P {
+        fn new() -> P { P { x: 1, y: 2 } }
+        fn sum(self, n: i32) -> i32 { self.x }
+        fn see(*const self) -> i32 { self.x }
+        fn grow(*self, n: i32) { self.x += n; }
+    }";
+
+/// The steps in the only block of a function, one line each.
+fn steps(function: &str) -> Vec<String> {
+    let text = blocks(&format!("{POINT} {function}"), RELEASE);
+    let lines = text.lines().map(str::trim);
+    lines
+        .filter(|line| !line.is_empty() && !line.starts_with("bb") && *line != "}")
+        .map(String::from)
+        .collect()
+}
+
+#[test]
+fn structs_are_built_in_place() {
+    let new = steps("fn f(a: i32) -> P { P { y: a, x: 1 } }");
+    assert_eq!(new, ["_0.1 = _1;", "_0.0 = 1_i32;", "return;"], "in the order of the source");
+    let nested = steps("fn f(a: i32) { let t = ((a, 2), P { x: 3, y: a }); }");
+    let want = ["_2.0.0 = _1;", "_2.0.1 = 2_i32;", "_2.1.0 = 3_i32;", "_2.1.1 = _1;", "return;"];
+    assert_eq!(nested, want);
+    let dropped = steps("fn f() { P { x: 1, y: P::new().y }; }");
+    assert_eq!(dropped, ["_1 = P::new() -> bb1;", "return;"]);
+}
+
+#[test]
+fn a_variable_keeps_its_old_value_until_the_new_one_is_complete() {
+    let start = "let mut p = P::new();";
+    let through_temporary = ["_2.0 = _1.1;", "_2.1 = _1.0;", "_1 = _2;", "return;"];
+    for value in ["P { x: p.y, y: p.x }", "{ P { x: p.y, y: p.x } }"] {
+        let steps = steps(&format!("fn f() {{ {start} p = {value}; }}"));
+        assert_eq!(steps[1..], through_temporary, "{value}");
+    }
+    let chosen = steps("fn f(a: bool) { let mut t = (1, 2); t = if a { (t.1, t.0) } else { t }; }");
+    assert_eq!(chosen.last().unwrap(), "return;");
+    assert!(chosen.contains(&"_3.0 = _2.1;".into()) && chosen.contains(&"_2 = _3;".into()), "{chosen:?}");
+    let behind_pointer = steps("fn f(p: *P) { *p = P { x: p.y, y: p.x }; }");
+    assert_eq!(behind_pointer, ["_2.0 = (*_1).1;", "_2.1 = (*_1).0;", "(*_1) = _2;", "return;"]);
+}
+
+#[test]
+fn results_go_straight_to_variables_that_nobody_else_can_reach() {
+    assert_eq!(steps("fn f() { let mut p = P::new(); p = P::new(); }")[1], "_1 = P::new() -> bb2;");
+    let reachable = steps("fn f() { let mut p = P::new(); let q = &p; p = P::new(); }");
+    assert_eq!(reachable[2..4], ["_3 = P::new() -> bb2;", "_1 = _3;"]);
+    let field = steps("fn f() { let t = (P::new(), 1); }");
+    assert_eq!(field[0], "_1.0 = P::new() -> bb1;");
+}
+
+#[test]
+fn fields_and_pointers() {
+    for (function, want) in [
+        ("fn f(p: P) -> i32 { p.y }", "_0 = _1.1;"),
+        ("fn f(p: *P) -> i32 { p.y }", "_0 = (*_1).1;"),
+        ("fn f(p: ***P) -> i32 { p.y }", "_0 = (*(*(*_1))).1;"),
+        ("fn f(t: (i32, *(bool, P))) -> i32 { t.1.1.x }", "_0 = (*_1.1).1.0;"),
+        ("fn f(p: *P) -> *i32 { &p.y }", "_0 = &(*_1).1;"),
+        ("fn f(p: *P) -> *P { &*p }", "_0 = _1;"),
+        ("fn f(p: *P) { p.y = 1; }", "(*_1).1 = 1_i32;"),
+        ("fn f(p: *P) { p.y += p.x; }", "(*_1).1 = (*_1).1 + (*_1).0;"),
+    ] {
+        assert_eq!(steps(function)[0], want, "{function}");
+    }
+}
+
+#[test]
+fn how_methods_get_their_value() {
+    for (function, want) in [
+        ("fn f(p: P) { p.sum(3); }", &["_2 = P::sum(_1, 3_i32) -> bb1;"][..]),
+        ("fn f(p: *P) { p.sum(3); }", &["_2 = P::sum((*_1), 3_i32) -> bb1;"]),
+        ("fn f(p: P) { p.see(); }", &["_2 = &_1;", "_3 = P::see(_2) -> bb1;"]),
+        (
+            "fn f(p: *P) { p.see(); p.grow(1); }",
+            &["_2 = P::see(_1) -> bb1;", "_3 = P::grow(_1, 1_i32) -> bb2;"],
+        ),
+        ("fn f(p: **P) { p.grow(1); }", &["_2 = P::grow((*_1), 1_i32) -> bb1;"]),
+        ("fn f(t: *(P, P)) { t.1.grow(1); }", &["_2 = &(*_1).1;", "_3 = P::grow(_2, 1_i32) -> bb1;"]),
+        ("fn f() { P::new().see(); }", &["_1 = P::new() -> bb1;", "_2 = &_1;", "_3 = P::see(_2) -> bb2;"]),
+        ("fn f(p: P) { P::sum(p, 1); }", &["_2 = P::sum(_1, 1_i32) -> bb1;"]),
+    ] {
+        assert_eq!(steps(function)[..want.len()], *want, "{function}");
+    }
+}
+
+#[test]
+fn values_are_read_before_later_changes() {
+    let start = "fn f(q: P) -> i32 { let mut p = P::new();";
+    for (value, want) in [
+        ("p.x + { p.x = 5; 1 }", &["_3 = _2.0;", "_2.0 = 5_i32;", "_0 = _3 + 1_i32;"][..]),
+        ("p.sum({ p.x = 5; 1 })", &["_3 = _2;", "_2.0 = 5_i32;", "_0 = P::sum(_3, 1_i32) -> bb2;"]),
+        ("{ p.grow({ p.x = 5; 1 }); 0 }", &["_3 = &_2;", "_2.0 = 5_i32;", "_4 = P::grow(_3, 1_i32) -> bb2;"]),
+        ("q.x + { p.x = 5; 1 }", &["_2.0 = 5_i32;", "_0 = _1.0 + 1_i32;"]),
+    ] {
+        assert_eq!(steps(&format!("{start} {value} }}"))[1..=want.len()], *want, "{value}");
+    }
+}
+
+#[test]
+fn members_of_what_never_finishes() {
+    for body in [
+        "({ return; }).x;",
+        "({ return; }).sum(1);",
+        "P { x: 1, y: return };",
+        "P::new().sum(return);",
+        "let t = (1, return, 2);",
+        "(return, 1).1;",
+        "P { x: return, y: 1 }.grow(2);",
+    ] {
+        built(&format!("{POINT} fn f() {{ {body} }}"), DEBUG);
+    }
+}
+
+#[test]
+fn the_verifier_knows_fields_and_temporaries() {
+    let source = format!("{POINT} fn f(p: P) {{ P::sum(P::new(), p.x); }}");
+    let problem = |change: fn(&mut Body)| {
+        let mut built = built(&source, RELEASE);
+        let last = built.program.fns.len() - 1;
+        change(built.program.fns[FnId::from_index(last)].body.as_mut().unwrap());
+        verify(&built.program, &built.typed.types).unwrap_err()
+    };
+    assert!(problem(|body| body.projections[0] = Projection::Field(2)).contains("takes the step Field(2)"));
+    assert!(problem(|body| body.projections[0] = Projection::Deref).contains("takes the step Deref"));
+    let used_twice = problem(|body| {
+        let kind = StatementKind::Assign {
+            target: Slot::from_index(1).into(),
+            value: Rvalue::Use(Operand::Copy(Slot::from_index(2).into())),
+        };
+        let span = body.blocks[BlockId::ENTRY].terminator.span;
+        body.blocks[BlockId::ENTRY].statements.push(Statement { kind, span });
+    });
+    assert!(used_twice.contains("_2 is passed to a function, but also used elsewhere"), "{used_twice}");
 }

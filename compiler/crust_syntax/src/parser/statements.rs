@@ -20,6 +20,7 @@ impl Parser<'_> {
         }
         let open = self.position;
         let start = self.advance().span;
+        let in_condition = std::mem::take(&mut self.in_condition);
         let mut stmts = Vec::new();
         let mut tail = None;
         let mut last_is_broken = false;
@@ -49,6 +50,7 @@ impl Parser<'_> {
             tail = Some(self.missing_value());
         }
         self.close(open, "`}`");
+        self.in_condition = in_condition;
         Block { stmts, tail, span: self.span_from(start) }
     }
 

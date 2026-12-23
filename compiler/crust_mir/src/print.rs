@@ -27,7 +27,7 @@ impl Printer<'_> {
         let params = function.signature.params.iter().enumerate();
         let params: Vec<_> = params.map(|(index, ty)| format!("_{}: {}", index + 1, self.ty(*ty))).collect();
         let keyword = if function.is_extern { "extern fn" } else { "fn" };
-        let (name, ret) = (self.names.get(function.name.name), self.ty(function.signature.ret));
+        let (name, ret) = (function.full_name(self.names), self.ty(function.signature.ret));
         let head = format!("{keyword} {name}({}) -> {ret}", params.join(", "));
         match &function.body {
             Some(body) => format!("{head} {{\n{}{}}}\n", self.slots(body), self.blocks(body)),
@@ -78,6 +78,7 @@ impl Printer<'_> {
     fn place(&self, body: &Body, place: Place) -> String {
         body.steps(place).iter().fold(format!("_{}", place.slot.index()), |text, step| match step {
             Projection::Deref => format!("(*{text})"),
+            Projection::Field(index) => format!("{text}.{index}"),
         })
     }
 
@@ -132,7 +133,7 @@ impl Printer<'_> {
             }
             TerminatorKind::Call { callee, args, target, next } => {
                 let args: Vec<_> = args.iter().map(operand).collect();
-                let callee = self.names.get(self.program.fns[*callee].name.name);
+                let callee = self.program.fns[*callee].full_name(self.names);
                 let target = self.place(body, *target);
                 format!("{target} = {callee}({}) -> bb{};", args.join(", "), next.index())
             }

@@ -1,0 +1,14 @@
+struct Tree {
+    value: i32,
+    left: Tree,
+}
+
+struct A { b: B }
+struct B { c: (i32, C) }
+struct C { a: A }
+
+struct List {
+    next: *List,
+}
+
+fn f(t: Tree) { }

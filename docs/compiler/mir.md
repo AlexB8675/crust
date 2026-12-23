@@ -14,7 +14,7 @@ what code generation reads.
 | `Slot` | The memory for one value. `_0` is the return value, then come the parameters, the variables and the temporaries. |
 | `Block` | Statements that run in order, and a terminator. `bb0` is where the function starts. |
 | `Place` | Memory that can be read, written or pointed to: a slot, or what some steps lead to from there. The steps of all places are in one list in the `Body`, so a `Place` is small and can be copied. |
-| `Projection` | One of these steps. `Deref` goes to what a pointer points to. |
+| `Projection` | One of these steps. `Deref` goes to what a pointer points to, and `Field` to a field of a struct or tuple. |
 | `Statement` | `Assign` stores an `Rvalue` in a place. `Declare`, `Read` and `Change` mark what the source does to a variable, for the checks below. |
 | `Operand` | The value in a place, or a constant. |
 | `Rvalue` | One computation on operands. It never fails and has no effects. |
@@ -26,7 +26,10 @@ what code generation reads.
 
 - Every slot, block and function that is mentioned exists.
 - `_0` and the parameters have the types in the signature.
-- Every step of a place fits the type it starts from: only pointers are followed.
+- Every step of a place fits the type it starts from: only pointers are followed, and only fields that exist.
+- The result of a call goes to a slot or a part of one, never through a pointer.
+- A temporary slot that is an argument as a whole is read nowhere else. The function that is called may use that
+  memory as its own.
 - A stored value has the type of its place, except that a `*T` may be stored as a `*const T` and the other way
   round. Both sides of an operator have the same type, shift
   amounts included.
@@ -61,6 +64,23 @@ Dividing by zero and shifting too far have no result at all, so a check always c
 | `&x` | `&_1` |
 | `&*p` | `_1`: it is `p` again |
 | `&(a + b)` | `&_3`, where `_3` is a temporary slot with the value |
+
+### Structs, tuples and methods
+
+| Source | MIR |
+|---|---|
+| `p.y` | the place `_1.1` |
+| `q.y`, with a pointer `q` | the place `(*_1).1` |
+| `let p = P { x: a, y: b };` | `_3.0 = _1`, `_3.1 = _2` |
+| `p.length()`, with `*const self` | `_2 = &_1`, `_3 = P::length(_2)` |
+| `q.length()`, with a pointer `q` | `_3 = P::length(_1)` |
+
+A new struct or tuple is built field by field where it belongs. That is wrong when the old value is still needed, as
+in `p = P { x: p.y, y: p.x }`. So a variable that already exists gets such a value as a whole, after it is
+complete, and so does everything behind a pointer. The same goes for the result of a function if the address of the
+variable is taken anywhere: the function could read the variable while it writes the result.
+
+Changing one field needs a value in all of them: `let mut p: P; p.x = 1;` is E0303.
 
 ### Checks
 
@@ -112,10 +132,10 @@ Building is one walk over the HIR. Whether an expression contains an assignment 
 them in one pass beforehand. Simplifying and verifying visit each block a fixed number of times. All of
 this takes time proportional to the function.
 
-The initialization check starts where the variables are declared, and always continues with the earliest open block in reverse postorder. Without loops
-it visits each block once; a loop body is visited again only while something changes. The sets have one bit
-for each variable declared without a value. A function with more than 1,024 of them is checked in several
-rounds, so that the sets stay small however long the function is.
+The initialization check starts where the variables are declared, and always continues with the earliest open block
+in reverse postorder. Without loops it visits each block once; a loop body is visited again only while something
+changes. The sets have one bit for each variable declared without a value. A function with more than 1,024 of them
+is checked in several rounds, so that the sets stay small however long the function is.
 
 ## Printers
 

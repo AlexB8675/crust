@@ -1,7 +1,7 @@
 //! Checks the rules every MIR program follows, to catch mistakes in the compiler itself.
 
 use crust_hir::{BinaryOp, UnaryOp};
-use crust_source::Id;
+use crust_source::{Id, IdVec};
 use crust_typeck::{IntType, Type, TypeId, Types};
 
 use crate::mir::*;
@@ -38,6 +38,15 @@ fn ensure(holds: bool, problem: impl FnOnce() -> String) -> Result<(), String> {
 
 impl Verifier<'_> {
     fn body(&self) -> Result<(), String> {
+        self.signature()?;
+        ensure(!self.body.blocks.is_empty(), || "has no blocks".into())?;
+        for (id, block) in self.body.blocks.iter_enumerated() {
+            self.block(block).map_err(|problem| format!("bb{}: {problem}", id.index()))?;
+        }
+        self.passed_temporaries()
+    }
+
+    fn signature(&self) -> Result<(), String> {
         let signature = &self.function.signature;
         let params = self.body.param_count as usize;
         ensure(params == signature.params.len() && self.body.slots.len() > params, || {
@@ -47,9 +56,33 @@ impl Verifier<'_> {
         for ((slot, decl), ty) in self.body.slots.iter_enumerated().zip(expected) {
             ensure(decl.ty == *ty, || format!("_{} doesn't have the type in the signature", slot.index()))?;
         }
-        ensure(!self.body.blocks.is_empty(), || "has no blocks".into())?;
-        for (id, block) in self.body.blocks.iter_enumerated() {
-            self.block(block).map_err(|problem| format!("bb{}: {problem}", id.index()))?;
+        Ok(())
+    }
+
+    /// A called function may get a temporary slot itself instead of a copy, and may change it. So nothing else
+    /// may read that slot.
+    fn passed_temporaries(&self) -> Result<(), String> {
+        let mut uses: IdVec<Slot, u32> = self.body.slots.iter().map(|_| 0).collect();
+        let mut count = |operand: &Operand| {
+            if let Operand::Copy(place) = operand {
+                uses[place.slot] += 1;
+            }
+        };
+        for block in self.body.blocks.iter() {
+            for statement in &block.statements {
+                if let StatementKind::Assign { value, .. } = &statement.kind {
+                    value.for_each_operand(&mut count);
+                }
+            }
+            block.terminator.kind.for_each_operand(&mut count);
+        }
+        for block in self.body.blocks.iter() {
+            let TerminatorKind::Call { args, .. } = &block.terminator.kind else { continue };
+            for slot in args.iter().filter_map(|arg| self.body.passed_temporary(arg)) {
+                ensure(uses[slot] == 1, || {
+                    format!("_{} is passed to a function, but also used elsewhere", slot.index())
+                })?;
+            }
         }
         Ok(())
     }
@@ -95,10 +128,9 @@ impl Verifier<'_> {
         ensure(end <= self.body.projections.len(), || {
             format!("a path from _{} doesn't exist", place.slot.index())
         })?;
-        self.body.steps(place).iter().try_fold(slot, |ty, step| match step {
-            Projection::Deref => self
-                .pointed_to(ty)
-                .map_err(|_| format!("goes through {:?}, which isn't a pointer", self.types.get(ty))),
+        self.body.steps(place).iter().try_fold(slot, |ty, step| {
+            let next = step.try_from_type(ty, self.types);
+            next.ok_or_else(|| format!("takes the step {step:?} from {:?}", self.types.get(ty)))
         })
     }
 
@@ -211,7 +243,10 @@ impl Verifier<'_> {
                 for (arg, param) in args.iter().zip(&signature.params) {
                     self.same(self.operand(arg)?, *param)?;
                 }
-                self.same(signature.ret, self.place(*target)?)
+                self.same(signature.ret, self.place(*target)?)?;
+                ensure(!target.path.follows_pointer(&self.body.projections), || {
+                    format!("the result of function {} goes through a pointer", callee.index())
+                })
             }
             TerminatorKind::Goto(_) | TerminatorKind::Return | TerminatorKind::Unreachable => Ok(()),
         }

@@ -1,0 +1,191 @@
+error[E0201]: the field `count` is defined twice
+ --> methods.crust:7:5
+  |
+6 |     count: i32,
+  |     ----- first defined here
+7 |     count: i32,
+  |     ^^^^^ defined again here
+
+error[E0315]: this can't be changed through a `*const` pointer
+  --> methods.crust:15:28
+   |
+15 |     fn kept(*const self) { self.count = 1; self.grow(1); }
+   |             ----------- `self` is `*const Counter`
+   |                            ^^^^^^^^^^ changed here
+   |
+   = help: write `*self`, which can change the value
+
+error[E0315]: this can't be changed through a `*const` pointer
+  --> methods.crust:15:44
+   |
+15 |     fn kept(*const self) { self.count = 1; self.grow(1); }
+   |             ----------- `self` is `*const Counter`
+   |                                            ^^^^ `grow` changes this
+   |
+   = help: write `*self`, which can change the value
+
+error[E0201]: the function `get` is defined twice
+  --> methods.crust:16:8
+   |
+12 |     fn get(*const self) -> i32 { self.count }
+   |        --- first defined here
+16 |     fn get(self) { }
+   |        ^^^ defined again here
+
+error[E0100]: `self` must be the first parameter
+  --> methods.crust:17:21
+   |
+17 |     fn late(a: i32, self) { }
+   |                     ^^^^
+   |
+   = help: write it before the other parameters
+
+error[E0202]: unknown type `Missing`
+  --> methods.crust:20:6
+   |
+20 | impl Missing { }
+   |      ^^^^^^^ not found
+
+error[E0211]: `impl` only works for structs of this program
+  --> methods.crust:22:6
+   |
+22 | impl i32 {
+   |      ^^^
+   |
+   = help: write functions outside of an `impl` block instead
+
+error[E0201]: the struct `Other` is defined twice
+  --> methods.crust:26:8
+   |
+ 5 | struct Other {
+   |        ----- first defined here
+26 | struct Other;
+   |        ^^^^^ defined again here
+
+error[E0311]: `Counter` has no method `gte`
+  --> methods.crust:29:7
+   |
+29 |     c.gte();
+   |       ^^^
+   |
+   = help: did you mean `get`?
+
+error[E0311]: `Counter` has no method `new`
+  --> methods.crust:30:7
+   |
+30 |     c.new();
+   |       ^^^
+   |
+   = help: it has no `self`: call it with `Counter::new()`
+
+error[E0311]: `Counter` has no method `count`
+  --> methods.crust:31:7
+   |
+31 |     c.count();
+   |       ^^^^^
+   |
+   = help: it is a field: write it without parentheses
+
+error[E0301]: `Counter::grow` takes 1 argument, but 0 were given
+  --> methods.crust:32:5
+   |
+13 |     fn grow(*self, by: i32) { self.count += by; }
+   |        ---- defined here
+32 |     c.grow();
+   |     ^^^^^^^^
+
+error[E0307]: `c` can't be changed
+  --> methods.crust:32:5
+   |
+28 | fn f(c: Counter, p: *const Counter) {
+   |      - a parameter
+32 |     c.grow();
+   |     ^ `grow` changes this
+   |
+   = help: copy it first: `let mut c = c;`
+
+error[E0307]: `c` can't be changed
+  --> methods.crust:33:5
+   |
+28 | fn f(c: Counter, p: *const Counter) {
+   |      - a parameter
+33 |     c.grow(1);
+   |     ^ `grow` changes this
+   |
+   = help: copy it first: `let mut c = c;`
+
+error[E0315]: this can't be changed through a `*const` pointer
+  --> methods.crust:34:5
+   |
+28 | fn f(c: Counter, p: *const Counter) {
+   |                  - `p` is `*const Counter`
+34 |     p.grow(1);
+   |     ^ `grow` changes this
+   |
+   = help: only a `*Counter` can change what it points to
+
+error[E0300]: expected `i32`, found `bool`
+  --> methods.crust:35:25
+   |
+13 |     fn grow(*self, by: i32) { self.count += by; }
+   |                        --- expected `i32` because of this
+35 |     Counter::new().grow(true);
+   |                         ^^^^ this is `bool`
+
+error[E0311]: `Counter` has no function `got`
+  --> methods.crust:36:14
+   |
+36 |     Counter::got();
+   |              ^^^
+   |
+   = help: did you mean `get`?
+
+error[E0300]: expected a value, found the function `Counter::new`
+  --> methods.crust:37:5
+   |
+37 |     Counter::new;
+   |     ^^^^^^^^^^^^
+   |
+   = help: call it with `Counter::new()`
+
+error[E0311]: `Counter` has no function `count`
+  --> methods.crust:38:14
+   |
+38 |     Counter::count;
+   |              ^^^^^
+   |
+   = help: it is a field: use it on a value, as in `a.count`
+
+error[E0300]: expected `*Counter`, found `*const Counter`
+  --> methods.crust:39:19
+   |
+13 |     fn grow(*self, by: i32) { self.count += by; }
+   |             ----- expected `*Counter` because of this
+39 |     Counter::grow(p, 1);
+   |                   ^ this is `*const Counter`
+   |
+   = help: convert it with `p as *Counter`
+
+error[E0311]: a whole number has no method `max`
+  --> methods.crust:40:7
+   |
+40 |     1.max(2);
+   |       ^^^
+
+error[E0301]: `Counter::grow` takes 1 argument, but 2 were given
+  --> methods.crust:42:5
+   |
+13 |     fn grow(*self, by: i32) { self.count += by; }
+   |        ---- defined here
+42 |     mine.grow(1, 2);
+   |     ^^^^^^^^^^^^^^^
+
+error[E0200]: `self` only exists in methods
+  --> methods.crust:43:5
+   |
+43 |     self.count;
+   |     ^^^^
+   |
+   = help: write `self`, `*self` or `*const self` as the first parameter
+
+23 errors

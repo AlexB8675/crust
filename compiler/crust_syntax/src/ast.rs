@@ -20,6 +20,8 @@ pub struct File {
 pub enum Item {
     Fn(FnItem),
     Extern(ExternBlock),
+    Struct(StructItem),
+    Impl(ImplItem),
     Error(Span),
 }
 
@@ -27,6 +29,8 @@ pub enum Item {
 pub struct FnItem {
     pub is_pub: bool,
     pub name: Ident,
+    /// The `self` that makes a function a method. It is not in `params`.
+    pub receiver: Option<Receiver>,
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
     /// `None` for functions in an `extern` block.
@@ -43,6 +47,60 @@ pub struct ExternBlock {
     pub span: Span,
 }
 
+/// `impl P { … }`: functions that belong to a type.
+#[derive(Clone, Debug)]
+pub struct ImplItem {
+    pub ty: TypeExpr,
+    pub fns: Vec<FnItem>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct StructItem {
+    pub is_pub: bool,
+    pub name: Ident,
+    pub shape: Shape,
+    pub fields: Vec<FieldItem>,
+    /// Whether it has a syntax error. The fields may then be incomplete.
+    pub is_broken: bool,
+    pub span: Span,
+}
+
+/// How the fields of a struct are written.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Shape {
+    /// `struct Marker;`
+    Unit,
+    /// `struct Meters(f64);`
+    Tuple,
+    /// `struct P { x: f64 }`
+    Named,
+}
+
+#[derive(Clone, Debug)]
+pub struct FieldItem {
+    pub is_pub: bool,
+    /// `None` in a [`Shape::Tuple`].
+    pub name: Option<Ident>,
+    pub ty: TypeExpr,
+}
+
+/// The first parameter of a method.
+#[derive(Clone, Copy, Debug)]
+pub struct Receiver {
+    pub id: NodeId,
+    pub kind: ReceiverKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ReceiverKind {
+    /// `self`
+    Value,
+    /// `*self`, or `*const self` if it isn't mutable.
+    Pointer { mutable: bool },
+}
+
 #[derive(Clone, Debug)]
 pub struct Param {
     pub id: NodeId,
@@ -52,8 +110,13 @@ pub struct Param {
 
 #[derive(Clone, Debug)]
 pub enum TypeExpr {
-    Name(Ident),
+    Name {
+        id: NodeId,
+        name: Ident,
+    },
     Unit(Span),
+    /// At least one type in parentheses. A single one has a `,` after it.
+    Tuple(Vec<TypeExpr>, Span),
     /// `*T`, or `*const T` if it isn't mutable.
     Pointer {
         mutable: bool,
@@ -66,8 +129,11 @@ pub enum TypeExpr {
 impl TypeExpr {
     pub fn span(&self) -> Span {
         match self {
-            TypeExpr::Name(name) => name.span,
-            TypeExpr::Unit(span) | TypeExpr::Pointer { span, .. } | TypeExpr::Error(span) => *span,
+            TypeExpr::Name { name, .. } => name.span,
+            TypeExpr::Unit(span)
+            | TypeExpr::Tuple(_, span)
+            | TypeExpr::Pointer { span, .. }
+            | TypeExpr::Error(span) => *span,
         }
     }
 }
@@ -93,6 +159,21 @@ pub struct Expr {
     pub span: Span,
 }
 
+/// A name, with those of what it is in: `length`, or `Point::length`.
+#[derive(Clone, Debug)]
+pub struct Path {
+    /// Empty for most names, and an empty list needs no memory of its own.
+    pub prefix: Vec<Ident>,
+    pub name: Ident,
+}
+
+/// `x: 1` in a struct literal. `x` alone stands for `x: x`.
+#[derive(Clone, Debug)]
+pub struct FieldValue {
+    pub name: Ident,
+    pub value: Expr,
+}
+
 #[derive(Clone, Debug)]
 pub enum ExprKind {
     Int {
@@ -104,9 +185,26 @@ pub enum ExprKind {
         suffix: Option<Symbol>,
     },
     Bool(bool),
-    Name(Ident),
+    Path(Path),
+    /// `(a, b)`. Without values, this is `()`.
+    Tuple(Vec<Expr>),
+    /// `P { x: 1 }`
+    StructLiteral {
+        path: Path,
+        fields: Vec<FieldValue>,
+    },
     Call {
         callee: Box<Expr>,
+        args: Vec<Expr>,
+    },
+    Field {
+        base: Box<Expr>,
+        /// A number for a tuple.
+        name: Ident,
+    },
+    MethodCall {
+        base: Box<Expr>,
+        name: Ident,
         args: Vec<Expr>,
     },
     Unary {

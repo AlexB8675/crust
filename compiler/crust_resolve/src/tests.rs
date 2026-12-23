@@ -126,8 +126,14 @@ fn every_kind_of_expression_is_searched() {
         "return x",
         "x()",
         "f(x)",
+        "x.y",
+        "x.y()",
+        "f.y(x)",
+        "(1, x)",
+        "P { a: x }",
+        "P { x }",
     ] {
-        assert_eq!(codes(&format!("fn f() {{ {source} }}")), [E0200], "{source}");
+        assert_eq!(codes(&format!("struct P {{ a: i32 }} fn f() {{ {source} }}")), [E0200], "{source}");
     }
 }
 
@@ -135,7 +141,7 @@ fn every_kind_of_expression_is_searched() {
 fn uses_of_a_broken_or_ambiguous_function_are_quiet() {
     let resolved = resolved("fn f() { g; } fn g( { } fn h() { } fn h() { }");
     let tail_of_first = match &body(&resolved.file).stmts[0] {
-        Stmt::Expr(expr) if matches!(expr.kind, ExprKind::Name(_)) => expr.id,
+        Stmt::Expr(expr) if matches!(expr.kind, ExprKind::Path(_)) => expr.id,
         _ => panic!("expected a name"),
     };
     assert_eq!(resolved.resolutions.names[&tail_of_first], Resolution::Error);
@@ -163,4 +169,89 @@ fn an_unknown_function_is_reported_once_per_file() {
 fn an_underscore_is_not_a_name() {
     assert_eq!(codes("fn f(_: i32, _: i32) { let _ = 1; let _ = 2; }"), []);
     assert_eq!(codes("fn f() { _; }"), [E0100]);
+}
+
+#[test]
+fn structs_are_types() {
+    let source = "fn f(p: *P, t: (i32, P)) -> P { let q: P = P { a: 1 }; 0 as *P; Q; P::new(); Q(1) }
+        struct P { a: i32, next: *P, both: (P, Q) } struct Q; impl P { fn new() -> Self { Self { a: 1 } } }";
+    let resolved = resolved(source);
+    assert!(resolved.errors.is_empty(), "{:?}", resolved.errors);
+    let mut found: Vec<_> = resolved.resolutions.names.iter().map(|(id, name)| (id.index(), *name)).collect();
+    found.sort_by_key(|(id, _)| *id);
+    let adts = found.iter().map(|(_, name)| match name {
+        Resolution::Adt(id) => id.index(),
+        other => panic!("{other:?}"),
+    });
+    assert_eq!(adts.collect::<Vec<_>>(), [0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1, 0, 0, 0]);
+}
+
+#[test]
+fn unknown_types_in_every_place() {
+    for source in [
+        "struct P { a: X }",
+        "struct P(i32, *X);",
+        "fn f(a: (i32, X)) { }",
+        "impl X { fn f(self) -> Self { self } }",
+        "fn f() { X { a: 1 }; }",
+        "fn f() { X::new(); }",
+        "fn f() { X::Y::new(); }",
+        "fn f() { i32 { a: 1 }; }",
+        "fn f() { f { a: 1 }; }",
+        "fn f() { f::new(); }",
+        "fn f() { let a: f; }",
+        "fn f() -> Self { }",
+        "fn f() { Self::new(); }",
+        "struct P { a: Self }",
+    ] {
+        assert_eq!(codes(source), [E0202], "{source}");
+    }
+    assert_eq!(help("struct Point; fn f(a: Pont) { }").as_deref(), Some("did you mean `Point`?"));
+}
+
+#[test]
+fn self_exists_only_in_methods() {
+    assert_eq!(codes("struct P; impl P { fn f(self) { self; } fn g(*self) { { self.f(); } } }"), []);
+    assert_eq!(codes("struct P; impl P { fn f() { self; self; } }"), [E0200]);
+    let want = "write `self`, `*self` or `*const self` as the first parameter";
+    assert_eq!(help("struct P; impl P { fn f(a: i32) { self.a } }").as_deref(), Some(want));
+}
+
+#[test]
+fn everything_in_a_file_shares_one_set_of_names() {
+    for source in [
+        "struct P; struct P;",
+        "fn P() { } struct P;",
+        "struct P; extern \"C\" { fn P(); }",
+        "struct i32;",
+        "struct P { a: i32, a: i32 }",
+        "struct P; impl P { fn f() { } fn f(self) { } }",
+        "struct P; impl P { fn f() { } } impl P { fn f() { } }",
+    ] {
+        assert_eq!(codes(source), [E0201], "{source}");
+    }
+    let source =
+        "struct P { f: i32 } struct Q; fn f() { } impl P { fn f() { } fn P() { } } impl Q { fn f() { } }";
+    assert_eq!(codes(source), [], "fields and methods belong to their type");
+}
+
+#[test]
+fn impl_only_works_for_structs() {
+    for ty in ["i32", "()", "(P, P)", "*P"] {
+        let source = format!("struct P; impl {ty} {{ fn f(self) {{ self; }} fn g(a: Self) {{ }} }}");
+        assert_eq!(codes(&source), [E0211], "{source}");
+    }
+}
+
+#[test]
+fn uses_of_a_broken_struct_are_quiet() {
+    let uses = "fn f(p: P) -> P { P { a: 1 }; P::new(); P } impl P { fn g(self) -> Self { self.a } }";
+    assert_eq!(codes(&format!("struct P {{ a i32 }} {uses}")), [E0100]);
+    assert_eq!(codes(&format!("struct P; struct P; {uses}")), [E0201]);
+}
+
+#[test]
+fn a_method_is_not_a_function_or_main() {
+    assert_eq!(resolved("struct P; impl P { fn main() { } }").resolutions.main, None);
+    assert_eq!(codes("struct P; impl P { fn f() { f(); } }"), [E0200]);
 }

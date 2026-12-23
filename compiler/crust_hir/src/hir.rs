@@ -1,8 +1,8 @@
 //! The data structures of the HIR.
 
-use crust_resolve::{FnId, PrimitiveType};
+use crust_resolve::{AdtId, FnId, PrimitiveType};
 use crust_source::{IdVec, Ident, Span};
-pub use crust_syntax::ast::{BinaryOp, UnaryOp};
+pub use crust_syntax::ast::{BinaryOp, Shape, UnaryOp};
 
 crust_source::define_id!(
     /// An expression in a [`Body`].
@@ -21,14 +21,42 @@ crust_source::define_id!(
 
 pub struct Program {
     pub fns: IdVec<FnId, Function>,
+    pub adts: IdVec<AdtId, Adt>,
     /// Every type written in the program. A type comes after those inside it.
     pub types: IdVec<TypeRefId, TypeRef>,
     pub main: Option<FnId>,
 }
 
+/// A type that the program defines ("algebraic data type").
+pub struct Adt {
+    pub name: Ident,
+    /// A struct has exactly one.
+    pub variants: Vec<Variant>,
+}
+
+pub struct Variant {
+    pub name: Ident,
+    pub shape: Shape,
+    /// Each has a different name.
+    pub fields: Vec<Field>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Field {
+    /// `None` in a [`Shape::Tuple`].
+    pub name: Option<Ident>,
+    pub ty: TypeRefId,
+}
+
 pub struct Function {
     pub name: Ident,
+    /// The type of the `impl` block it is in.
+    pub owner: Option<AdtId>,
     pub is_extern: bool,
+    /// Whether the first parameter is `self`, so that the function can be called as a method.
+    pub has_receiver: bool,
+    /// Whether the signature has a syntax error. The parameters may then be incomplete.
+    pub is_broken: bool,
     pub params: Vec<(Ident, TypeRefId)>,
     /// `None` when no type is written, which means `()`.
     pub ret: Option<TypeRefId>,
@@ -38,17 +66,23 @@ pub struct Function {
 }
 
 /// A type written in the source.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct TypeRef {
     pub kind: TypeRefKind,
     pub span: Span,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum TypeRefKind {
     Primitive(PrimitiveType),
     Unit,
-    Pointer { mutable: bool, to: TypeRefId },
+    /// Has at least one part.
+    Tuple(Vec<TypeRefId>),
+    Adt(AdtId),
+    Pointer {
+        mutable: bool,
+        to: TypeRefId,
+    },
     Error,
 }
 
@@ -85,6 +119,29 @@ pub enum ExprKind {
     Bool(bool),
     Local(LocalId),
     Fn(FnId),
+    /// `P::new`. Type checking finds out what it is.
+    TypeMember {
+        ty: TypeRefId,
+        name: Ident,
+    },
+    /// A new value of a struct. The fields are in the order they are written, by their index in the variant, and
+    /// each is there exactly once.
+    Construct {
+        adt: AdtId,
+        variant: u32,
+        fields: Vec<(u32, ExprId)>,
+    },
+    /// Without values, this is `()`.
+    Tuple(Vec<ExprId>),
+    Field {
+        base: ExprId,
+        name: Ident,
+    },
+    MethodCall {
+        base: ExprId,
+        name: Ident,
+        args: Vec<ExprId>,
+    },
     Unary {
         op: UnaryOp,
         operand: ExprId,
@@ -158,12 +215,19 @@ impl Body {
 }
 
 impl ExprKind {
+    /// Whether it can be on the left side of an assignment, as far as that is known without types.
+    pub fn is_place(&self) -> bool {
+        use ExprKind::*;
+        matches!(self, Local(_) | Deref(_) | Index { .. } | Field { .. } | Error)
+    }
+
     /// Calls `visit` for each expression directly inside this one, in the order they are evaluated.
     pub fn for_each_child(&self, mut visit: impl FnMut(ExprId)) {
         match self {
             ExprKind::Unary { operand: only, .. }
             | ExprKind::AddressOf(only)
             | ExprKind::Deref(only)
+            | ExprKind::Field { base: only, .. }
             | ExprKind::Cast { value: only, .. }
             | ExprKind::Loop { body: only } => {
                 visit(*only);
@@ -176,8 +240,8 @@ impl ExprKind {
                 visit(*first);
                 visit(*second);
             }
-            ExprKind::Call { callee, args } => {
-                visit(*callee);
+            ExprKind::Call { callee: first, args } | ExprKind::MethodCall { base: first, args, .. } => {
+                visit(*first);
                 args.iter().copied().for_each(visit);
             }
             ExprKind::If { cond, then, otherwise } => {
@@ -188,12 +252,15 @@ impl ExprKind {
             ExprKind::Let { init: optional, .. } | ExprKind::Return(optional) => {
                 optional.iter().copied().for_each(visit);
             }
+            ExprKind::Construct { fields, .. } => fields.iter().for_each(|(_, value)| visit(*value)),
+            ExprKind::Tuple(values) => values.iter().copied().for_each(visit),
             ExprKind::Block { stmts, tail } => stmts.iter().chain(tail).copied().for_each(visit),
             ExprKind::Int { .. }
             | ExprKind::Float { .. }
             | ExprKind::Bool(_)
             | ExprKind::Local(_)
             | ExprKind::Fn(_)
+            | ExprKind::TypeMember { .. }
             | ExprKind::Break
             | ExprKind::Continue
             | ExprKind::Error => {}

@@ -1,0 +1,17 @@
+error[E0318]: a C function can't take or return `Size`
+ --> c_types.crust:7:21
+  |
+7 |     fn window(size: Size) -> *Size;
+  |                     ^^^^
+  |
+  = help: use numbers, `bool` or pointers
+
+error[E0318]: a C function can't take or return `(i32, i32)`
+ --> c_types.crust:8:20
+  |
+8 |     fn cursor() -> (i32, i32);
+  |                    ^^^^^^^^^^
+  |
+  = help: use numbers, `bool` or pointers
+
+2 errors

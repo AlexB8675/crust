@@ -1,0 +1,14 @@
+struct Size {
+    width: i32,
+    height: i32,
+}
+
+extern "C" {
+    fn window(size: Size) -> *Size;
+    fn cursor() -> (i32, i32);
+    fn fine(a: *const Size, b: bool, c: ()) -> f32;
+}
+
+fn f(size: Size) -> Size {
+    size
+}

@@ -1,21 +1,35 @@
-//! Functions and `extern` blocks.
+//! Functions, structs, and the blocks that functions can be in.
 
 use super::Parser;
-use super::recovery::{ends_statements, starts_item};
+use super::recovery::{closing, ends_statements};
 use super::types::starts_type;
-use crate::ast::{Block, ExternBlock, FnItem, Item, Param, TypeExpr};
+use crate::ast::{
+    Block, ExternBlock, FieldItem, FnItem, ImplItem, Item, Param, Receiver, ReceiverKind, Shape, StructItem,
+    TypeExpr,
+};
 use crate::token::TokenKind;
+
+/// What a function is written in.
+#[derive(Clone, Copy, PartialEq)]
+enum Container {
+    File,
+    Extern,
+    Impl,
+}
 
 impl Parser<'_> {
     pub(super) fn items(&mut self) -> Vec<Item> {
         let mut items = Vec::new();
         while !self.at(TokenKind::Eof) {
             let start = self.peek().span;
-            let item = match self.peek().kind {
-                TokenKind::Extern => Some(Item::Extern(self.extern_block())),
-                kind if starts_item(kind) => self.function(false).map(Item::Fn),
+            let item = match self.after_pub() {
+                TokenKind::Fn => self.function(Container::File).map(Item::Fn),
+                TokenKind::Struct => self.structure().map(Item::Struct),
+                TokenKind::Extern => self.extern_block().map(Item::Extern),
+                TokenKind::Impl => self.impl_block().map(Item::Impl),
                 _ => {
-                    self.unexpected("`fn`, `pub` or `extern`");
+                    self.eat(TokenKind::Pub);
+                    self.unexpected("an item, such as `fn` or `struct`");
                     None
                 }
             };
@@ -27,8 +41,27 @@ impl Parser<'_> {
         items
     }
 
-    fn extern_block(&mut self) -> ExternBlock {
-        let start = self.advance().span;
+    /// The next token, or the one after it if that is `pub`.
+    fn after_pub(&self) -> TokenKind {
+        let next = self.tokens.get(self.position + 1).filter(|_| self.at(TokenKind::Pub));
+        next.map_or(self.peek().kind, |next| next.kind)
+    }
+
+    /// Reads the keyword of a block that can't be `pub`.
+    fn block_keyword(&mut self, keyword: TokenKind) -> bool {
+        if self.at(TokenKind::Pub) {
+            let help = "write `pub` before the functions in it";
+            self.unexpected_with_help(&keyword.describe(self.names), Some(help));
+            self.advance();
+        }
+        self.expect(keyword)
+    }
+
+    fn extern_block(&mut self) -> Option<ExternBlock> {
+        let start = self.peek().span;
+        if !self.block_keyword(TokenKind::Extern) {
+            return None;
+        }
         match self.peek().kind {
             TokenKind::Str(abi) if self.names.get(abi) == "C" => _ = self.advance(),
             found => {
@@ -38,33 +71,101 @@ impl Parser<'_> {
                 }
             }
         }
+        let fns = self.functions(Container::Extern);
+        Some(ExternBlock { fns, span: self.span_from(start) })
+    }
+
+    fn impl_block(&mut self) -> Option<ImplItem> {
+        let start = self.peek().span;
+        if !self.block_keyword(TokenKind::Impl) {
+            return None;
+        }
+        let ty = self.ty();
+        if !self.at(TokenKind::LeftBrace) {
+            self.unexpected("`{`");
+            self.skip_to_brace();
+        }
+        let fns = self.functions(Container::Impl);
+        Some(ImplItem { ty, fns, span: self.span_from(start) })
+    }
+
+    /// Reads the functions between the braces of an `impl` or `extern` block.
+    fn functions(&mut self, container: Container) -> Vec<FnItem> {
         let mut fns = Vec::new();
         let open = self.position;
-        if self.expect(TokenKind::LeftBrace) {
-            loop {
-                let start = self.position;
-                match self.peek().kind {
-                    TokenKind::Fn | TokenKind::Pub => match self.function(true) {
-                        Some(function) => fns.push(function),
-                        None => self.skip_statement(),
-                    },
-                    kind if ends_statements(kind) || self.partner(open).is_none() => break,
-                    _ => {
-                        self.unexpected("`fn` or `}`");
-                        // `skip_statement` stays at a `let` that starts a line.
-                        self.skip_token();
-                        self.skip_statement();
-                    }
-                }
-                debug_assert!(self.position > start, "the parser is stuck at token {start}");
-            }
-            self.close(open, "`fn` or `}`");
+        if !self.expect(TokenKind::LeftBrace) {
+            return fns;
         }
-        ExternBlock { fns, span: self.span_from(start) }
+        loop {
+            let start = self.position;
+            match self.peek().kind {
+                TokenKind::Fn | TokenKind::Pub => match self.function(container) {
+                    Some(function) => fns.push(function),
+                    None => self.skip_statement(),
+                },
+                TokenKind::RightBrace | TokenKind::Eof => break,
+                _ if self.partner(open).is_none() => break,
+                _ => {
+                    self.unexpected("`fn` or `}`");
+                    // `skip_statement` stays at a `let` that starts a line.
+                    self.skip_token();
+                    self.skip_statement();
+                }
+            }
+            debug_assert!(self.position > start, "the parser is stuck at token {start}");
+        }
+        self.close(open, "`fn` or `}`");
+        fns
+    }
+
+    /// Reads a struct, or returns `None` when it has no name.
+    fn structure(&mut self) -> Option<StructItem> {
+        let start = self.peek().span;
+        let is_pub = self.eat(TokenKind::Pub);
+        self.expect(TokenKind::Struct);
+        let name = self.name("a struct name")?;
+        let errors_before = self.recovery.count;
+        let open = self.position;
+        let (shape, fields) = match self.peek().kind {
+            TokenKind::LeftBrace => {
+                self.advance();
+                (Shape::Named, self.list(open, "a field", starts_field, Self::field))
+            }
+            TokenKind::LeftParen => {
+                self.advance();
+                let fields = self.list(open, "a type", starts_tuple_field, Self::tuple_field);
+                self.end_statement();
+                (Shape::Tuple, fields.into_iter().map(Some).collect())
+            }
+            _ => {
+                self.end_statement();
+                (Shape::Unit, Vec::new())
+            }
+        };
+        let fields = fields.into_iter().flatten().collect();
+        let is_broken = self.recovery.count > errors_before;
+        Some(StructItem { is_pub, name, shape, fields, is_broken, span: self.span_from(start) })
+    }
+
+    /// Reads a field, or returns `None` when its name is a keyword.
+    fn field(&mut self) -> Option<FieldItem> {
+        let is_pub = self.eat(TokenKind::Pub);
+        let name = self.name("a field name");
+        if name.is_none() {
+            self.advance();
+        }
+        self.expect(TokenKind::Colon);
+        let ty = self.ty();
+        name.map(|name| FieldItem { is_pub, name: Some(name), ty })
+    }
+
+    fn tuple_field(&mut self) -> FieldItem {
+        let is_pub = self.eat(TokenKind::Pub);
+        FieldItem { is_pub, name: None, ty: self.ty() }
     }
 
     /// Reads a function, or returns `None` when it has no name.
-    fn function(&mut self, is_extern: bool) -> Option<FnItem> {
+    fn function(&mut self, container: Container) -> Option<FnItem> {
         let start = self.peek().span;
         let is_pub = self.eat(TokenKind::Pub);
         if !self.expect(TokenKind::Fn) {
@@ -74,17 +175,27 @@ impl Parser<'_> {
 
         let errors_before = self.recovery.count;
         let open = self.position;
+        let mut receiver = None;
         let params = if self.expect(TokenKind::LeftParen) {
-            self.list(open, "a parameter", starts_param, Self::param).into_iter().flatten().collect()
+            let first = self.position;
+            let read = |parser: &mut Self| {
+                let Some(kind) = parser.at_receiver() else { return parser.param() };
+                let is_first = parser.position == first;
+                let found = parser.receiver(kind, container, is_first);
+                receiver = receiver.or(found);
+                None
+            };
+            self.list(open, "a parameter", starts_param, read).into_iter().flatten().collect()
         } else {
             Vec::new()
         };
+        let is_extern = container == Container::Extern;
         let ret = self.result(is_extern);
         let signature_is_broken = self.recovery.count > errors_before;
 
         let body = if is_extern { self.no_body() } else { Some(self.body()) };
         let span = self.span_from(start);
-        Some(FnItem { is_pub, name, params, ret, body, signature_is_broken, span })
+        Some(FnItem { is_pub, name, receiver, params, ret, body, signature_is_broken, span })
     }
 
     /// Reads `->` and the type after it, if there are any. Without the arrow, reports that and still uses the type.
@@ -134,9 +245,60 @@ impl Parser<'_> {
         None
     }
 
+    /// The kind of `self` that is next, if there is one, and the number of its tokens. `&self` is one too, so
+    /// that it can be explained.
+    fn at_receiver(&self) -> Option<(ReceiverKind, usize)> {
+        use TokenKind::*;
+        let mut kinds = self.tokens[self.position..].iter().map(|token| token.kind);
+        let next = [kinds.next(), kinds.next(), kinds.next(), kinds.next()];
+        let (kind, length) = match next {
+            [Some(SelfValue), ..] => (ReceiverKind::Value, 1),
+            [Some(Star | And), Some(SelfValue), ..] => (ReceiverKind::Pointer { mutable: true }, 2),
+            [Some(Star), Some(Const), Some(SelfValue), ..] => (ReceiverKind::Pointer { mutable: false }, 3),
+            [Some(And), Some(Mut), Some(SelfValue), ..] => (ReceiverKind::Pointer { mutable: true }, 3),
+            _ => return None,
+        };
+        // With a type after it, this is a parameter with a name that doesn't work.
+        let has_type = self.tokens.get(self.position + length).is_some_and(|token| token.kind == Colon);
+        (!has_type).then_some((kind, length))
+    }
+
+    /// Reads a `self` found by `at_receiver`, and reports one that can't be here.
+    fn receiver(
+        &mut self,
+        (kind, length): (ReceiverKind, usize),
+        container: Container,
+        is_first: bool,
+    ) -> Option<Receiver> {
+        let start = self.peek();
+        self.position += length;
+        let span = self.span_from(start.span);
+        let (message, help) = match container {
+            Container::File => (
+                "only a function in an `impl` block can have a `self`",
+                "put the function in an `impl` block, or give the parameter a name and a type",
+            ),
+            Container::Extern => ("a C function can't have a `self`", "give the parameter a name and a type"),
+            Container::Impl if !is_first => {
+                ("`self` must be the first parameter", "write it before the other parameters")
+            }
+            Container::Impl if start.kind == TokenKind::And => (
+                "Crust has pointers instead of references",
+                "write `*self` to change the value, or `*const self` to only read it",
+            ),
+            Container::Impl => return Some(Receiver { id: self.node(), kind, span }),
+        };
+        self.report(span, message, help);
+        None
+    }
+
     /// Reads a parameter, or returns `None` when its name is a keyword.
     fn param(&mut self) -> Option<Param> {
         let id = self.node();
+        if self.at(TokenKind::SelfValue) {
+            let help = "write `self`, `*self` or `*const self`, without a type";
+            self.unexpected_with_help("a parameter name", Some(help));
+        }
         let name = self.name_or_underscore("a parameter name");
         if name.is_none() {
             self.advance();
@@ -156,14 +318,17 @@ impl Parser<'_> {
         starts: impl Fn(TokenKind) -> bool,
         mut item: impl FnMut(&mut Self) -> T,
     ) -> Vec<T> {
+        let close = closing(self.tokens[open].kind).describe(self.names);
+        // Whatever is around the brackets, a `{` inside them can start a struct literal.
+        let in_condition = std::mem::take(&mut self.in_condition);
         let mut items = Vec::new();
-        let mut expected = format!("{what} or `)`");
+        let mut expected = format!("{what} or {close}");
         while starts(self.peek().kind) {
             items.push(item(self));
             if self.eat(TokenKind::Comma) {
                 continue;
             }
-            expected = "`,` or `)`".into();
+            expected = format!("`,` or {close}");
             let is_forgotten_comma = starts(self.peek().kind) && !self.has_error_here();
             if !is_forgotten_comma || self.partner(open).is_none() {
                 break;
@@ -171,12 +336,29 @@ impl Parser<'_> {
             self.unexpected(&expected);
         }
         self.close(open, &expected);
+        self.in_condition = in_condition;
         items
+    }
+
+    /// Whether the list that has just been read has a `,` after its last item.
+    pub(super) fn ended_with_comma(&self) -> bool {
+        self.position >= 2 && self.tokens[self.position - 2].kind == TokenKind::Comma
     }
 }
 
-/// Whether this token can start a parameter. Keywords do, because they are probably meant as names.
+/// Whether this token can start a parameter. Keywords do, because they are probably meant as names, and so do
+/// `*self` and `&self`.
 fn starts_param(kind: TokenKind) -> bool {
-    let is_name = matches!(kind, TokenKind::Ident(_) | TokenKind::Underscore);
-    is_name || (kind.keyword().is_some() && kind != TokenKind::Mut && !ends_statements(kind))
+    use TokenKind::*;
+    matches!(kind, Underscore | Star | And) || (starts_field(kind) && !matches!(kind, Mut | Pub))
+}
+
+/// Whether this token can start a field with a name. Keywords do here too.
+fn starts_field(kind: TokenKind) -> bool {
+    let is_keyword = kind.keyword().is_some() && !ends_statements(kind);
+    matches!(kind, TokenKind::Ident(_) | TokenKind::Pub) || is_keyword
+}
+
+fn starts_tuple_field(kind: TokenKind) -> bool {
+    starts_type(kind) || kind == TokenKind::Pub
 }

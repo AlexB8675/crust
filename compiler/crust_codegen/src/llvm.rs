@@ -138,6 +138,14 @@ fn create_machine(options: &Options) -> Result<LLVMTargetMachineRef, CodegenErro
     Ok(machine)
 }
 
+/// The number of an attribute.
+fn attribute_kind(name: &str) -> u32 {
+    // SAFETY: LLVM only reads the name.
+    let kind = unsafe { LLVMGetEnumAttributeKindForName(name.as_ptr().cast(), name.len()) };
+    debug_assert_ne!(kind, 0, "LLVM has no attribute `{name}`");
+    kind
+}
+
 impl Session {
     pub fn new(options: &Options) -> Result<Self, CodegenError> {
         let machine = create_machine(options)?;
@@ -180,6 +188,17 @@ impl Session {
     pub fn void_type(&self) -> Type {
         // SAFETY: the context is alive.
         Type(unsafe { LLVMVoidTypeInContext(self.context) })
+    }
+
+    /// Memory for `size` bytes, whatever they stand for.
+    pub fn bytes_type(&self, size: u64) -> Type {
+        // SAFETY: the context is alive.
+        Type(unsafe { LLVMArrayType2(LLVMInt8TypeInContext(self.context), size) })
+    }
+
+    pub fn pair_type(&self, first: Type, second: Type) -> Type {
+        // SAFETY: both types belong to this session, and LLVM only reads the list.
+        Type(unsafe { LLVMStructTypeInContext(self.context, [first.0, second.0].as_mut_ptr(), 2, 0) })
     }
 
     pub fn type_of(&self, value: Value) -> Type {
@@ -265,18 +284,26 @@ impl Session {
     }
 
     pub fn add_attribute(&self, function: Function, place: AttributePlace, name: &str, value: u64) {
+        // SAFETY: the context is alive, and the kind is one that LLVM knows.
+        let attribute = unsafe { LLVMCreateEnumAttribute(self.context, attribute_kind(name), value) };
+        self.attach(function, place, attribute);
+    }
+
+    /// Adds an attribute that says something about memory for a value of this type.
+    pub fn add_type_attribute(&self, function: Function, place: AttributePlace, name: &str, ty: Type) {
+        // SAFETY: the type belongs to this session, and the kind is one that LLVM knows.
+        let attribute = unsafe { LLVMCreateTypeAttribute(self.context, attribute_kind(name), ty.0) };
+        self.attach(function, place, attribute);
+    }
+
+    fn attach(&self, function: Function, place: AttributePlace, attribute: LLVMAttributeRef) {
         let index = match place {
             AttributePlace::Function => LLVMAttributeFunctionIndex,
             AttributePlace::Return => LLVMAttributeReturnIndex,
             AttributePlace::Param(index) => index as u32 + 1,
         };
-        // SAFETY: LLVM only reads the name, and the function belongs to this session.
-        unsafe {
-            let kind = LLVMGetEnumAttributeKindForName(name.as_ptr().cast(), name.len());
-            debug_assert_ne!(kind, 0, "LLVM has no attribute `{name}`");
-            let attribute = LLVMCreateEnumAttribute(self.context, kind, value);
-            LLVMAddAttributeAtIndex(function.value, index, attribute);
-        }
+        // SAFETY: the function and the attribute belong to this session.
+        unsafe { LLVMAddAttributeAtIndex(function.value, index, attribute) };
     }
 
     pub fn param(&self, function: Function, index: usize) -> Value {
@@ -327,9 +354,28 @@ impl Session {
     // Instructions
 
     /// Reserves memory for one value until the function returns.
-    pub fn allocate(&self, ty: Type) -> Value {
-        // SAFETY: the type belongs to this session.
-        Value(unsafe { LLVMBuildAlloca(self.builder, ty.0, NO_NAME) })
+    pub fn allocate(&self, ty: Type, align: u64) -> Value {
+        // SAFETY: the type belongs to this session, and `align` is the alignment of some type, so it is a power
+        // of two.
+        Value(unsafe {
+            let memory = LLVMBuildAlloca(self.builder, ty.0, NO_NAME);
+            LLVMSetAlignment(memory, align as u32);
+            memory
+        })
+    }
+
+    /// Like `allocate`, but at the start of `block`, whatever is being built at the moment. That must be the
+    /// first block of the function, so that the memory is reserved only once.
+    pub fn allocate_at_start(&self, block: Block, ty: Type, align: u64) -> Value {
+        // SAFETY: the block belongs to this session, and has at least the jump at its end. The builder is always
+        // in a block while a function is generated.
+        unsafe {
+            let current = LLVMGetInsertBlock(self.builder);
+            LLVMPositionBuilderBefore(self.builder, LLVMGetFirstInstruction(block.0));
+            let memory = self.allocate(ty, align);
+            LLVMPositionBuilderAtEnd(self.builder, current);
+            memory
+        }
     }
 
     pub fn load(&self, ty: Type, from: Value) -> Value {
@@ -342,12 +388,51 @@ impl Session {
         unsafe { LLVMBuildStore(self.builder, value.0, to.0) };
     }
 
+    /// Tells LLVM that memory from `allocate` is needed from here on, so that others can share its place before.
+    pub fn start_lifetime(&self, memory: Value) {
+        self.call(self.intrinsic("llvm.lifetime.start", &[self.pointer_type()]), &[memory]);
+    }
+
+    /// Tells LLVM that memory from `allocate` isn't needed any more.
+    pub fn end_lifetime(&self, memory: Value) {
+        self.call(self.intrinsic("llvm.lifetime.end", &[self.pointer_type()]), &[memory]);
+    }
+
+    /// Copies `size` bytes to other memory with the same alignment. The two places must not overlap.
+    pub fn copy(&self, from: Value, to: Value, size: u64, align: u64) {
+        let (size, align) = (self.int(self.int_type(64), size.into(), false), align as u32);
+        // SAFETY: all values belong to this session, and `align` is a power of two.
+        unsafe { LLVMBuildMemCpy(self.builder, to.0, align, from.0, align, size.0) };
+    }
+
+    /// Like `copy`, but the two places may overlap.
+    pub fn copy_overlapping(&self, from: Value, to: Value, size: u64, align: u64) {
+        let (size, align) = (self.int(self.int_type(64), size.into(), false), align as u32);
+        // SAFETY: all values belong to this session, and `align` is a power of two.
+        unsafe { LLVMBuildMemMove(self.builder, to.0, align, from.0, align, size.0) };
+    }
+
     /// Moves a pointer by `count` values of `size` bytes, without leaving the memory it points into.
     pub fn offset(&self, pointer: Value, size: u64, count: Value) -> Value {
         // SAFETY: both values belong to this session, and LLVM only reads the list of the one index.
         Value(unsafe {
-            let bytes = LLVMArrayType2(LLVMInt8TypeInContext(self.context), size);
+            let bytes = self.bytes_type(size).0;
             LLVMBuildInBoundsGEP2(self.builder, bytes, pointer.0, [count.0].as_mut_ptr(), 1, NO_NAME)
+        })
+    }
+
+    /// The address of a part, this many bytes after the start of the whole. `exists` promises that the pointer
+    /// leads to a whole value.
+    pub fn part(&self, pointer: Value, offset: u64, exists: bool) -> Value {
+        if offset == 0 {
+            return pointer;
+        }
+        let flags = if exists { LLVMGEPFlagInBounds | LLVMGEPFlagNUW } else { 0 };
+        let offset = self.int(self.int_type(64), offset.into(), false);
+        // SAFETY: both values belong to this session, and LLVM only reads the list of the one index.
+        Value(unsafe {
+            let (byte, index) = (self.int_type(8).0, [offset.0].as_mut_ptr());
+            LLVMBuildGEPWithNoWrapFlags(self.builder, byte, pointer.0, index, 1, NO_NAME, flags)
         })
     }
 
@@ -364,6 +449,16 @@ impl Session {
     pub fn extract(&self, value: Value, index: u32) -> Value {
         // SAFETY: the value belongs to this session.
         Value(unsafe { LLVMBuildExtractValue(self.builder, value.0, index, NO_NAME) })
+    }
+
+    /// A value that has two fields.
+    pub fn pair(&self, first: Value, second: Value) -> Value {
+        let ty = self.pair_type(self.type_of(first), self.type_of(second));
+        // SAFETY: the type and both values belong to this session.
+        Value(unsafe {
+            let half = LLVMBuildInsertValue(self.builder, LLVMGetPoison(ty.0), first.0, 0, NO_NAME);
+            LLVMBuildInsertValue(self.builder, half, second.0, 1, NO_NAME)
+        })
     }
 
     pub fn binary(&self, op: LLVMOpcode, left: Value, right: Value) -> Value {

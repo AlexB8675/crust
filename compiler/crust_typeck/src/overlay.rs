@@ -2,9 +2,10 @@
 //!
 //! Checking a function only reads the shared [`Types`], so functions don't depend on each other.
 
+use crust_resolve::AdtId;
 use crust_source::Id;
 
-use crate::types::{ListId, Table, Type, TypeId, TypeStore, Types, VariableId};
+use crate::types::{Adt, ListId, Table, Type, TypeId, TypeStore, Types, VariableId};
 
 /// Reads a shared `Types` and keeps new types to itself. Its ids start where the shared ones end.
 pub(crate) struct Overlay<'a> {
@@ -97,6 +98,10 @@ impl TypeStore for Overlay<'_> {
             Some(index) => &self.added.lists[index],
             None => self.base.list(id),
         }
+    }
+
+    fn adt(&self, id: AdtId) -> &Adt {
+        self.base.adt(id)
     }
 
     fn intern_list(&mut self, items: &[TypeId]) -> ListId {

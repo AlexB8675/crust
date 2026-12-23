@@ -12,7 +12,7 @@ pub fn print_graph(program: &Program, types: &Types, names: &Interner) -> String
     let mut out = String::from("digraph program {\n    node [shape=box, fontname=monospace];\n");
     for function in program.fns.iter() {
         let Some(body) = &function.body else { continue };
-        let name = names.get(function.name.name);
+        let name = function.full_name(names);
         out += &format!("    subgraph \"cluster_{name}\" {{\n        label=\"{name}\";\n");
         for (id, block) in body.blocks.iter_enumerated() {
             let from = id.index();

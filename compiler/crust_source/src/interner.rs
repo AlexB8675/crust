@@ -24,7 +24,7 @@ macro_rules! known_names {
 }
 
 known_names! {
-    UNDERSCORE "_"
+    UNDERSCORE "_" SELF_VALUE "self" SELF_TYPE "Self"
 }
 
 pub struct Interner {

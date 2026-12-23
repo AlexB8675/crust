@@ -9,8 +9,9 @@ basic forms. It is still a tree and still close to the source, which suits type 
 
 | Type | What it is |
 |---|---|
-| `Program` | Every function, indexed by `FnId`, and which one is `main`. |
-| `Function` | Name, parameters, return type and body. `extern` functions have no body. |
+| `Program` | Every function and struct, indexed by `FnId` and `AdtId`, and which function is `main`. |
+| `Adt`, `Variant`, `Field` | A struct has one variant, which has the fields. |
+| `Function` | Name, the struct it belongs to, parameters, return type and body. `extern` functions have no body. `self` is an ordinary first parameter. |
 | `Body` | One function's variables and expressions, each in its own array. |
 | `Expr`, `ExprId` | An expression, and its index in the body. Expressions refer to each other by id. |
 | `TypeRef`, `TypeRefId` | A type written in the source, and its index in `Program::types`. Those inside a type come before it. |
@@ -28,18 +29,30 @@ Statements are expressions too: a `let` is `ExprKind::Let`, and a `;` moves an e
 | `a \|\| b` | `if a { true } else { b }` |
 | `if a { … } else if b { … }` | `if a { … } else { if b { … } }` |
 | `1f32` | the float `1.0f32` |
+| `P { y: 1, x: 2 }`, `Meters(1.5)` | `Construct`, with the number of each field, in the order of the source |
+| `P { x }` | `P { x: x }` |
+| `Self` | the struct of the `impl` block |
+| `*const self` | a parameter called `self` with the type `*const Self` |
 
-It also reports two mistakes: `break` or `continue` outside the body of a loop (E0203), and assigning to
-something other than a place (E0100). A place is a variable, `*p` or `p[i]`. A `break` in the condition of a `while` belongs to no loop.
+It also reports mistakes that need no types:
+
+- `break` or `continue` outside the body of a loop (E0203). A `break` in the condition of a `while` belongs to
+  no loop.
+- Assigning to something other than a place (E0100). A place is a variable, `*p`, `p[i]` or `a.b`.
+- A struct literal with a field that is missing or given twice (E0314) or that doesn't exist (E0311), and a
+  tuple struct with the wrong number of values (E0301).
+
+What `a.b`, `a.b()` and `Point::new` refer to depends on types, so those stay names until type checking.
 
 ## Invariants
 
 `verify` checks these after lowering, in debug builds of the compiler and in every test:
 
-- Every id refers to something that exists.
+- Every id refers to something that exists. Fields are listed once each, and all of them, in a `Construct`.
 - Every expression has exactly one parent. The root of the body has none.
 - `Break` and `Continue` are inside a `Loop`.
-- The left side of an assignment is a `Local`, `Deref` or `Index`, or an `Error` that was already reported.
+- The left side of an assignment is a `Local`, `Deref`, `Index` or `Field`, or an `Error` that was already
+  reported.
 
 Also, the branches of an `If` are blocks, except when it stands for `&&` or `||`.
 

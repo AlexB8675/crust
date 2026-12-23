@@ -9,15 +9,16 @@ use std::ops::Range;
 
 use crust_diagnostics::{Code, Diagnostic, Diagnostics};
 use crust_source::{Id, IdVec, Interner, Span};
+use crust_typeck::{Type, Types, VariableKind, change_of_immutable};
 use rustc_hash::FxHashSet;
 
 use crate::BitSet;
 use crate::mir::*;
 
 /// Reports E0303 and E0307. Runs before [`simplify`](crate::simplify), which removes the marks it reads.
-pub fn check_initialized(program: &Program, names: &Interner, out: &mut Diagnostics) {
+pub fn check_initialized(program: &Program, types: &Types, names: &Interner, out: &mut Diagnostics) {
     for body in program.fns.iter().filter_map(|function| function.body.as_ref()) {
-        let mut checker = Checker::new(body, names);
+        let mut checker = Checker::new(body, types, names);
         let mut entries = Entries::default();
         while checker.next_group() {
             checker.analyze(&mut entries);
@@ -49,6 +50,7 @@ impl State {
 
 struct Checker<'a> {
     body: &'a Body,
+    types: &'a Types,
     names: &'a Interner,
     /// Counts the variables declared without a value. All other slots have `None`.
     tracked: IdVec<Slot, Option<usize>>,
@@ -62,7 +64,7 @@ struct Checker<'a> {
 }
 
 impl<'a> Checker<'a> {
-    fn new(body: &'a Body, names: &'a Interner) -> Self {
+    fn new(body: &'a Body, types: &'a Types, names: &'a Interner) -> Self {
         let mut tracked: IdVec<_, _> = body.slots.iter().map(|_| None).collect();
         let mut declared_in = Vec::new();
         for (id, block) in body.blocks.iter_enumerated() {
@@ -78,7 +80,7 @@ impl<'a> Checker<'a> {
         for (position, block) in order.iter().enumerate() {
             positions[*block] = position;
         }
-        Self { body, names, tracked, declared_in, group: None, order, positions }
+        Self { body, types, names, tracked, declared_in, group: None, order, positions }
     }
 
     /// Goes on to the next group of variables, unless there are none left.
@@ -209,15 +211,12 @@ impl<'a> Checker<'a> {
         } else {
             format!("`{name}` might already have a value here, and can't be changed")
         };
-        let error = Diagnostic::error(Code::E0307, span, message).label("changed here");
-        let is_parameter = slot.index() <= self.body.param_count as usize;
-        Some(if is_parameter {
-            error
-                .also(declared.span, "a parameter")
-                .help(format!("copy it first: `let mut {name} = {name};`"))
+        let kind = if slot.index() <= self.body.param_count as usize {
+            VariableKind::Parameter { is_pointer: matches!(self.types.get(decl.ty), Type::Pointer { .. }) }
         } else {
-            error.also(declared.span, "declared here without `mut`").help(format!("write `let mut {name}`"))
-        })
+            VariableKind::Local
+        };
+        Some(change_of_immutable(message, span, "changed here", declared, kind, self.names))
     }
 }
 
@@ -302,6 +301,15 @@ mod tests {
             ("fn f(p: *i32) { *p = 1; p[1] = 2; }", vec![]),
             ("fn f(p: **i32) { *p = *p + 1; }", vec![]),
             ("fn f() { let mut x: i32; x = 1; let p = &x; *p = 2; }", vec![]),
+            ("fn f() { let t: (i32, i32); t.0; }", vec![E0303]),
+            ("fn f() { let t: ((i32, i32), i32); t.0.1; }", vec![E0303]),
+            ("fn f() { let mut t: (i32, i32); t.0 = 1; }", vec![E0303]),
+            ("fn f() { let mut t: (i32, i32); t.0 += 1; }", vec![E0303]),
+            ("fn f() { let t: (i32, i32); &t.0; }", vec![E0303]),
+            ("fn f() { let p: *(i32, i32); p.0 = 1; }", vec![E0303]),
+            ("fn f() { let mut t: (i32, i32); t = (1, 2); t.0 = 3; t.1; }", vec![]),
+            ("fn f() { let t: (i32, i32); t = (1, 2); let u = (t, 3); u.0.1; }", vec![]),
+            ("fn f() { let t: (i32, i32); t = (1, 2); t = (3, 4); }", vec![E0307]),
         ] {
             assert_eq!(codes(source), want, "{source}");
         }
@@ -339,6 +347,31 @@ mod tests {
     }
 
     #[test]
+    fn methods_need_a_value() {
+        let items =
+            "struct P { x: i32 } impl P { fn get(self) -> i32 { self.x } fn grow(*self) { self.x += 1; }
+            fn see(*const self) { } }";
+        for (body, want) in [
+            ("let p: P; p.get();", vec![E0303]),
+            ("let mut p: P; p.grow();", vec![E0303]),
+            ("let p: P; p.see();", vec![E0303]),
+            ("let p: *P; p.grow();", vec![E0303]),
+            ("let p: P; p = P { x: 1 }; p.see(); p.get();", vec![]),
+        ] {
+            assert_eq!(codes(&format!("{items} fn f() {{ {body} }}")), want, "{body}");
+        }
+    }
+
+    #[test]
+    fn changing_self() {
+        let by_value = error("struct P { x: i32 } impl P { fn f(self) { self = P { x: 1 }; } }");
+        let copy = "copy it first: `let mut copy = self;`";
+        assert_eq!(by_value.help, Some(format!("write `*self` to change the value itself, or {copy}")));
+        let pointer = error("struct P { x: i32 } impl P { fn f(*self, other: *P) { self = other; } }");
+        assert_eq!(pointer.help.as_deref(), Some(copy));
+    }
+
+    #[test]
     fn large_functions_are_fast() {
         let mut source = String::from("fn f(a: bool) {");
         for index in 0..3_000 {
@@ -364,7 +397,7 @@ mod tests {
         assert!(bytes < 50_000_000, "{bytes} bytes");
         let mut out = Diagnostics::default();
         let start = std::time::Instant::now();
-        check_initialized(&built.program, &built.names, &mut out);
+        check_initialized(&built.program, &built.typed.types, &built.names, &mut out);
         assert!(start.elapsed().as_secs() < 5, "took {:?}", start.elapsed());
         assert_eq!(out.into_sorted().len(), 2);
     }

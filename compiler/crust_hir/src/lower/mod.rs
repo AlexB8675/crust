@@ -1,44 +1,57 @@
 //! Turns the syntax tree into HIR.
 
+mod structs;
+mod types;
+
 use crust_diagnostics::{Code, Diagnostic, Diagnostics};
 use crust_expand::Expanded;
-use crust_resolve::{PrimitiveType, Resolution, Resolutions, functions, primitive};
-use crust_source::{IdVec, Interner, Span, Symbol};
-use crust_syntax::ast::{self, FnItem, NodeId, Stmt, TypeExpr};
+use crust_resolve::{
+    AdtId, Container, PrimitiveType, Resolution, Resolutions, Suggester, functions, primitive,
+};
+use crust_source::{IdVec, Ident, Interner, Span, Symbol};
+use crust_syntax::ast::{self, FnItem, NodeId, Receiver, ReceiverKind, Stmt, TypeExpr};
 use rustc_hash::FxHashMap;
 
 use crate::hir::*;
+use types::{Adts, TypeLowerer};
 
-/// Lowers every function of a file.
+/// Lowers every struct and function of a file.
 pub fn lower(
     expanded: &Expanded,
     resolutions: &Resolutions,
     names: &Interner,
     out: &mut Diagnostics,
 ) -> Program {
-    let (mut fns, mut types) = (IdVec::new(), IdVec::new());
-    for (function, is_extern) in functions(&expanded.file) {
+    let mut types = TypeLowerer { resolutions, names, refs: IdVec::new() };
+    let adts = Adts::lower(&expanded.file, &mut types);
+    let mut suggester = Suggester::default();
+    let mut fns = IdVec::new();
+    for (function, container) in functions(&expanded.file) {
         let lowerer = Lowerer {
             resolutions,
             names,
             out,
             types: &mut types,
+            adts: &adts,
+            suggester: &mut suggester,
             locals: IdVec::new(),
             exprs: IdVec::new(),
             local_ids: FxHashMap::default(),
             in_loop: false,
         };
-        fns.push(lowerer.function(function, is_extern));
+        fns.push(lowerer.function(function, container));
     }
-    Program { fns, types, main: resolutions.main }
+    Program { fns, adts: adts.all, types: types.refs, main: resolutions.main }
 }
 
 /// Lowers one function.
-struct Lowerer<'a> {
+struct Lowerer<'a, 'p> {
     resolutions: &'a Resolutions,
     names: &'a Interner,
     out: &'a mut Diagnostics,
-    types: &'a mut IdVec<TypeRefId, TypeRef>,
+    types: &'a mut TypeLowerer<'p>,
+    adts: &'a Adts,
+    suggester: &'a mut Suggester,
     locals: IdVec<LocalId, Local>,
     exprs: IdVec<ExprId, Expr>,
     /// The local that each `let` and parameter became.
@@ -46,18 +59,54 @@ struct Lowerer<'a> {
     in_loop: bool,
 }
 
-impl Lowerer<'_> {
-    fn function(mut self, function: &FnItem, is_extern: bool) -> Function {
-        let mut params = Vec::with_capacity(function.params.len());
+impl Lowerer<'_, '_> {
+    fn function(mut self, function: &FnItem, container: Container) -> Function {
+        let owner = match container {
+            Container::Impl(block) => match block.ty {
+                TypeExpr::Name { id, .. } => self.types.adt(id),
+                _ => None,
+            },
+            Container::File | Container::Extern => None,
+        };
+        let mut params = Vec::with_capacity(function.params.len() + 1);
+        if let Some(receiver) = function.receiver {
+            let name = Ident { name: Symbol::SELF_VALUE, span: receiver.span };
+            let ty = self.receiver_type(receiver, owner);
+            params.push((name, ty));
+            self.local(receiver.id, Local { name, mutable: false, ty: Some(ty) });
+        }
         for param in &function.params {
-            let ty = self.ty(&param.ty);
+            let ty = self.types.ty(&param.ty);
             params.push((param.name, ty));
             self.local(param.id, Local { name: param.name, mutable: false, ty: Some(ty) });
         }
-        let ret = function.ret.as_ref().map(|ty| self.ty(ty));
+        let ret = function.ret.as_ref().map(|ty| self.types.ty(ty));
         let root = function.body.as_ref().map(|body| self.block(body));
         let body = root.map(|root| Body { locals: self.locals, exprs: self.exprs, root });
-        Function { name: function.name, is_extern, params, ret, body, span: function.span }
+        Function {
+            name: function.name,
+            owner,
+            is_extern: matches!(container, Container::Extern),
+            has_receiver: function.receiver.is_some(),
+            is_broken: function.signature_is_broken,
+            params,
+            ret,
+            body,
+            span: function.span,
+        }
+    }
+
+    /// The type of `self`, `*self` or `*const self`.
+    fn receiver_type(&mut self, receiver: Receiver, owner: Option<AdtId>) -> TypeRefId {
+        let span = receiver.span;
+        let kind = owner.map_or(TypeRefKind::Error, TypeRefKind::Adt);
+        let ty = self.types.refs.push(TypeRef { kind, span });
+        match receiver.kind {
+            ReceiverKind::Value => ty,
+            ReceiverKind::Pointer { mutable } => {
+                self.types.refs.push(TypeRef { kind: TypeRefKind::Pointer { mutable, to: ty }, span })
+            }
+        }
     }
 
     fn push(&mut self, kind: ExprKind, span: Span) -> ExprId {
@@ -68,21 +117,6 @@ impl Lowerer<'_> {
         let id = self.locals.push(local);
         self.local_ids.insert(node, id);
         id
-    }
-
-    fn ty(&mut self, ty: &TypeExpr) -> TypeRefId {
-        let kind = match ty {
-            // An unknown type was reported when names were resolved.
-            TypeExpr::Name(name) => {
-                primitive(self.names.get(name.name)).map_or(TypeRefKind::Error, TypeRefKind::Primitive)
-            }
-            TypeExpr::Unit(_) => TypeRefKind::Unit,
-            TypeExpr::Pointer { mutable, to, .. } => {
-                TypeRefKind::Pointer { mutable: *mutable, to: self.ty(to) }
-            }
-            TypeExpr::Error(_) => TypeRefKind::Error,
-        };
-        self.types.push(TypeRef { kind, span: ty.span() })
     }
 
     fn suffix(&self, suffix: Option<Symbol>) -> Option<PrimitiveType> {
@@ -101,7 +135,7 @@ impl Lowerer<'_> {
             Stmt::Let { id, mutable, name, ty, init, span } => {
                 // The value comes first, because it can't see the new variable.
                 let init = init.as_ref().map(|init| self.expr(init));
-                let ty = ty.as_ref().map(|ty| self.ty(ty));
+                let ty = ty.as_ref().map(|ty| self.types.ty(ty));
                 let local = self.local(*id, Local { name: *name, mutable: *mutable, ty });
                 self.push(ExprKind::Let { local, init }, *span)
             }
@@ -121,11 +155,24 @@ impl Lowerer<'_> {
                 suffix: self.suffix(*suffix),
             },
             ast::ExprKind::Bool(value) => ExprKind::Bool(*value),
-            ast::ExprKind::Name(_) => self.name(expr.id),
-            ast::ExprKind::Call { callee, args } => ExprKind::Call {
-                callee: self.expr(callee),
-                args: args.iter().map(|arg| self.expr(arg)).collect(),
+            ast::ExprKind::Path(path) => self.path(expr.id, path, expr.span),
+            ast::ExprKind::Tuple(values) => ExprKind::Tuple(self.exprs(values)),
+            ast::ExprKind::StructLiteral { path, fields } => {
+                self.struct_literal(self.types.adt(expr.id), path.name, fields, expr.span)
+            }
+            ast::ExprKind::Call { callee, args } => match &callee.kind {
+                ast::ExprKind::Path(path)
+                    if path.prefix.is_empty()
+                        && let Some(adt) = self.types.adt(callee.id) =>
+                {
+                    self.tuple_struct(adt, callee, args)
+                }
+                _ => ExprKind::Call { callee: self.expr(callee), args: self.exprs(args) },
             },
+            ast::ExprKind::Field { base, name } => ExprKind::Field { base: self.expr(base), name: *name },
+            ast::ExprKind::MethodCall { base, name, args } => {
+                ExprKind::MethodCall { base: self.expr(base), name: *name, args: self.exprs(args) }
+            }
             ast::ExprKind::Unary { op, operand } => ExprKind::Unary { op: *op, operand: self.expr(operand) },
             ast::ExprKind::AddressOf(place) => ExprKind::AddressOf(self.expr(place)),
             ast::ExprKind::Deref(pointer) => ExprKind::Deref(self.expr(pointer)),
@@ -145,7 +192,9 @@ impl Lowerer<'_> {
                 let then = self.push(ExprKind::Bool(true), expr.span);
                 ExprKind::If { cond, then, otherwise: Some(self.expr(right)) }
             }
-            ast::ExprKind::Cast { value, ty } => ExprKind::Cast { value: self.expr(value), ty: self.ty(ty) },
+            ast::ExprKind::Cast { value, ty } => {
+                ExprKind::Cast { value: self.expr(value), ty: self.types.ty(ty) }
+            }
             ast::ExprKind::Assign { place, value } => {
                 ExprKind::Assign { place: self.place(place), value: self.expr(value) }
             }
@@ -167,10 +216,18 @@ impl Lowerer<'_> {
         self.push(kind, expr.span)
     }
 
-    fn name(&self, node: NodeId) -> ExprKind {
+    fn exprs(&mut self, exprs: &[ast::Expr]) -> Vec<ExprId> {
+        exprs.iter().map(|expr| self.expr(expr)).collect()
+    }
+
+    fn path(&mut self, node: NodeId, path: &ast::Path, span: Span) -> ExprKind {
+        if let Some(ty) = path.prefix.last() {
+            return ExprKind::TypeMember { ty: self.types.named(node, *ty), name: path.name };
+        }
         match self.resolutions.names[&node] {
             Resolution::Local(local) => ExprKind::Local(self.local_ids[&local]),
             Resolution::Fn(id) => ExprKind::Fn(id),
+            Resolution::Adt(id) => self.struct_name(id, span),
             Resolution::Error => ExprKind::Error,
         }
     }
@@ -188,11 +245,12 @@ impl Lowerer<'_> {
     fn place(&mut self, place: &ast::Expr) -> ExprId {
         use ast::ExprKind::*;
         let mut id = None;
-        if matches!(place.kind, Name(_) | Deref(_) | Index { .. } | Error) {
+        if matches!(place.kind, Path(_) | Deref(_) | Index { .. } | Field { .. } | Error) {
             let place = self.expr(place);
-            if !matches!(self.exprs[place].kind, ExprKind::Fn(_)) {
+            if self.exprs[place].kind.is_place() {
                 return place;
             }
+            // Only names get here, and nothing is inside them.
             self.exprs[place].kind = ExprKind::Error;
             id = Some(place);
         }

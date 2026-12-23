@@ -5,7 +5,7 @@ fn main() {
     foo(1, , 2);
 }
 
-struct Point { x: i32 }
+trait Point { x: i32 }
 
 fn (a: i32) { }
 

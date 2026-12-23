@@ -4,11 +4,13 @@ use super::{MAX_DEPTH, Parser};
 use crate::ast::TypeExpr;
 use crate::token::TokenKind;
 use crust_diagnostics::{Code, Diagnostic};
-use crust_source::Ident;
+use crust_source::{Ident, Symbol};
 
 /// Whether this token can start a type.
 pub(super) fn starts_type(kind: TokenKind) -> bool {
-    matches!(kind, TokenKind::Ident(_) | TokenKind::LeftParen | TokenKind::Star)
+    use TokenKind::*;
+    // `&` doesn't, but it gets a better error than a missing type.
+    matches!(kind, Ident(_) | SelfType | LeftParen | Star | And | AndAnd)
 }
 
 impl Parser<'_> {
@@ -27,10 +29,16 @@ impl Parser<'_> {
         let start = self.position;
         let token = self.advance();
         match token.kind {
-            TokenKind::Ident(name) => TypeExpr::Name(Ident { name, span: token.span }),
+            TokenKind::Ident(name) => self.type_name(Ident { name, span: token.span }),
+            TokenKind::SelfType => self.type_name(Ident { name: Symbol::SELF_TYPE, span: token.span }),
             TokenKind::LeftParen => {
-                self.close(start, "`)`");
-                TypeExpr::Unit(self.span_from(token.span))
+                let mut types = self.list(start, "a type", starts_type, Self::ty);
+                let span = self.span_from(token.span);
+                match types.len() {
+                    0 => TypeExpr::Unit(span),
+                    1 if !self.ended_with_comma() => types.remove(0),
+                    _ => TypeExpr::Tuple(types, span),
+                }
             }
             TokenKind::Star => {
                 let mutable = !self.eat(TokenKind::Const);
@@ -62,6 +70,10 @@ impl Parser<'_> {
                 }
             }
         }
+    }
+
+    fn type_name(&mut self, name: Ident) -> TypeExpr {
+        TypeExpr::Name { id: self.node(), name }
     }
 
     /// Reports a type that is nested too deeply, and skips the rest of it.

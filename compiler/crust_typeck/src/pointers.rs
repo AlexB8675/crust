@@ -9,9 +9,10 @@ use crate::types::{IntType, MAX_TYPE_DEPTH, Type, TypeId, TypeStore};
 /// How an expression gets to the memory it stands for.
 pub(crate) enum Access {
     Variable(LocalId),
-    /// Through the value of `pointer`.
+    /// Through `pointer`, or through the last of several pointers that start there. It points to a `to`.
     Pointer {
         pointer: ExprId,
+        to: TypeId,
         mutable: bool,
     },
     /// It is a calculated value, which only lives until its statement ends.
@@ -23,19 +24,46 @@ impl Checker<'_> {
         match self.body.exprs[place].kind {
             ExprKind::Local(local) => Access::Variable(local),
             ExprKind::Deref(pointer) | ExprKind::Index { base: pointer, .. } => {
-                // After an error the type isn't a pointer, and nothing more should be reported.
-                let mutable = self.pointer(self.type_of(pointer)).is_none_or(|(_, mutable)| mutable);
-                Access::Pointer { pointer, mutable }
+                self.access_through(pointer, 1)
+            }
+            ExprKind::Field { base, .. } => {
+                let derefs = self.adjustments.get(&base).map_or(0, |adjustment| adjustment.derefs);
+                self.access_through(base, derefs)
             }
             _ => Access::Temporary,
         }
     }
 
-    /// Reports a place that is assigned to but can't change. Variables are left to a later stage, which knows
-    /// whether this is their first value.
+    /// How to get to what `base` leads to after following this many pointers.
+    pub fn access_through(&mut self, base: ExprId, derefs: u32) -> Access {
+        if derefs == 0 {
+            return self.access(base);
+        }
+        let mut last = (self.type_of(base), true);
+        for _ in 0..derefs {
+            // After an error the type isn't a pointer, and nothing more should be reported.
+            last = self.pointer(last.0).unwrap_or((TypeId::ERROR, true));
+        }
+        let (to, mutable) = last;
+        Access::Pointer { pointer: base, to, mutable }
+    }
+
+    /// Reports a place that is assigned to but can't change. Whole variables are left to a later stage, which
+    /// knows whether this is their first value.
     pub fn check_can_change(&mut self, place: ExprId) {
-        if let Access::Pointer { pointer, mutable: false } = self.access(place) {
-            self.changed_through_const(place, pointer);
+        if matches!(self.type_of(place), TypeId::ERROR | TypeId::NEVER) {
+            return;
+        }
+        let is_variable = matches!(self.body.exprs[place].kind, ExprKind::Local(_));
+        match self.access(place) {
+            Access::Pointer { pointer, to, mutable: false } => {
+                self.changed_through_const(place, "changed here".into(), pointer, to);
+            }
+            Access::Variable(local) if !is_variable && !self.body.locals[local].mutable => {
+                self.change_of_immutable(place, "changed here".into(), local);
+            }
+            Access::Temporary => self.change_of_temporary(place),
+            Access::Pointer { .. } | Access::Variable(_) => {}
         }
     }
 
@@ -51,7 +79,12 @@ impl Checker<'_> {
             Access::Pointer { mutable, .. } => mutable,
             Access::Temporary => false,
         };
-        let ty = self.infer.types.intern(Type::Pointer { to, mutable });
+        self.nested_type(id, Type::Pointer { to, mutable })
+    }
+
+    /// Adds a type made from those of other expressions, and reports one that is too deep.
+    pub fn nested_type(&mut self, id: ExprId, ty: Type) -> TypeId {
+        let ty = self.infer.types.intern(ty);
         if self.infer.types.depth(ty) > MAX_TYPE_DEPTH {
             self.type_too_deep(self.body.exprs[id].span);
             return TypeId::ERROR;
@@ -82,6 +115,10 @@ impl Checker<'_> {
                 self.check_kept_addresses(then);
                 self.check_kept_addresses(otherwise);
             }
+            ExprKind::Tuple(ref values) => values.iter().for_each(|value| self.check_kept_addresses(*value)),
+            ExprKind::Construct { ref fields, .. } => {
+                fields.iter().for_each(|(_, value)| self.check_kept_addresses(*value));
+            }
             _ => {}
         }
     }
@@ -93,7 +130,7 @@ impl Checker<'_> {
             Look::Known(Type::Pointer { to, .. }) => to,
             Look::Known(Type::Error | Type::Never) => ty,
             Look::Open(Kind::Any | Kind::Diverging) => {
-                self.not_known_yet(pointer);
+                self.not_known_yet(pointer, "used as a pointer here", "*i32");
                 self.infer.unify(ty, TypeId::ERROR);
                 TypeId::ERROR
             }

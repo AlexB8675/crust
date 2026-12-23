@@ -10,7 +10,7 @@ use crate::token::{LONGEST_SYMBOL, Token, TokenKind};
 /// Turns a file into tokens. The last one is always [`TokenKind::Eof`].
 pub fn lex(file: FileId, sources: &SourceMap, names: &mut Interner, out: &mut Diagnostics) -> Vec<Token> {
     let (text, reported) = (sources.text(file), FxHashSet::default());
-    let mut lexer = Lexer { text, position: 0, file, names, reported, out };
+    let mut lexer = Lexer { text, position: 0, after_dot: false, file, names, reported, out };
     let mut tokens = Vec::with_capacity(lexer.text.len() / 4);
     loop {
         let crossed_line = lexer.skip_blanks();
@@ -22,6 +22,7 @@ pub fn lex(file: FileId, sources: &SourceMap, names: &mut Interner, out: &mut Di
             span: lexer.span_from(start),
             starts_line: crossed_line || tokens.is_empty(),
         });
+        lexer.after_dot = kind == TokenKind::Dot;
         if kind == TokenKind::Eof {
             return tokens;
         }
@@ -32,6 +33,8 @@ struct Lexer<'a> {
     text: &'a str,
     /// The offset of the next character to read.
     position: usize,
+    /// Whether the last token was a `.`.
+    after_dot: bool,
     file: FileId,
     names: &'a mut Interner,
     /// Names with foreign letters that have been reported. Each one gets a single error.
@@ -104,7 +107,11 @@ impl<'a> Lexer<'a> {
 
     fn token(&mut self) -> TokenKind {
         let Some(first) = self.peek() else { return TokenKind::Eof };
-        if first.is_ascii_digit() {
+        if first.is_ascii_digit() && self.after_dot {
+            // `t.0.1` has two fields, not the number 0.1.
+            let field = self.take_while(is_name_part);
+            TokenKind::Ident(self.names.intern(field))
+        } else if first.is_ascii_digit() {
             self.number()
         } else if starts_name(first) {
             self.name()
@@ -378,6 +385,14 @@ mod tests {
     #[test]
     fn a_dot_without_a_digit_is_not_part_of_the_number() {
         assert_eq!(lexed("1.abs").kinds, ["a number", "`.`", "name `abs`"]);
+    }
+
+    #[test]
+    fn numbers_after_a_dot_are_names_of_fields() {
+        assert_eq!(lexed("t.0.1").kinds, ["name `t`", "`.`", "name `0`", "`.`", "name `1`"]);
+        assert_eq!(lexed("t. 0x1f.5").kinds, ["name `t`", "`.`", "name `0x1f`", "`.`", "name `5`"]);
+        assert_eq!(lexed("1.5").kinds, ["a number"]);
+        assert_eq!(codes("t.0.1.99999999999999999999999999999999999999999999"), []);
     }
 
     #[test]

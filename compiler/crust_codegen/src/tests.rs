@@ -3,7 +3,7 @@ use crust_mir::BuildOptions;
 use crust_resolve::FnId;
 use crust_source::{Interner, SourceMap};
 use crust_syntax::PrimitiveType;
-use crust_typeck::Types;
+use crust_typeck::{Layouts, Types};
 
 use crate::Profile::{Debug, Release};
 use crate::*;
@@ -14,6 +14,7 @@ struct Compiled {
     program: crust_mir::Program,
     functions: Vec<FnId>,
     types: Types,
+    layouts: Layouts,
     names: Interner,
     sources: SourceMap,
 }
@@ -24,6 +25,7 @@ impl Compiled {
             program: &self.program,
             functions: &self.functions,
             types: &self.types,
+            layouts: &self.layouts,
             names: &self.names,
             sources: &self.sources,
         }
@@ -46,7 +48,7 @@ fn compile(source: &str, profile: Profile) -> Compiled {
     program.fns.iter_mut().filter_map(|function| function.body.as_mut()).for_each(crust_mir::simplify);
     assert_eq!(crust_mir::verify(&program, &typed.types), Ok(()));
     let functions = crust_mono::reachable(&program, program.main.unwrap());
-    Compiled { program, functions, types: typed.types, names, sources }
+    Compiled { program, functions, types: typed.types, layouts: typed.layouts, names, sources }
 }
 
 fn options(profile: Profile) -> Options {
@@ -332,4 +334,101 @@ fn the_example_in_the_documentation_is_right() {
     let start = ir.find("define internal noundef i32 @crust.add").unwrap();
     let end = start + ir[start..].find("}\n").unwrap() + 2;
     assert_eq!(blocks[3].strip_prefix("llvm\n").unwrap(), &ir[start..end], "{ir}");
+}
+
+const C: &str = "extern \"C\" { fn get() -> f64; fn put(a: f64); fn seen(p: *const f64); }";
+const V: &str = "struct V { x: f64, y: f64, z: f64 }
+    impl V {
+        fn all(a: f64) -> V { V { x: a, y: a, z: a } }
+        fn double(self) -> V { V { x: self.x * 2.0, y: self.y * 2.0, z: self.z * 2.0 } }
+    }";
+
+#[test]
+fn large_results_use_the_callers_memory() {
+    let source = format!("{C} {V} fn main() {{ let v = V::all(get()).double(); put(v.y); }}");
+    let own = "noalias noundef writable";
+    let debug = ir(&source, Debug);
+    assert_contains(
+        &debug,
+        &[
+            &format!(
+                "void @\"crust.V::all\"(ptr {own} sret([24 x i8]) align 8 dereferenceable(24) %0, double"
+            ),
+            &format!("dereferenceable(24) %0, ptr {own} align 8 dereferenceable(24) %1)"),
+            "alloca [24 x i8], align 8",
+        ],
+    );
+    assert!(!debug.contains("llvm.mem"), "every value is already where it belongs:\n{debug}");
+    let release = ir(&source, Release);
+    assert!(!release.contains("alloca"), "{release}");
+}
+
+#[test]
+fn large_arguments_are_copied_unless_nothing_else_uses_them() {
+    let source = format!("{C} {V} fn main() {{ let v = V::all(get()); v.double(); put(v.y); }}");
+    let debug = ir(&source, Debug);
+    assert_eq!(debug.matches("call void @llvm.memcpy").count(), 1, "{debug}");
+    assert_contains(&debug, &["call void @llvm.lifetime.start", "call void @llvm.lifetime.end"]);
+    assert!(!ir(&source, Release).contains("alloca"));
+}
+
+#[test]
+fn small_structs_travel_in_registers() {
+    let source = format!(
+        "{C} struct P {{ x: f64, y: f64 }} struct Meters(f64); struct Marker;
+        fn swap(p: P) -> P {{ P {{ x: p.y, y: p.x }} }}
+        fn longer(m: Meters, by: Marker, t: (Marker, (f64,))) -> Meters {{ Meters(m.0 + t.1.0) }}
+        fn flags(a: (bool, *P)) -> (*P, bool) {{ (a.1, a.0) }}
+        fn main() {{
+            let mut p = swap(P {{ x: get(), y: 1.0 }});
+            put(longer(Meters(p.x), Marker, (Marker, (p.y,))).0);
+            flags((true, &p));
+        }}"
+    );
+    assert_contains(
+        &ir(&source, Debug),
+        &[
+            "define internal noundef { double, double } @crust.swap(double noundef %0, double noundef %1)",
+            "define internal noundef double @crust.longer(double noundef %0, double noundef %1)",
+            "define internal noundef { ptr, i1 } @crust.flags(ptr noundef nonnull %0, i1 noundef %1)",
+        ],
+    );
+    assert!(!ir(&source, Release).contains("alloca double"));
+}
+
+#[test]
+fn only_memory_that_is_used_must_exist() {
+    let source = format!(
+        "{C} fn address(p: *(f64, f64)) -> *const f64 {{ &p.1 }}
+        fn read(p: *(f64, f64)) -> f64 {{ p.1 }}
+        fn main() {{ let mut t = (get(), get()); seen(address(&t)); put(read(&t)); }}"
+    );
+    let debug = ir(&source, Debug);
+    let body = |name: &str| {
+        let start = debug.find(&format!("@crust.{name}(ptr noundef nonnull %0)")).unwrap();
+        debug[start..].split('}').next().unwrap()
+    };
+    assert_contains(body("address"), &["getelementptr i8, ptr %3, i64 8"]);
+    assert_contains(body("read"), &["getelementptr inbounds nuw i8, ptr %3, i64 8"]);
+}
+
+#[test]
+fn copies_through_pointers_may_overlap() {
+    let source =
+        format!("{V} fn f(p: *V, q: *V) {{ *p = *q; }} fn main() {{ let mut v = V::all(1.0); f(&v, &v); }}");
+    assert_contains(&ir(&source, Debug), &["call void @llvm.memmove.p0.p0.i64(ptr align 8"]);
+}
+
+#[test]
+fn structs_cost_nothing_when_optimized() {
+    let source = "struct P { x: i32, y: i32, z: i32 } struct Line { from: P, to: P }
+        impl P { fn sum(*const self) -> i32 { self.x + self.y + self.z } fn moved(self, by: i32) -> Self {
+            P { x: self.x + by, y: self.y + by, z: self.z + by } } }
+        fn main() -> i32 {
+            let mut line = Line { from: P { x: 1, y: 2, z: 3 }, to: P { x: 4, y: 5, z: 6 } };
+            line.to = line.from.moved(5);
+            line.from.x += line.to.z;
+            line.from.sum() + line.to.sum() + 6
+        }";
+    assert_contains(&ir(source, Release), &["ret i32 41"]);
 }

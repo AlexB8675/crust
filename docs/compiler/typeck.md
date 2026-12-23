@@ -12,6 +12,9 @@ are always written out, so each body is checked on its own.
 | `Type`, `TypeId`, `Types` | A type, its number, and the list that stores each type once. A type refers to its parts by their numbers, so comparing two types compares two numbers. Built-in types have the same numbers everywhere, such as `TypeId::BOOL`. |
 | `Overlay` | The types that one function adds while it is checked. It reads the shared `Types` without changing them, so functions don't depend on each other. |
 | `Signature` | The types of a function's parameters and result. |
+| `Adt` | A struct with the types of its fields. |
+| `Member`, `Adjustment` | What the name after a `.` or `::` refers to, and what happens to the value before it: how many pointers are followed, and whether a method gets its address. |
+| `Layout`, `Layouts` | The size and alignment of every type, where its fields are, and how its values are passed around. |
 | `Typed` | The result: all types, all signatures, and the types of each body. |
 | `Inference` | The variables that stand for types that aren't known yet, and what is known about each. |
 | `Expected` | The type needed somewhere, and why. The reason becomes the second marker of an error. |
@@ -53,6 +56,10 @@ error points at the value inside, not at the whole block.
 
 **Numbers of values.** In `p + n` and `p[n]`, `n` is a `usize` or an `isize`. If it is still "some integer" at
 the end of the function, it becomes an `isize`. This happens before all other open numbers are decided.
+
+**Structs that contain themselves** would never end. A depth-first search over the fields finds them (E0312). It
+doesn't look behind pointers, which always have the same size. The search also gives the order in which layouts
+are worked out: each struct after those inside it.
 
 **Later checks.** Some rules need the final type: whether an operator works on it, whether a conversion is
 allowed, and whether a number fits. They are collected during the walk and checked at the end.
@@ -99,6 +106,31 @@ allowed, and whether a number fits. They are collected during the walk and check
   through the last expression of a block, the branches of an `if`, conversions, and `+` and `-`.
 - **A variable without a type yet** gets the type of the whole value assigned to it, not that of the first
   branch of an `if`. A suggestion in an error never decides a type: `could_unify` only tries.
+
+### Fields and methods
+
+- `a.b` first follows all pointers from `a`, however many there are, and then looks for `b` in the type at the end.
+  Pointers themselves have no members, so nothing can be hidden on the way.
+- A method with `*self` or `*const self` gets the address of the value. For `*self`, the value must be one that can
+  change (E0307, E0315). A value that is in no variable can: the method then changes a copy that nobody else sees.
+- Changing a field needs a variable with `mut`, or a pointer without `const`, just like changing the whole value.
+- Members are found with one hash lookup. `Point::length` can also be called like any other function, with the
+  value as its first argument.
+
+### Layouts
+
+Fields are stored in order of falling alignment, and those with the same alignment in the order of the source. That
+way there is unused space only at the end. Programs can't rely on this order, and C can't know it, so only numbers,
+`bool`, pointers and `()` go to and from C functions (E0318). A type can have at most 2,147,483,647 bytes (E0312).
+
+How a value is passed around depends on the fields that have content:
+
+| Fields with content | `ValueKind` | Example |
+|---|---|---|
+| none | `Nothing` | `()`, `struct Marker;` |
+| one | the same as that field | `struct Meters(f64);` |
+| two simple ones | `Pair` | `struct Point { x: f64, y: f64 }` |
+| anything else | `Memory` | three numbers |
 
 ## Example
 

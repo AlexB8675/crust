@@ -1,0 +1,55 @@
+struct Point {
+    x: f64,
+    y: f64,
+}
+
+struct Pair(i32, i32);
+
+struct Broken {
+    x: Missing,
+}
+
+impl Point {
+    fn length(*const self) -> f64 { self.x + self.y }
+    fn new() -> Self { Self { x: 0.0, y: 0.0 } }
+}
+
+fn f(p: Point, c: *const Point, b: Broken) {
+    p.z;
+    p.lenght;
+    p.length;
+    p.new;
+    c.xx = 1.0;
+    let t = (1, true);
+    t.2;
+    t.x;
+    Pair(1, 2).2;
+    (1, 2, 3).3;
+    (1,).1;
+    1.x;
+    b.x.y;
+    b.z;
+
+    Point { x: 1.0 };
+    Point { };
+    Point { x: 1.0, y: 2.0, x: 3.0 };
+    Point { x: 1.0, y: 2.0, z: 3.0 };
+    Point { x: 1, y: true };
+    Point(1.0, 2.0);
+    Pair(1);
+    Pair { x: 1 };
+    Point;
+    Nothing { x: 1 };
+
+    p.x = 2.0;
+    c.x = 2.0;
+    f2().x = 1.0;
+    let q;
+    q.x;
+    if p == Point { x: 1.0, y: 2.0 } { }
+    p == p;
+}
+
+fn f2() -> Point {
+    Point::new()
+}

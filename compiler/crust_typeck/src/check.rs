@@ -2,11 +2,17 @@
 
 use crust_diagnostics::Diagnostics;
 use crust_hir::{self as hir, BinaryOp, ExprId, ExprKind, LocalId, Program, UnaryOp};
-use crust_resolve::FnId;
+use crust_resolve::{FnId, Suggester};
 use crust_source::{IdVec, Interner, Span};
+use rustc_hash::FxHashMap;
 
+use crate::adts;
+use crate::errors::not_for_c;
 use crate::infer::{Inference, Kind, Look};
+use crate::layout::Layouts;
+use crate::members::{Adjustment, Member, Members};
 use crate::overlay::{Added, Remap};
+use crate::sizes::check_sizes;
 use crate::types::{FloatType, IntType, Type, TypeId, TypeStore, Types, written_type};
 
 /// The types of a function's parameters and result.
@@ -16,16 +22,27 @@ pub struct Signature {
     pub ret: TypeId,
 }
 
-/// The type of everything in one function body.
+/// The type of everything in one function body, and what else type checking has found out about it.
 pub struct BodyTypes {
     pub exprs: IdVec<ExprId, TypeId>,
     pub locals: IdVec<LocalId, TypeId>,
+    /// What each `Field`, `MethodCall` and `TypeMember` refers to.
+    pub members: FxHashMap<ExprId, Member>,
+    /// What happens to the left side of a `.`, where that is anything at all.
+    pub adjustments: FxHashMap<ExprId, Adjustment>,
 }
 
 impl BodyTypes {
+    /// What happens to the left side of a `.`.
+    pub fn adjustment(&self, base: ExprId) -> Adjustment {
+        self.adjustments.get(&base).copied().unwrap_or_default()
+    }
+
     /// Replaces the ids of an overlay with those of the `Types` that took it in.
     fn translate(mut self, remap: &Remap) -> Self {
-        self.exprs.iter_mut().chain(self.locals.iter_mut()).for_each(|ty| *ty = remap.id(*ty));
+        let addresses = self.adjustments.values_mut().filter_map(|adjustment| adjustment.address.as_mut());
+        let all = self.exprs.iter_mut().chain(self.locals.iter_mut()).chain(addresses);
+        all.for_each(|ty| *ty = remap.id(*ty));
         self
     }
 }
@@ -33,25 +50,60 @@ impl BodyTypes {
 /// The result of type checking.
 pub struct Typed {
     pub types: Types,
+    pub layouts: Layouts,
     pub signatures: IdVec<FnId, Signature>,
     /// `None` for `extern` functions.
     pub bodies: IdVec<FnId, Option<BodyTypes>>,
 }
 
-/// Checks a whole program: all signatures first, then each body on its own.
+/// Checks a whole program: all structs and signatures first, then each body on its own.
 pub fn check(program: &Program, names: &Interner, out: &mut Diagnostics) -> Typed {
     let mut types = Types::default();
+    let structs = adts::define(program, &mut types, names, out);
     let signatures = program.fns.iter().map(|function| signature(program, function, &mut types)).collect();
+    for (function, signature) in program.fns.iter().zip(IdVec::iter(&signatures)) {
+        if function.is_extern {
+            check_types_for_c(program, function, signature, &types, names, out);
+        }
+    }
+    let members = Members::new(program);
+    let mut suggester = Suggester::default();
     let mut bodies = IdVec::new();
     for function in program.fns.iter() {
         let body = function.body.as_ref();
         bodies.push(body.map(|body| {
-            let checker = Checker::new(program, names, &types, &signatures, function, body, out);
+            let all = Globals { program, names, types: &types, signatures: &signatures, members: &members };
+            let checker = Checker::new(all, function, body, &mut suggester, out);
             let (result, added) = checker.body();
             result.translate(&types.absorb(added))
         }));
     }
-    Typed { types, signatures, bodies }
+    let layouts = Layouts::compute(&types, &structs);
+    let typed = Typed { types, layouts, signatures, bodies };
+    check_sizes(program, &typed, names, out);
+    typed
+}
+
+/// Reports the types in the signature of a C function that C doesn't have. The layout of a struct is up to Crust,
+/// so C couldn't read one.
+fn check_types_for_c(
+    program: &Program,
+    function: &hir::Function,
+    signature: &Signature,
+    types: &Types,
+    names: &Interner,
+    out: &mut Diagnostics,
+) {
+    let params = signature.params.iter().copied().zip(function.params.iter().map(|(_, ty)| *ty));
+    for (ty, written) in params.chain(function.ret.map(|written| (signature.ret, written))) {
+        let fits = matches!(
+            types.get(ty),
+            Type::Int(_) | Type::Float(_) | Type::Bool | Type::Unit | Type::Pointer { .. } | Type::Error
+        );
+        if !fits {
+            out.push(not_for_c(&types.name(ty, names), program.type_span(written)));
+        }
+    }
 }
 
 fn signature(program: &Program, function: &hir::Function, types: &mut Types) -> Signature {
@@ -148,6 +200,16 @@ enum Later {
     },
 }
 
+/// What checking a function needs to know about the rest of the program.
+#[derive(Clone, Copy)]
+struct Globals<'a> {
+    program: &'a Program,
+    names: &'a Interner,
+    types: &'a Types,
+    signatures: &'a IdVec<FnId, Signature>,
+    members: &'a Members,
+}
+
 /// Checks one function body.
 pub(crate) struct Checker<'a> {
     pub program: &'a Program,
@@ -156,11 +218,15 @@ pub(crate) struct Checker<'a> {
     pub function: &'a hir::Function,
     pub body: &'a hir::Body,
     pub infer: Inference<'a>,
-    signatures: &'a IdVec<FnId, Signature>,
+    pub signatures: &'a IdVec<FnId, Signature>,
+    pub members: &'a Members,
+    pub suggester: &'a mut Suggester,
     ret: Expected,
     /// `Error` until an expression has been checked.
     exprs: IdVec<ExprId, TypeId>,
     locals: IdVec<LocalId, TypeId>,
+    pub members_used: FxHashMap<ExprId, Member>,
+    pub adjustments: FxHashMap<ExprId, Adjustment>,
     later: Vec<Later>,
     /// Numbers of values to move a pointer by, whose type wasn't known when they were checked.
     pub counts: Vec<(ExprId, TypeId)>,
@@ -172,14 +238,13 @@ pub(crate) struct Checker<'a> {
 
 impl<'a> Checker<'a> {
     fn new(
-        program: &'a Program,
-        names: &'a Interner,
-        types: &'a Types,
-        signatures: &'a IdVec<FnId, Signature>,
+        globals: Globals<'a>,
         function: &'a hir::Function,
         body: &'a hir::Body,
+        suggester: &'a mut Suggester,
         out: &'a mut Diagnostics,
     ) -> Self {
+        let Globals { program, names, types, signatures, members } = globals;
         let mut infer = Inference::new(types);
         let mut local = |local: &hir::Local| match local.ty {
             Some(ty) => written_type(program, ty, &mut infer.types),
@@ -202,9 +267,13 @@ impl<'a> Checker<'a> {
             body,
             infer,
             signatures,
+            members,
+            suggester,
             ret,
             exprs,
             locals,
+            members_used: FxHashMap::default(),
+            adjustments: FxHashMap::default(),
             later: Vec::new(),
             counts: Vec::new(),
             has_deep_type: false,
@@ -227,7 +296,8 @@ impl<'a> Checker<'a> {
         for (id, local) in self.body.locals.iter_enumerated() {
             self.locals[id] = self.finish(self.locals[id], local.name.span).unwrap_or(TypeId::ERROR);
         }
-        (BodyTypes { exprs: self.exprs, locals: self.locals }, self.infer.types.finish())
+        let Self { exprs, locals, members_used: members, adjustments, .. } = self;
+        (BodyTypes { exprs, locals, members, adjustments }, self.infer.types.finish())
     }
 
     /// The final type of the expression or variable at `at`. Reports the first one that is too deep.
@@ -257,7 +327,9 @@ impl<'a> Checker<'a> {
                 let ty = finish(ty);
                 match (needs, self.infer.types.get(ty)) {
                     // It would have been checked as pointer arithmetic, had this been known in time.
-                    (Needs::Sum, Type::Pointer { .. }) => self.not_known_yet(operand),
+                    (Needs::Sum, Type::Pointer { .. }) => {
+                        self.not_known_yet(operand, "used as a pointer here", "*i32");
+                    }
                     (_, known) if needs.accept(known) => {}
                     _ => self.wrong_operand(op, needs, ty, operand),
                 }
@@ -310,6 +382,10 @@ impl<'a> Checker<'a> {
             // These pass `expected` on, so that errors point at the value inside.
             ExprKind::Block { stmts, tail } => self.block(id, stmts, *tail, expected),
             ExprKind::If { cond, then, otherwise } => self.if_expr(id, *cond, *then, *otherwise, expected),
+            ExprKind::Tuple(values) => {
+                let found = self.tuple(id, values, expected);
+                self.fit(id, found, expected)
+            }
             kind => {
                 let found = self.kind(id, kind);
                 self.fit(id, found, expected)
@@ -335,6 +411,15 @@ impl<'a> Checker<'a> {
                 self.function_as_value(id, *function);
                 TypeId::ERROR
             }
+            ExprKind::TypeMember { ty, name } => {
+                if let Some(function) = self.type_member(id, *ty, *name) {
+                    self.function_as_value(id, function);
+                }
+                TypeId::ERROR
+            }
+            ExprKind::Construct { adt, variant, fields } => self.construct(*adt, *variant, fields),
+            ExprKind::Field { base, name } => self.field(id, *base, *name),
+            ExprKind::MethodCall { base, name, args } => self.method_call(id, *base, *name, args),
             ExprKind::Unary { op, operand } => self.unary(id, *op, *operand),
             ExprKind::Binary { op, left, right } => {
                 let ty = self.operands(*op, *left, *right, false);
@@ -384,7 +469,9 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Break | ExprKind::Continue => self.diverge(),
             ExprKind::Error => TypeId::ERROR,
-            ExprKind::Block { .. } | ExprKind::If { .. } => unreachable!("handled by `expr`"),
+            ExprKind::Block { .. } | ExprKind::If { .. } | ExprKind::Tuple(_) => {
+                unreachable!("handled by `expr`")
+            }
         }
     }
 
@@ -469,6 +556,10 @@ impl<'a> Checker<'a> {
     /// The type found for an expression that has been checked.
     pub fn type_of(&self, id: ExprId) -> TypeId {
         self.exprs[id]
+    }
+
+    pub fn local_type(&self, id: LocalId) -> TypeId {
+        self.locals[id]
     }
 
     /// The expression that gives a block its value, or the block itself when it has none.
@@ -598,32 +689,53 @@ impl<'a> Checker<'a> {
     }
 
     fn call(&mut self, id: ExprId, callee: ExprId, args: &[ExprId]) -> TypeId {
-        let ExprKind::Fn(function) = self.body.exprs[callee].kind else {
-            let ty = self.expr(callee, None);
-            for &arg in args {
-                self.expr(arg, None);
+        let function = match self.body.exprs[callee].kind {
+            ExprKind::Fn(function) => Some(function),
+            ExprKind::TypeMember { ty, name } => self.type_member(callee, ty, name),
+            _ => {
+                let ty = self.expr(callee, None);
+                if !matches!(self.infer.look(ty), Look::Known(Type::Error | Type::Never)) {
+                    self.not_a_function(callee, ty);
+                }
+                None
             }
-            if !matches!(self.infer.look(ty), Look::Known(Type::Error | Type::Never)) {
-                self.not_a_function(callee, ty);
-            }
-            return TypeId::ERROR;
         };
+        match function {
+            Some(function) => self.arguments(id, function, args, false),
+            None => {
+                self.arguments_of_unknown(args);
+                TypeId::ERROR
+            }
+        }
+    }
+
+    /// Checks the arguments of a call, and returns the type of its result. `is_method` says whether the first
+    /// parameter gets the value on the left side of a `.`, which isn't in `args`.
+    pub fn arguments(&mut self, id: ExprId, function: FnId, args: &[ExprId], is_method: bool) -> TypeId {
+        let first = usize::from(is_method);
         let signature = &self.signatures[function];
-        let called = &self.program.fns[function];
-        let count_fits = args.len() == signature.params.len();
+        let written = &self.program.fns[function].params[first..];
+        let count_fits = args.len() == written.len();
         for (index, &arg) in args.iter().enumerate() {
             let expected = count_fits.then(|| Expected {
-                ty: signature.params[index],
-                because: Because::Declared(self.program.type_span(called.params[index].1)),
+                ty: signature.params[first + index],
+                because: Because::Declared(self.program.type_span(written[index].1)),
             });
             self.expr(arg, expected);
         }
         // The parser puts an error at the end if it couldn't read all arguments.
         let is_broken = args.last().is_some_and(|&arg| matches!(self.body.exprs[arg].kind, ExprKind::Error));
         if !count_fits && !is_broken {
-            self.wrong_argument_count(id, function, args.len());
+            self.wrong_argument_count(id, function, written.len(), args.len());
         }
         signature.ret
+    }
+
+    /// Checks the arguments of a call to something that isn't known.
+    pub fn arguments_of_unknown(&mut self, args: &[ExprId]) {
+        for &arg in args {
+            self.expr(arg, None);
+        }
     }
 }
 

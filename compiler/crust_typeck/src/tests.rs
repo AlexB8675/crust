@@ -1,12 +1,12 @@
 use crust_diagnostics::Code::*;
 use crust_diagnostics::{Code, Diagnostic, Diagnostics};
 use crust_expand::expand;
-use crust_hir::{lower, verify};
+use crust_hir::{Program, lower, verify};
 use crust_resolve::resolve;
 use crust_source::{Interner, SourceMap};
 use crust_syntax::{lex, parse};
 
-use crate::check;
+use crate::{Typed, check};
 
 struct Checked {
     /// The name and final type of every variable, in order.
@@ -14,7 +14,7 @@ struct Checked {
     errors: Vec<Diagnostic>,
 }
 
-fn checked(source: &str) -> Checked {
+fn check_source(source: &str) -> (Program, Typed, Interner, Diagnostics) {
     let (mut sources, mut names, mut out) =
         (SourceMap::default(), Interner::default(), Diagnostics::default());
     let id = sources.add("test.crust".into(), source.into());
@@ -24,6 +24,18 @@ fn checked(source: &str) -> Checked {
     let program = lower(&expanded, &resolutions, &names, &mut out);
     verify(&program).unwrap();
     let typed = check(&program, &names, &mut out);
+    (program, typed, names, out)
+}
+
+/// The result for a program without errors.
+pub(crate) fn typed(source: &str) -> Typed {
+    let (_, typed, _, out) = check_source(source);
+    assert!(!out.has_errors(), "{source}: {:?}", out.into_sorted());
+    typed
+}
+
+fn checked(source: &str) -> Checked {
+    let (program, typed, names, out) = check_source(source);
     let mut locals = Vec::new();
     for (id, function) in program.fns.iter_enumerated() {
         let (Some(body), Some(types)) = (&function.body, &typed.bodies[id]) else { continue };
@@ -470,4 +482,178 @@ fn deeply_nested_types() {
     assert_eq!(codes(&format!("fn f() {{ {lines} {equal} y1998 = 1; }}")), []);
     assert_eq!(codes(&format!("fn f() {{ {lines} {equal} y1998 = 1; &x0; }}")), [E0105]);
     assert!(start.elapsed().as_secs() < 10, "took {:?}", start.elapsed());
+}
+
+const POINT: &str = "struct P { x: f64, y: f64 } impl P {
+    fn sum(*const self) -> f64 { self.x + self.y }
+    fn grow(*self) { self.x += 1.0; }
+    fn moved(self, by: f64) -> Self { P { x: self.x + by, y: self.y } }
+    fn new() -> Self { P { x: 0.0, y: 0.0 } }
+} ";
+
+#[test]
+fn struct_errors() {
+    for (body, want) in [
+        ("let p = P { x: 1.0, y: 2.0 }; p.sum(); (&&p).sum(); P::new().sum();", vec![]),
+        ("let mut p = P::new(); p.grow(); p.x = 3.0; (&p).y = 1.0;", vec![]),
+        ("let p = P::new(); p.grow();", vec![E0307]),
+        ("let p = P::new(); p.x = 1.0;", vec![E0307]),
+        ("let p = P::new(); p.x += 1.0;", vec![E0307]),
+        ("let p = P::new(); let q: *const P = &p; q.grow();", vec![E0315]),
+        ("let p = P::new(); let q = &p; q.x = 1.0;", vec![E0315]),
+        ("let p = P::new(); (&p).x += 1.0;", vec![E0315]),
+        ("let p = P::new(); let q = &p; let r = &q; r.x = 1.0;", vec![E0315]),
+        ("P { x: 1.0 };", vec![E0314]),
+        ("P { x: 1.0, x: 2.0, y: 0.0 };", vec![E0314]),
+        ("P { x: 1.0, y: 1.0, z: 1.0 };", vec![E0311]),
+        ("P::new().z;", vec![E0311]),
+        ("P::nothing();", vec![E0311]),
+        ("P::nothing;", vec![E0311]),
+        ("P::new().sum;", vec![E0311]),
+        ("P::new().x();", vec![E0311]),
+        ("P::new().new();", vec![E0311]),
+        ("P::new;", vec![E0300]),
+        ("P::sum(&P::new());", vec![]),
+        ("P::sum(P::new());", vec![E0300]),
+        ("P::sum();", vec![E0301]),
+        ("P::new().sum(1);", vec![E0301]),
+        ("P::new().moved();", vec![E0301]),
+        ("P::new().moved(1);", vec![E0300]),
+        ("P::new().moved(1.0).moved(2.0).sum();", vec![]),
+        ("i32::new();", vec![E0311]),
+        ("let t = (1, 2.0, true); t.0 + 1; t.3;", vec![E0311]),
+        ("(1, 2).x; (1, 2).00;", vec![E0311, E0311]),
+        ("1.x; true.x();", vec![E0311, E0311]),
+        ("let mut t = (1, (2, true)); t.1.0 = 3; t.1.1 = false; t = (4, (5, true));", vec![]),
+        ("let t = (1, 2); t.0 = 1;", vec![E0307]),
+        ("P::new().x = 1.0;", vec![E0100]),
+        ("(1, 2).0 = 1;", vec![E0100]),
+        ("P::new().grow();", vec![]),
+        ("if P::new() == P { x: 1.0, y: 1.0 } { }", vec![E0100]),
+        ("P::new() == P::new();", vec![E0305]),
+        ("P { x: 1, y: 2.0 };", vec![E0300]),
+        ("let x; x.y; x = P::new();", vec![E0304]),
+        ("let p = &P::new(); let q = &P::new().x; let r = &(1, 2).0;", vec![E0316, E0316, E0316]),
+        ("let r = (&1, 2);", vec![E0316]),
+        ("nope.x; nope2.x(1); P::new().moved(nope3);", vec![E0200, E0200, E0200]),
+        ("P::new() as P; P::new() as i32;", vec![E0306]),
+    ] {
+        assert_eq!(codes(&format!("{POINT} fn f() {{ {body} }}")), want, "{body}");
+    }
+    assert_eq!(codes("struct A { b: B } struct B { a: A }"), [E0312]);
+    assert_eq!(codes("struct A { next: *A }"), []);
+    assert_eq!(codes("impl i32 { fn f(self) { } }"), [E0211]);
+}
+
+#[test]
+fn a_struct_that_contains_itself_is_reported_once() {
+    for (source, want) in [
+        ("struct A { a: A }", 1),
+        ("struct A { left: A, right: A }", 1),
+        ("struct A { a: (i32, (A,)) } fn f(a: A) -> A { a.a.1.0 }", 1),
+        ("struct A { b: B } struct B { c: C } struct C { a: A }", 1),
+        ("struct A { a: A } struct B { b: B }", 2),
+        ("struct A { b: B, c: C } struct B { a: A } struct C { a: A }", 2),
+        ("struct A { b: B, c: B } struct B { x: i32 } struct C { a: A, b: B }", 0),
+        ("struct A { p: *(A, A) }", 0),
+    ] {
+        assert_eq!(codes(source), vec![E0312; want], "{source}");
+    }
+}
+
+#[test]
+fn types_that_are_too_large() {
+    let doubled = |levels: usize| {
+        let mut source = String::from("struct S0(u64);");
+        (1..=levels).for_each(|n| source += &format!("struct S{n}(S{}, S{0});", n - 1));
+        source
+    };
+    assert_eq!(codes(&doubled(27)), [], "1 GB");
+    assert_eq!(codes(&doubled(28)), [E0312], "2 GB");
+    assert_eq!(codes(&doubled(40)), [E0312], "only the smallest one is reported");
+    let start = doubled(27);
+    assert_eq!(codes(&format!("{start} fn f(a: (S27, S27)) {{ a; let b: (S27, S27) = a; }}")), [E0312]);
+    assert_eq!(codes(&format!("{start} fn f(p: *S27) {{ let b = (*p, *p); let c = b; }}")), [E0312]);
+    assert_eq!(codes(&format!("{start} fn f(p: *S27) {{ (*p, *p).0; }}")), [E0312]);
+    let mut source = String::from("fn f() { let a0 = 1;");
+    (1..=500).for_each(|n| source += &format!("let a{n} = (a{}, a{0});", n - 1));
+    assert_eq!(codes(&(source + "}")), [E0312], "the size doesn't overflow");
+}
+
+#[test]
+fn only_simple_types_go_to_c() {
+    let source = "struct A { x: i32 } extern \"C\" { fn g(a: A, p: *A) -> (i32, i32); }";
+    assert_eq!(codes(source), [E0318, E0318]);
+    assert_eq!(codes("extern \"C\" { fn g(a: f32, b: bool, c: **const u8, d: ()) -> usize; fn h(); }"), []);
+}
+
+#[test]
+fn types_of_members() {
+    let source =
+        "struct P { t: (i32, *Q), q: Q } struct Q { n: u8 } impl Q { fn next(self) -> *P { 0 as *P } }";
+    for (value, want) in [
+        ("p.t", "(i32, *Q)"),
+        ("p.t.1.n", "u8"),
+        ("p.t.1", "*Q"),
+        ("p.q.next()", "*P"),
+        ("p.q.next().q.next().t.0", "i32"),
+        ("(&&p).q", "Q"),
+        ("&p.q", "*Q"),
+        ("&(*p).t.0", "*i32"),
+        ("&c.q", "*const Q"),
+        ("(p.q.n, 1, ())", "(u8, i32, ())"),
+        ("(1,)", "(i32,)"),
+        ("()", "()"),
+        ("Q { n: 1 }", "Q"),
+        ("P { t: (1, 0 as *Q), q: Q { n: 2 } }.t", "(i32, *Q)"),
+    ] {
+        assert_eq!(type_of(&format!("{source} fn f(p: *P, c: *const P) {{ let v = {value}; }}"), "v"), want);
+    }
+    assert_eq!(type_of("fn f(a: *u8) { let t: (*const u8, i64) = (a, 1); let n = t.1; }", "n"), "i64");
+    assert_eq!(type_of("fn g(t: (u8, i64)) { } fn f() { let n = 1; g((n, 2)); }", "n"), "u8");
+    assert_eq!(type_of("fn f() -> i32 { let t = (1, return 2); let n = 1; n }", "n"), "i32");
+}
+
+#[test]
+fn member_help() {
+    let p = format!("struct Point {{ width: i32, inner: P }} {POINT}");
+    for (body, want) in [
+        ("P::new().sum;", "call it with `sum()`"),
+        ("P::new().x();", "it is a field: write it without parentheses"),
+        ("P::new().new();", "it has no `self`: call it with `P::new()`"),
+        ("P::new().sun();", "did you mean `sum`?"),
+        ("P::mew();", "did you mean `new`?"),
+        ("p.widht;", "did you mean `width`?"),
+        ("Point { widht: 1, inner: P::new() };", "did you mean `width`?"),
+        ("let q = P::new(); q.x = 1.0;", "write `let mut q`"),
+        ("a.x = 1.0;", "copy it first: `let mut a = a;`"),
+        ("a.grow();", "copy it first: `let mut a = a;`"),
+        ("P::sum(a);", "take its address with `&a`"),
+    ] {
+        assert_eq!(help(&format!("{p} fn f(p: *Point, a: P) {{ {body} }}")), want, "{body}");
+    }
+    let method =
+        |receiver: &str| format!("struct P {{ x: i32 }} impl P {{ fn f({receiver}) {{ self.x = 1; }} }}");
+    assert_eq!(help(&method("*const self")), "write `*self`, which can change the value");
+    let want = "write `*self` to change the value itself, or copy it first: `let mut copy = self;`";
+    assert_eq!(help(&method("self")), want);
+}
+
+#[test]
+fn broken_types_and_functions_cause_no_more_errors() {
+    for (source, want) in [
+        ("struct P { x: nope } fn f(p: P) { p.x + 1; p.x.y; P { x: 1 }; }", vec![E0202]),
+        ("struct P { } impl P { fn f(self, a i32) { } } fn g(p: P) { p.f(); P::f(1); }", vec![E0100]),
+        ("struct P { } impl P { fn f(self) { } fn f() { } } fn g(p: P) { p.f(1); P::f(); }", vec![E0201]),
+        ("impl nope { fn f(self) -> Self { self.x; self.f(); Self::f(); self } }", vec![E0202]),
+    ] {
+        assert_eq!(codes(source), want, "{source}");
+    }
+}
+
+#[test]
+fn very_long_chains_of_structs() {
+    let mut source = String::from("struct S0 { x: i32 }");
+    (1..=30_000).for_each(|n| source += &format!("struct S{n} {{ s: S{} }}", n - 1));
+    assert_eq!(codes(&source), []);
 }

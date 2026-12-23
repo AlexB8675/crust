@@ -1,0 +1,230 @@
+error[E0202]: unknown type `Missing`
+ --> fields.crust:9:8
+  |
+9 |     x: Missing,
+  |        ^^^^^^^ not found
+
+error[E0311]: `Point` has no field `z`
+  --> fields.crust:18:7
+   |
+18 |     p.z;
+   |       ^
+
+error[E0311]: `Point` has no field `lenght`
+  --> fields.crust:19:7
+   |
+19 |     p.lenght;
+   |       ^^^^^^
+   |
+   = help: did you mean `length`?
+
+error[E0311]: `Point` has no field `length`
+  --> fields.crust:20:7
+   |
+20 |     p.length;
+   |       ^^^^^^
+   |
+   = help: call it with `length()`
+
+error[E0311]: `Point` has no field `new`
+  --> fields.crust:21:7
+   |
+21 |     p.new;
+   |       ^^^
+   |
+   = help: it has no `self`: call it with `Point::new()`
+
+error[E0311]: `Point` has no field `xx`
+  --> fields.crust:22:7
+   |
+22 |     c.xx = 1.0;
+   |       ^^
+   |
+   = help: did you mean `x`?
+
+error[E0311]: `(i32, bool)` has no field `2`
+  --> fields.crust:24:7
+   |
+24 |     t.2;
+   |       ^
+   |
+   = help: it has the fields `0` and `1`
+
+error[E0311]: `(i32, bool)` has no field `x`
+  --> fields.crust:25:7
+   |
+25 |     t.x;
+   |       ^
+   |
+   = help: it has the fields `0` and `1`
+
+error[E0311]: `Pair` has no field `2`
+  --> fields.crust:26:16
+   |
+26 |     Pair(1, 2).2;
+   |                ^
+   |
+   = help: it has the fields `0` and `1`
+
+error[E0311]: `(i32, i32, i32)` has no field `3`
+  --> fields.crust:27:15
+   |
+27 |     (1, 2, 3).3;
+   |               ^
+   |
+   = help: it has the fields `0` to `2`
+
+error[E0311]: `(i32,)` has no field `1`
+  --> fields.crust:28:10
+   |
+28 |     (1,).1;
+   |          ^
+   |
+   = help: it only has the field `0`
+
+error[E0311]: a whole number has no field `x`
+  --> fields.crust:29:7
+   |
+29 |     1.x;
+   |       ^
+
+error[E0311]: `Broken` has no field `z`
+  --> fields.crust:31:7
+   |
+31 |     b.z;
+   |       ^
+
+error[E0314]: the field `y` has no value
+  --> fields.crust:33:5
+   |
+33 |     Point { x: 1.0 };
+   |     ^^^^^ missing here
+
+error[E0314]: the fields `x` and `y` have no value
+  --> fields.crust:34:5
+   |
+34 |     Point { };
+   |     ^^^^^ missing here
+
+error[E0314]: the field `x` has two values
+  --> fields.crust:35:29
+   |
+35 |     Point { x: 1.0, y: 2.0, x: 3.0 };
+   |             - first given here
+   |                             ^ given again here
+
+error[E0311]: `Point` has no field `z`
+  --> fields.crust:36:29
+   |
+36 |     Point { x: 1.0, y: 2.0, z: 3.0 };
+   |                             ^
+
+error[E0300]: expected `f64`, found a whole number
+  --> fields.crust:37:16
+   |
+ 2 |     x: f64,
+   |        --- expected `f64` because of this
+37 |     Point { x: 1, y: true };
+   |                ^ this is a whole number
+   |
+   = help: write `1.0`
+
+error[E0300]: expected `f64`, found `bool`
+  --> fields.crust:37:22
+   |
+ 3 |     y: f64,
+   |        --- expected `f64` because of this
+37 |     Point { x: 1, y: true };
+   |                      ^^^^ this is `bool`
+
+error[E0300]: expected a value, found the struct `Point`
+  --> fields.crust:38:5
+   |
+38 |     Point(1.0, 2.0);
+   |     ^^^^^
+   |
+   = help: write `Point { … }`
+
+error[E0301]: `Pair` takes 2 values, but 1 was given
+  --> fields.crust:39:5
+   |
+ 6 | struct Pair(i32, i32);
+   |        ---- defined here
+39 |     Pair(1);
+   |     ^^^^
+
+error[E0314]: the fields of `Pair` have no names
+  --> fields.crust:40:5
+   |
+40 |     Pair { x: 1 };
+   |     ^^^^
+   |
+   = help: write `Pair(…)`
+
+error[E0300]: expected a value, found the struct `Point`
+  --> fields.crust:41:5
+   |
+41 |     Point;
+   |     ^^^^^
+   |
+   = help: write `Point { … }`
+
+error[E0202]: unknown type `Nothing`
+  --> fields.crust:42:5
+   |
+42 |     Nothing { x: 1 };
+   |     ^^^^^^^ not found
+
+error[E0307]: `p` can't be changed
+  --> fields.crust:44:5
+   |
+17 | fn f(p: Point, c: *const Point, b: Broken) {
+   |      - a parameter
+44 |     p.x = 2.0;
+   |     ^^^ changed here
+   |
+   = help: copy it first: `let mut p = p;`
+
+error[E0315]: this can't be changed through a `*const` pointer
+  --> fields.crust:45:5
+   |
+17 | fn f(p: Point, c: *const Point, b: Broken) {
+   |                - `c` is `*const Point`
+45 |     c.x = 2.0;
+   |     ^^^ changed here
+   |
+   = help: only a `*Point` can change what it points to
+
+error[E0100]: this can't be assigned to
+  --> fields.crust:46:5
+   |
+46 |     f2().x = 1.0;
+   |     ^^^^^^
+   |
+   = help: only variables and what pointers point to can change
+
+error[E0304]: the type of this isn't known yet
+  --> fields.crust:48:5
+   |
+48 |     q.x;
+   |     ^ its type is needed here
+   |
+   = help: write its type, such as `let q: Point`
+
+error[E0100]: a struct literal needs parentheses here
+  --> fields.crust:49:13
+   |
+49 |     if p == Point { x: 1.0, y: 2.0 } { }
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: write `(Point { … })`, so that the `{` doesn't look like the start of the block
+
+error[E0305]: `==` doesn't work on `Point`
+  --> fields.crust:50:5
+   |
+50 |     p == p;
+   |     ^ this is `Point`
+   |
+   = help: `==` works on numbers, pointers and `bool`
+
+30 errors

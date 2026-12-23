@@ -4,17 +4,16 @@
 
 use crust_hir::{BinaryOp, UnaryOp};
 use crust_mir::{
-    BlockId, Body, Operand, PanicKind, Rvalue, Slot, SlotDecl, Statement, StatementKind, Terminator,
-    TerminatorKind,
+    BlockId, Body, Operand, PanicKind, Rvalue, Slot, Statement, StatementKind, Terminator, TerminatorKind,
 };
 use crust_resolve::FnId;
-use crust_source::{IdVec, Span};
-use crust_typeck::{Type, TypeId};
+use crust_source::{Id, IdVec, Span};
+use crust_typeck::{Layout, Type, TypeId, ValueKind};
 use llvm_sys::{LLVMIntPredicate, LLVMOpcode, LLVMRealPredicate};
 
+use crate::Module;
 use crate::llvm::{Block, Function, Session, Value};
-use crate::memory::memory_type;
-use crate::{Module, value_type};
+use crate::memory::{Loaded, allocate, scalar_type};
 
 /// Writes the body of a function that has been declared.
 pub fn define(module: &mut Module, id: FnId, body: &Body) {
@@ -24,21 +23,20 @@ pub fn define(module: &mut Module, id: FnId, body: &Body) {
     let blocks = names.map(|name| session.block(function, &name)).collect();
 
     session.continue_in(start);
-    let types = module.input.types;
-    let allocate = |slot: &SlotDecl| {
-        // Even without content, something must have the address.
-        let without_content = slot.address_taken.then(|| session.int_type(8));
-        memory_type(session, types, slot.ty).or(without_content).map(|ty| session.allocate(ty))
-    };
-    let slots: IdVec<Slot, _> = body.slots.iter().map(allocate).collect();
-    let mut generator = FunctionGenerator { module, session, function, body, slots, blocks };
-
-    // Parameters without content are not passed.
-    let params = body.slots.iter_enumerated().skip(1).take(body.param_count as usize);
-    let passed = params.filter(|(_, decl)| value_type(session, types, decl.ty).is_some());
-    for (index, (slot, _)) in passed.enumerate() {
-        generator.store(slot.into(), Some(session.param(function, index)));
-    }
+    let layouts = module.input.layouts;
+    let slots = body.slots.iter_enumerated().map(|(slot, decl)| {
+        let layout = layouts.of(decl.ty);
+        let has_memory = match layout.value {
+            // The caller provides the memory for the return value and the parameters.
+            ValueKind::Memory => slot.index() > body.param_count as usize,
+            ValueKind::Nothing => decl.address_taken,
+            ValueKind::Scalar(_) | ValueKind::Pair(..) => true,
+        };
+        has_memory.then(|| allocate(session, layout))
+    });
+    let slots = slots.collect();
+    let mut generator = FunctionGenerator { module, session, function, body, slots, start, blocks };
+    generator.receive();
     session.jump(generator.blocks[BlockId::ENTRY]);
 
     for (id, block) in body.blocks.iter_enumerated() {
@@ -66,45 +64,60 @@ impl Kind {
     }
 }
 
-/// See `memory` for how it reads and writes. Values without content, like `()`, are `None` everywhere.
+/// See `memory` for how it reads and writes, and `calls` for how it calls functions.
 pub struct FunctionGenerator<'a, 'm> {
     pub module: &'a mut Module<'m>,
     pub session: &'m Session,
-    function: Function,
+    pub function: Function,
     pub body: &'a Body,
-    /// Where each slot is in memory.
+    /// Where each slot is in memory. `None` for those that have no content.
     pub slots: IdVec<Slot, Option<Value>>,
+    /// The first block, which reserves the memory.
+    pub start: Block,
     blocks: IdVec<BlockId, Block>,
 }
 
 impl FunctionGenerator<'_, '_> {
+    pub fn layout(&self, ty: TypeId) -> &Layout {
+        self.module.input.layouts.of(ty)
+    }
+
+    pub fn operand_type(&self, operand: &Operand) -> TypeId {
+        self.body.type_of(operand, self.module.input.types)
+    }
+
     pub fn type_of(&self, operand: &Operand) -> Type {
-        let types = self.module.input.types;
-        types.get(self.body.type_of(operand, types))
+        self.module.input.types.get(self.operand_type(operand))
     }
 
+    /// The type of a number, a `bool` or a pointer.
     fn llvm_type(&self, ty: TypeId) -> crate::llvm::Type {
-        value_type(self.session, self.module.input.types, ty).expect("numbers and pointers have content")
+        match self.layout(ty).value {
+            ValueKind::Scalar(kind) => scalar_type(self.session, kind),
+            kind => unreachable!("operators don't work on {kind:?}"),
+        }
     }
 
-    fn operand(&self, operand: &Operand) -> Option<Value> {
-        match operand {
-            Operand::Copy(place) => self.load(*place),
+    pub fn operand(&self, operand: &Operand) -> Loaded {
+        let constant = match operand {
+            Operand::Copy(place) => return self.load(*place),
+            Operand::Unit => return Loaded::Nothing,
             Operand::Int(value, ty) => {
                 let signed = Kind::of(self.type_of(operand)) == Kind::Signed;
-                Some(self.session.int(self.llvm_type(*ty), *value, signed))
+                self.session.int(self.llvm_type(*ty), *value, signed)
             }
-            Operand::Float(value, ty) => Some(self.session.float(self.llvm_type(*ty), *value)),
-            Operand::Bool(value) => {
-                Some(self.session.int(self.session.int_type(1), i128::from(*value), false))
-            }
-            Operand::Unit => None,
-        }
+            Operand::Float(value, ty) => self.session.float(self.llvm_type(*ty), *value),
+            Operand::Bool(value) => self.session.int(self.session.int_type(1), i128::from(*value), false),
+        };
+        Loaded::One(constant)
     }
 
     /// The value of an operand that is known to be a number, a `bool` or a pointer.
     pub fn scalar(&self, operand: &Operand) -> Value {
-        self.operand(operand).expect("operators work on values with content")
+        match self.operand(operand) {
+            Loaded::One(value) => value,
+            _ => unreachable!("operators only work on simple values"),
+        }
     }
 
     fn statement(&self, statement: &Statement) {
@@ -114,8 +127,8 @@ impl FunctionGenerator<'_, '_> {
         }
     }
 
-    fn rvalue(&self, value: &Rvalue) -> Option<Value> {
-        Some(match value {
+    fn rvalue(&self, value: &Rvalue) -> Loaded {
+        Loaded::One(match value {
             Rvalue::Use(operand) => return self.operand(operand),
             Rvalue::Unary(op, operand) => {
                 let (kind, value) = (Kind::of(self.type_of(operand)), self.scalar(operand));
@@ -128,7 +141,9 @@ impl FunctionGenerator<'_, '_> {
             Rvalue::Binary(op, left, right) => self.binary(*op, left, right),
             Rvalue::Overflows(op, left, right) => self.overflows(*op, left, right),
             Rvalue::Cast(operand, to) => self.cast(operand, *to),
-            Rvalue::AddressOf(place) => self.address(*place).expect("a slot whose address is taken has one"),
+            Rvalue::AddressOf(place) => {
+                self.address(*place, false).expect("a slot whose address is taken has one")
+            }
             Rvalue::Offset { pointer, by } => self.offset(pointer, by),
             Rvalue::Distance(left, right) => self.distance(left, right),
         })
@@ -236,9 +251,7 @@ impl FunctionGenerator<'_, '_> {
                 self.session.branch(self.scalar(cond), self.blocks[*then], self.blocks[*otherwise]);
             }
             TerminatorKind::Call { callee, args, target, next } => {
-                let args: Vec<_> = args.iter().filter_map(|arg| self.operand(arg)).collect();
-                let result = self.session.call(self.module.function(*callee), &args);
-                self.store(*target, Some(result));
+                self.call(*callee, args, *target);
                 self.session.jump(self.blocks[*next]);
             }
             TerminatorKind::Assert { cond, expected, panic, next } => {
@@ -249,10 +262,7 @@ impl FunctionGenerator<'_, '_> {
                 self.session.continue_in(failed);
                 self.panic(*panic, terminator.span);
             }
-            TerminatorKind::Return => match self.load(Slot::RETURN.into()) {
-                Some(value) => self.session.return_value(value),
-                None => self.session.return_nothing(),
-            },
+            TerminatorKind::Return => self.return_result(),
             TerminatorKind::Unreachable => self.session.unreachable(),
         }
     }

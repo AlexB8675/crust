@@ -47,17 +47,24 @@ impl Suggester {
     }
 }
 
-/// How many bytes have to be added, removed or replaced to turn `a` into `b`.
+/// How many changes turn `a` into `b`: adding, removing or replacing a byte, or swapping two neighbours.
 fn edit_distance(a: &str, b: &str) -> usize {
-    // `row[i]` is the distance between the first `i` bytes of `b` and the part of `a` read so far.
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    // `row[i]` is the distance between the first `i` bytes of `b` and the part of `a` read so far. The other
+    // two rows are the same for one and two bytes less of `a`.
     let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (read, from) in a.bytes().enumerate() {
-        let mut diagonal = row[0];
-        row[0] = read + 1;
-        for (index, to) in b.bytes().enumerate() {
-            let replaced = diagonal + usize::from(from != to);
-            diagonal = row[index + 1];
-            row[index + 1] = replaced.min(diagonal + 1).min(row[index] + 1);
+    let (mut last, mut second_last) = (row.clone(), row.clone());
+    for read in 1..=a.len() {
+        std::mem::swap(&mut second_last, &mut last);
+        std::mem::swap(&mut last, &mut row);
+        row[0] = read;
+        for index in 1..=b.len() {
+            let replaced = last[index - 1] + usize::from(a[read - 1] != b[index - 1]);
+            row[index] = replaced.min(last[index] + 1).min(row[index - 1] + 1);
+            let is_swap = read > 1 && index > 1 && a[read - 2..read] == [b[index - 1], b[index - 2]];
+            if is_swap {
+                row[index] = row[index].min(second_last[index - 2] + 1);
+            }
         }
     }
     row[b.len()]
@@ -69,9 +76,17 @@ mod tests {
 
     #[test]
     fn counts_single_letter_changes() {
-        for (a, b, want) in
-            [("", "", 0), ("abc", "abc", 0), ("abc", "", 3), ("total", "totl", 1), ("kitten", "sitting", 3)]
-        {
+        for (a, b, want) in [
+            ("", "", 0),
+            ("abc", "abc", 0),
+            ("abc", "", 3),
+            ("total", "totl", 1),
+            ("kitten", "sitting", 3),
+            ("gte", "get", 1),
+            ("funtcion", "function", 1),
+            ("abcd", "badc", 2),
+            ("aab", "baa", 2),
+        ] {
             assert_eq!(edit_distance(a, b), want, "{a} {b}");
             assert_eq!(edit_distance(b, a), want, "{b} {a}");
         }
@@ -83,6 +98,7 @@ mod tests {
             |wanted, names: &[&'static str]| Suggester::default().closest(wanted, names.iter().copied());
         assert_eq!(closest("rat", &["bat", "cat"]), Some("bat"));
         assert_eq!(closest("rat", &["elephant"]), None);
+        assert_eq!(closest("gte", &["late", "get"]), Some("get"), "swapped letters are one mistake");
         assert_eq!(closest("x", &["y"]), None, "names with nothing in common are never close");
     }
 

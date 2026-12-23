@@ -4,7 +4,9 @@ use std::fmt::Write;
 
 use crust_source::{Interner, Symbol};
 
-use crate::ast::{Block, Expr, ExprKind, File, FnItem, Item, Stmt, TypeExpr, UnaryOp};
+use crate::ast::{
+    Block, Expr, ExprKind, File, FnItem, Item, Path, ReceiverKind, Stmt, StructItem, TypeExpr, UnaryOp,
+};
 
 /// Prints every item of a file. The order of the parentheses shows how operators were grouped.
 pub fn print_ast(file: &File, names: &Interner) -> String {
@@ -41,16 +43,48 @@ impl Printer<'_> {
                 }
                 self.text(")");
             }
+            Item::Struct(item) => self.structure(item),
+            Item::Impl(item) => {
+                self.text("(impl ");
+                self.ty(&item.ty);
+                for function in &item.fns {
+                    self.text(" ");
+                    self.function(function);
+                }
+                self.text(")");
+            }
             Item::Error(_) => self.text("error"),
         }
+    }
+
+    fn structure(&mut self, item: &StructItem) {
+        self.text(if item.is_pub { "(pub struct " } else { "(struct " });
+        self.name(item.name.name);
+        for field in &item.fields {
+            self.text(" (");
+            if let Some(name) = field.name {
+                self.name(name.name);
+                self.text(" ");
+            }
+            self.ty(&field.ty);
+            self.text(")");
+        }
+        self.text(")");
     }
 
     fn function(&mut self, function: &FnItem) {
         self.text(if function.is_pub { "(pub fn " } else { "(fn " });
         self.name(function.name.name);
         self.text(" (");
+        if let Some(receiver) = function.receiver {
+            self.text(match receiver.kind {
+                ReceiverKind::Value => "self",
+                ReceiverKind::Pointer { mutable: true } => "*self",
+                ReceiverKind::Pointer { mutable: false } => "*const self",
+            });
+        }
         for (index, param) in function.params.iter().enumerate() {
-            self.text(if index == 0 { "(" } else { " (" });
+            self.text(if index == 0 && function.receiver.is_none() { "(" } else { " (" });
             self.name(param.name.name);
             self.text(" ");
             self.ty(&param.ty);
@@ -70,8 +104,15 @@ impl Printer<'_> {
 
     fn ty(&mut self, ty: &TypeExpr) {
         match ty {
-            TypeExpr::Name(name) => self.name(name.name),
+            TypeExpr::Name { name, .. } => self.name(name.name),
             TypeExpr::Unit(_) => self.text("()"),
+            TypeExpr::Tuple(types, _) => {
+                for (index, ty) in types.iter().enumerate() {
+                    self.text(if index == 0 { "(" } else { " " });
+                    self.ty(ty);
+                }
+                self.text(")");
+            }
             TypeExpr::Pointer { mutable, to, .. } => {
                 self.text(if *mutable { "*" } else { "*const " });
                 self.ty(to);
@@ -113,6 +154,14 @@ impl Printer<'_> {
         }
     }
 
+    fn path(&mut self, path: &Path) {
+        for name in &path.prefix {
+            self.name(name.name);
+            self.text("::");
+        }
+        self.name(path.name.name);
+    }
+
     /// Prints `(head part part …)`.
     fn list<'e>(&mut self, head: &str, parts: impl IntoIterator<Item = &'e Expr>) {
         self.text("(");
@@ -135,7 +184,36 @@ impl Printer<'_> {
                 suffix.iter().for_each(|suffix| self.name(*suffix));
             }
             ExprKind::Bool(value) => self.text(if *value { "true" } else { "false" }),
-            ExprKind::Name(name) => self.name(name.name),
+            ExprKind::Path(path) => self.path(path),
+            ExprKind::Tuple(values) => self.list("tuple", values),
+            ExprKind::StructLiteral { path, fields } => {
+                self.text("(struct ");
+                self.path(path);
+                for field in fields {
+                    self.text(" (");
+                    self.name(field.name.name);
+                    self.text(" ");
+                    self.expr(&field.value);
+                    self.text(")");
+                }
+                self.text(")");
+            }
+            ExprKind::Field { base, name } => {
+                self.text("(field ");
+                self.expr(base);
+                self.text(" ");
+                self.name(name.name);
+                self.text(")");
+            }
+            ExprKind::MethodCall { base, name, args } => {
+                self.text("(method ");
+                self.name(name.name);
+                for part in std::iter::once(&**base).chain(args) {
+                    self.text(" ");
+                    self.expr(part);
+                }
+                self.text(")");
+            }
             ExprKind::Call { callee, args } => self.list("call", std::iter::once(&**callee).chain(args)),
             ExprKind::Unary { op: UnaryOp::Neg, operand } => self.list("neg", [&**operand]),
             ExprKind::Unary { op: UnaryOp::Not, operand } => self.list("not", [&**operand]),

@@ -1,8 +1,8 @@
 //! The types of the language.
 
-use crust_hir::{Program, TypeRefId, TypeRefKind};
+use crust_hir::{Program, Shape, TypeRefId, TypeRefKind};
 use crust_resolve::{AdtId, PrimitiveType};
-use crust_source::{Id, Interner};
+use crust_source::{Id, IdVec, Ident, Interner};
 use rustc_hash::FxHashMap;
 
 use crate::overlay::{Added, Remap};
@@ -53,6 +53,28 @@ pub enum Type {
     Adt(AdtId),
     /// Only while a body is checked.
     Variable(VariableId),
+}
+
+/// A type that the program defines.
+#[derive(Clone, Debug)]
+pub struct Adt {
+    pub name: Ident,
+    /// A struct has exactly one.
+    pub variants: Vec<Variant>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Variant {
+    pub name: Ident,
+    pub shape: Shape,
+    pub fields: Vec<Field>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Field {
+    /// `None` in a [`Shape::Tuple`].
+    pub name: Option<Ident>,
+    pub ty: TypeId,
 }
 
 macro_rules! known_types {
@@ -170,17 +192,22 @@ impl From<PrimitiveType> for TypeId {
 
 /// The type that a type written in the source stands for.
 pub(crate) fn written_type(program: &Program, id: TypeRefId, types: &mut impl TypeStore) -> TypeId {
-    match program.types[id].kind {
-        TypeRefKind::Primitive(ty) => ty.into(),
-        TypeRefKind::Unit => TypeId::UNIT,
+    let ty = match &program.types[id].kind {
+        TypeRefKind::Primitive(ty) => return (*ty).into(),
+        TypeRefKind::Unit => return TypeId::UNIT,
+        TypeRefKind::Error => return TypeId::ERROR,
+        TypeRefKind::Adt(adt) => Type::Adt(*adt),
         TypeRefKind::Pointer { mutable, to } => {
-            let to = written_type(program, to, types);
-            let ty = types.intern(Type::Pointer { to, mutable });
-            // The parser has reported those that are deeper.
-            if types.depth(ty) > MAX_TYPE_DEPTH { TypeId::ERROR } else { ty }
+            Type::Pointer { to: written_type(program, *to, types), mutable: *mutable }
         }
-        TypeRefKind::Error => TypeId::ERROR,
-    }
+        TypeRefKind::Tuple(parts) => {
+            let parts: Vec<_> = parts.iter().map(|part| written_type(program, *part, types)).collect();
+            Type::Tuple(types.intern_list(&parts))
+        }
+    };
+    let ty = types.intern(ty);
+    // The parser has reported those that are deeper.
+    if types.depth(ty) > MAX_TYPE_DEPTH { TypeId::ERROR } else { ty }
 }
 
 /// How many types can be inside each other. Later stages walk through them recursively.
@@ -196,6 +223,8 @@ pub(crate) trait TypeStore {
     fn list(&self, id: ListId) -> &[TypeId];
 
     fn intern_list(&mut self, items: &[TypeId]) -> ListId;
+
+    fn adt(&self, id: AdtId) -> &Adt;
 
     /// How many types are inside each other, this one included. A variable counts as one.
     fn depth(&self, id: TypeId) -> u32;
@@ -229,7 +258,6 @@ pub(crate) fn type_name(
     out
 }
 
-#[expect(clippy::only_used_in_recursion, reason = "structs and enums will look up their names")]
 fn write_name(
     store: &impl TypeStore,
     id: TypeId,
@@ -288,7 +316,7 @@ fn write_name(
             }
             close(out, if items.len() == 1 { ",)" } else { ")" });
         }
-        Type::Adt(_) => unreachable!("structs and enums can't be written yet"),
+        Type::Adt(adt) => out.push_str(names.get(store.adt(adt).name.name)),
         Type::Variable(_) => out.push('_'),
     }
 }
@@ -313,11 +341,12 @@ pub(crate) struct Table {
 /// Every type of the program, stored once each.
 pub struct Types {
     pub(crate) table: Table,
+    pub(crate) adts: IdVec<AdtId, Adt>,
 }
 
 impl Default for Types {
     fn default() -> Self {
-        let mut types = Self { table: Table::default() };
+        let mut types = Self { table: Table::default(), adts: IdVec::new() };
         for ty in KNOWN {
             types.intern(*ty);
         }
@@ -333,6 +362,15 @@ impl Types {
     /// The types in a tuple.
     pub fn list(&self, id: ListId) -> &[TypeId] {
         &self.table.lists[id.index()]
+    }
+
+    pub fn adt(&self, id: AdtId) -> &Adt {
+        &self.adts[id]
+    }
+
+    /// The type that a definition makes.
+    pub(crate) fn adt_type(&self, id: AdtId) -> TypeId {
+        self.table.type_ids[&Type::Adt(id)]
     }
 
     /// The type as it is written in the source.
@@ -370,6 +408,10 @@ impl TypeStore for Types {
 
     fn list(&self, id: ListId) -> &[TypeId] {
         self.list(id)
+    }
+
+    fn adt(&self, id: AdtId) -> &Adt {
+        self.adt(id)
     }
 
     fn intern_list(&mut self, items: &[TypeId]) -> ListId {

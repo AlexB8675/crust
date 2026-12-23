@@ -9,7 +9,7 @@ mod places;
 
 use crust_hir as hir;
 use crust_source::{Id, IdVec, Span};
-use crust_typeck::{BodyTypes, TypeId, Typed, Types};
+use crust_typeck::{Adjustment, BodyTypes, TypeId, Typed, Types};
 
 use crate::mir::*;
 
@@ -39,9 +39,7 @@ pub fn build(program: &hir::Program, typed: &Typed, options: BuildOptions) -> Pr
                 });
             }
             for expr in body.exprs.iter() {
-                if let hir::ExprKind::AddressOf(place) = expr.kind
-                    && let hir::ExprKind::Local(local) = body.exprs[place].kind
-                {
+                if let Some(local) = variable_with_address(expr, body, body_types) {
                     slots[slot_of(local)].address_taken = true;
                 }
             }
@@ -59,7 +57,8 @@ pub fn build(program: &hir::Program, typed: &Typed, options: BuildOptions) -> Pr
             };
             builder.function(signature.params.len(), function.span)
         });
-        fns.push(Function { name: function.name, is_extern: function.is_extern, signature, body });
+        let owner = function.owner.map(|owner| program.adts[owner].name);
+        fns.push(Function { name: function.name, owner, is_extern: function.is_extern, signature, body });
     }
     Program { fns, main: program.main }
 }
@@ -68,13 +67,33 @@ fn slot_of(local: hir::LocalId) -> Slot {
     Slot::from_index(local.index() + 1)
 }
 
+/// The variable that an expression takes the address of, whole or in part.
+fn variable_with_address(expr: &hir::Expr, body: &hir::Body, types: &BodyTypes) -> Option<hir::LocalId> {
+    let mut place = match expr.kind {
+        hir::ExprKind::AddressOf(place) => place,
+        hir::ExprKind::MethodCall { base, .. } => {
+            let Adjustment { derefs: 0, address: Some(_) } = types.adjustment(base) else { return None };
+            base
+        }
+        _ => return None,
+    };
+    loop {
+        match body.exprs[place].kind {
+            hir::ExprKind::Local(local) => return Some(local),
+            hir::ExprKind::Field { base, .. } if types.adjustment(base).derefs == 0 => place = base,
+            _ => return None,
+        }
+    }
+}
+
 /// For each expression, whether it can change memory that is used outside of it: by an assignment, or by a
 /// call that does so through a pointer. Children come before their parents in the array, so one pass is enough.
 fn may_write(body: &hir::Body) -> Vec<bool> {
     use hir::ExprKind::*;
     let mut writes = Vec::with_capacity(body.exprs.len());
     for expr in body.exprs.iter() {
-        let mut found = matches!(expr.kind, Assign { .. } | AssignOp { .. } | Call { .. });
+        let mut found =
+            matches!(expr.kind, Assign { .. } | AssignOp { .. } | Call { .. } | MethodCall { .. });
         expr.kind.for_each_child(|child| found |= writes[child.index()]);
         writes.push(found);
     }

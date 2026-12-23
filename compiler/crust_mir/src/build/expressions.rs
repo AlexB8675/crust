@@ -2,7 +2,7 @@
 
 use crust_hir::{BinaryOp, ExprId, ExprKind, FloatValue, UnaryOp};
 use crust_source::{Id, Span};
-use crust_typeck::{Type, TypeId};
+use crust_typeck::{Member, Type, TypeId};
 
 use super::{Builder, LoopBlocks, slot_of};
 use crate::mir::*;
@@ -52,7 +52,14 @@ impl Builder<'_> {
                 self.goto(start, span);
                 self.enter(exit);
             }
-            ExprKind::Call { callee, args } => self.call_into(target, *callee, args, self.type_of(id), span),
+            ExprKind::Call { callee, args } => self.call_into(target, id, *callee, Vec::new(), args),
+            ExprKind::MethodCall { base, args, .. } => {
+                let may_write = args.iter().any(|arg| self.may_write[arg.index()]);
+                let receiver = self.receiver(*base, may_write);
+                self.call_into(target, id, id, vec![receiver], args);
+            }
+            ExprKind::Construct { fields, .. } => self.parts_into(target, fields.iter().copied()),
+            ExprKind::Tuple(values) => self.parts_into(target, (0..).zip(values.iter().copied())),
             ExprKind::Let { local, init } => {
                 let slot = slot_of(*local);
                 match init {
@@ -87,13 +94,16 @@ impl Builder<'_> {
             | ExprKind::AddressOf(_)
             | ExprKind::Deref(_)
             | ExprKind::Index { .. }
+            | ExprKind::Field { .. }
             | ExprKind::Cast { .. } => {
                 let value = self.rvalue(id);
                 if let Some(target) = target {
                     self.assign(target, value, span);
                 }
             }
-            ExprKind::Fn(_) | ExprKind::Error => unreachable!("only programs without errors are built"),
+            ExprKind::Fn(_) | ExprKind::TypeMember { .. } | ExprKind::Error => {
+                unreachable!("only programs without errors are built")
+            }
         }
     }
 
@@ -103,7 +113,13 @@ impl Builder<'_> {
 
     fn assignment(&mut self, place: ExprId, value: ExprId, span: Span) {
         if let ExprKind::Local(local) = self.body.exprs[place].kind {
-            self.expr_into(Some(slot_of(local).into()), value);
+            let slot = slot_of(local);
+            if self.writes_too_early(value, slot) {
+                let value = self.operand(value);
+                self.assign(slot.into(), Rvalue::Use(value), span);
+            } else {
+                self.expr_into(Some(slot.into()), value);
+            }
             self.mark_change(place, span);
             return;
         }
@@ -114,6 +130,31 @@ impl Builder<'_> {
         };
         let target = self.place(place);
         self.assign(target, value, span);
+    }
+
+    /// Whether `expr_into` would change a variable while the old value is still needed: when it builds a new
+    /// value part by part, or when a function writes a large result that it could also reach through a pointer.
+    fn writes_too_early(&self, value: ExprId, variable: Slot) -> bool {
+        if !matches!(self.types.get(self.type_of(value)), Type::Adt(_) | Type::Tuple(_)) {
+            return false;
+        }
+        match &self.body.exprs[value].kind {
+            ExprKind::Construct { .. } | ExprKind::Tuple(_) => true,
+            ExprKind::Call { .. } | ExprKind::MethodCall { .. } => self.slots[variable].address_taken,
+            ExprKind::Block { tail: Some(tail), .. } => self.writes_too_early(*tail, variable),
+            ExprKind::If { then, otherwise: Some(otherwise), .. } => {
+                self.writes_too_early(*then, variable) || self.writes_too_early(*otherwise, variable)
+            }
+            _ => false,
+        }
+    }
+
+    /// Runs the parts of a new struct or tuple in the order of the source, and writes each one to its place.
+    fn parts_into(&mut self, target: Option<Place>, parts: impl Iterator<Item = (u32, ExprId)>) {
+        for (index, value) in parts {
+            let target = target.map(|target| self.project(target, Projection::Field(index)));
+            self.expr_into(target, value);
+        }
     }
 
     fn if_into(
@@ -166,17 +207,29 @@ impl Builder<'_> {
         }
     }
 
-    fn call_into(&mut self, target: Option<Place>, callee: ExprId, args: &[ExprId], ty: TypeId, span: Span) {
-        let ExprKind::Fn(callee) = self.body.exprs[callee].kind else {
-            unreachable!("type checking reports calls to anything else");
-        };
+    /// Runs the arguments and calls the function that `callee` names. `passed` has the arguments before those.
+    fn call_into(
+        &mut self,
+        target: Option<Place>,
+        id: ExprId,
+        callee: ExprId,
+        mut passed: Vec<Operand>,
+        args: &[ExprId],
+    ) {
         let last_write = args.iter().rposition(|arg| self.may_write[arg.index()]);
-        let operands = args.iter().enumerate().map(|(index, &arg)| {
-            let may_change = last_write.is_some_and(|last| last > index);
-            self.operand_before(arg, may_change)
-        });
-        let args = operands.collect();
-        let target = target.unwrap_or_else(|| self.temporary(ty).into());
+        for (index, &arg) in args.iter().enumerate() {
+            passed.push(self.operand_before(arg, last_write.is_some_and(|last| last > index)));
+        }
+        if self.current.is_none() {
+            // One of the arguments never finishes, and may not even have a type with the method.
+            return;
+        }
+        let callee = match (&self.body.exprs[callee].kind, self.body_types.members.get(&callee)) {
+            (ExprKind::Fn(function), _) | (_, Some(Member::Function(function))) => *function,
+            _ => unreachable!("type checking reports calls to anything else"),
+        };
+        let (args, span) = (passed, self.span(id));
+        let target = target.unwrap_or_else(|| self.temporary(self.type_of(id)).into());
         let next = self.new_block();
         self.terminate(TerminatorKind::Call { callee, args, target, next }, span);
         self.enter(next);
@@ -195,7 +248,7 @@ impl Builder<'_> {
                 self.mark_read(id);
                 Operand::Copy(slot_of(*local).into())
             }
-            ExprKind::Deref(_) | ExprKind::Index { .. } if ty != TypeId::NEVER => {
+            ExprKind::Deref(_) | ExprKind::Index { .. } | ExprKind::Field { .. } if ty != TypeId::NEVER => {
                 Operand::Copy(self.place(id))
             }
             ExprKind::Block { stmts, tail: Some(tail) } => {
@@ -220,10 +273,15 @@ impl Builder<'_> {
     /// memory the value comes from, the value is copied first.
     pub(super) fn operand_before(&mut self, id: ExprId, may_write: bool) -> Operand {
         let operand = self.operand(id);
+        self.keep(operand, self.span(id), may_write)
+    }
+
+    /// Copies a value if something that runs before it is used could change the memory it comes from.
+    pub(super) fn keep(&mut self, operand: Operand, span: Span, may_write: bool) -> Operand {
         let Operand::Copy(place) = operand else { return operand };
         let SlotDecl { mutable, address_taken, .. } = self.slots[place.slot];
-        if may_write && (mutable || address_taken || !place.path.is_empty()) {
-            return self.store(Rvalue::Use(operand), self.type_of(id), self.span(id));
+        if may_write && (mutable || address_taken || place.path.follows_pointer(&self.projections)) {
+            return self.store(Rvalue::Use(operand), self.place_type(place), span);
         }
         operand
     }
@@ -268,7 +326,9 @@ impl Builder<'_> {
                 self.operator(*op, left, right, span)
             }
             ExprKind::AddressOf(place) => self.address_of(*place),
-            ExprKind::Deref(_) | ExprKind::Index { .. } => Rvalue::Use(Operand::Copy(self.place(id))),
+            ExprKind::Deref(_) | ExprKind::Index { .. } | ExprKind::Field { .. } => {
+                Rvalue::Use(Operand::Copy(self.place(id)))
+            }
             ExprKind::Cast { value, .. } => {
                 let (from, to) = (self.type_of(*value), self.type_of(id));
                 let value = self.operand(*value);

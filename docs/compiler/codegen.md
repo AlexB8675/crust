@@ -11,7 +11,8 @@ uses LLVM.
 |---|---|
 | `lib.rs` | The interface of the crate, and the declarations of all functions. |
 | `function.rs` | The body of one function. |
-| `memory.rs` | Reading and writing places, addresses, and the sizes of types. |
+| `calls.rs` | How functions get their arguments and return their results. |
+| `memory.rs` | Reading and writing places, and addresses. |
 | `runtime.rs` | `crust_rt.panic`, and the C function `main` where the program starts. |
 | `llvm.rs` | A small layer over LLVM's C interface. It is the only file with `unsafe` code. |
 | `build.rs` | Finds LLVM: in `CRUST_LLVM_DIR`, or else through the `PATH` folder that holds `LLVM-C.dll`. |
@@ -20,10 +21,11 @@ uses LLVM.
 
 | MIR | LLVM |
 |---|---|
-| Slot | An `alloca` at the start of the function. LLVM turns them into registers. |
+| Slot | An `alloca` at the start of the function. LLVM turns them into registers. A struct or tuple is just a number of bytes there, such as `[24 x i8]`. |
+| `_1.2` | The address of `_1` and the distance from the layout. |
 | Block | A block with the same name. A block `start` before them reserves the slots. |
 | `bool` | `i1` while it is computed, one byte in memory. |
-| `()` | Nothing. It is not passed to functions, and has a slot only if its address is taken. |
+| `()`, empty structs | Nothing. They are not passed to functions, and have a slot only if their address is taken. |
 | `offset(p, n)` | `getelementptr inbounds`, which counts in bytes times the size of a value. |
 | `distance(p, q)` | The difference of the two addresses, divided by the size of a value. |
 | Pointers to `usize` and back | `ptrtoint` and `inttoptr`. |
@@ -32,8 +34,25 @@ uses LLVM.
 | Float to integer | `llvm.fptosi.sat` and `llvm.fptoui.sat`, which clamp and turn NaN into 0. |
 | `assert` | A jump to a block that calls `crust_rt.panic` with the finished message. |
 
-**Names.** Functions written in Crust are called `crust.name`, and those of the runtime `crust_rt.name`, so a
-function called `exit`, `memcpy` or `panic` doesn't clash with either. C functions keep their names.
+**Structs and tuples.** The layout says how a value is passed around:
+
+| `ValueKind` | Argument | Result |
+|---|---|---|
+| `Nothing` | none | `void` |
+| `Scalar` | itself | itself |
+| `Pair` | two arguments | both in registers, as `{ double, double }` |
+| `Memory` | a pointer to a copy, which belongs to the called function | written through a pointer from the caller, marked `sret` |
+
+A temporary value that is passed in memory isn't copied, since nothing else uses it. Copies for arguments get
+lifetime markers, so that they can share their place on the stack. Assignments of values in memory use `memmove`,
+because in `*p = *q` both can be the same. LLVM replaces it where it sees that they can't.
+
+**Addresses.** Only where a program reads or writes memory is LLVM told that it exists (`inbounds`). The address
+`&p.x` alone promises nothing about `p`, which may dangle.
+
+**Names.** Functions written in Crust are called `crust.name` or `crust.Type::name`, and those of the runtime
+`crust_rt.name`, so a function called `exit`, `memcpy` or `panic` doesn't clash with either. C functions keep their
+names.
 
 **C functions** follow the Windows x64 rules. For the types of this milestone, only `bool` needs care: it is
 passed as a whole byte that is 0 or 1.
@@ -43,9 +62,11 @@ also prints whatever the program still had buffered. It is marked `cold` and `no
 calls out of the way of the normal path. It is left out when nothing can panic.
 
 **Promises to LLVM.** Parameters and results of Crust functions are marked `noundef`, since they always have a
-value, and pointers also `nonnull`. C functions get neither. Two things are never promised: that a pointer leads
-to memory (`dereferenceable`), because it may dangle while nobody uses it, and that memory doesn't change because
-a `*const T` leads to it (`readonly`), because other pointers may change it.
+value, and pointers also `nonnull`. Pointers to the memory of an argument or a result are also `noalias`,
+`writable` and `dereferenceable`, since nothing else uses that memory during the call. C functions get none of
+this. Two things are never promised: that a pointer leads to memory (`dereferenceable`), because it may dangle
+while nobody uses it, and that memory doesn't change because a `*const T` leads to it (`readonly`), because other
+pointers may change it.
 
 ## Invariants
 

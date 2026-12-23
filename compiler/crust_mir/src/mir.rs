@@ -2,7 +2,7 @@
 
 use crust_hir::{BinaryOp, UnaryOp};
 use crust_resolve::FnId;
-use crust_source::{Id, IdVec, Ident, Span};
+use crust_source::{Id, IdVec, Ident, Interner, Span};
 use crust_typeck::{Signature, Type, TypeId, Types};
 
 crust_source::define_id!(
@@ -30,6 +30,8 @@ pub struct Program {
 
 pub struct Function {
     pub name: Ident,
+    /// The name of the struct whose `impl` block it is in.
+    pub owner: Option<Ident>,
     pub is_extern: bool,
     pub signature: Signature,
     /// `None` for `extern` functions.
@@ -63,6 +65,16 @@ pub struct Path {
 pub enum Projection {
     /// To what the pointer in this place points to.
     Deref,
+    /// To a field of a struct or tuple.
+    Field(u32),
+}
+
+impl Function {
+    /// The name with the type it belongs to, such as `Point::length`.
+    pub fn full_name(&self, names: &Interner) -> String {
+        let name = names.get(self.name.name);
+        self.owner.map_or(name.into(), |owner| format!("{}::{name}", names.get(owner.name)))
+    }
 }
 
 impl From<Slot> for Place {
@@ -79,6 +91,11 @@ impl Path {
     /// The steps of this path in `projections`.
     pub fn steps(self, projections: &[Projection]) -> &[Projection] {
         &projections[self.start as usize..][..self.len as usize]
+    }
+
+    /// Whether this leads out of the slot that it starts from.
+    pub fn follows_pointer(self, projections: &[Projection]) -> bool {
+        self.steps(projections).contains(&Projection::Deref)
     }
 }
 
@@ -229,6 +246,20 @@ impl Body {
         place.path.steps(&self.projections)
     }
 
+    /// The slots of the return value and the parameters.
+    pub fn passed_slots(&self) -> impl Iterator<Item = (Slot, &SlotDecl)> {
+        self.slots.iter_enumerated().take(self.param_count as usize + 1)
+    }
+
+    /// The slot of an argument that is a whole temporary value. The function that is called may use this memory
+    /// as its own.
+    pub fn passed_temporary(&self, arg: &Operand) -> Option<Slot> {
+        let Operand::Copy(Place { slot, path }) = *arg else { return None };
+        let decl = &self.slots[slot];
+        let is_temporary = decl.name.is_none() && !decl.address_taken && slot != Slot::RETURN;
+        (is_temporary && path.is_empty()).then_some(slot)
+    }
+
     pub fn place_type(&self, place: Place, types: &Types) -> TypeId {
         self.steps(place).iter().fold(self.slots[place.slot].ty, |ty, step| step.leads_to(ty, types))
     }
@@ -246,9 +277,18 @@ impl Body {
 impl Projection {
     /// The type after this step from a place with type `ty`.
     pub fn leads_to(self, ty: TypeId, types: &Types) -> TypeId {
+        self.try_from_type(ty, types).unwrap_or_else(|| unreachable!("{self:?} from {:?}", types.get(ty)))
+    }
+
+    /// Like `leads_to`, but returns `None` if this step isn't possible.
+    pub(crate) fn try_from_type(self, ty: TypeId, types: &Types) -> Option<TypeId> {
         match (self, types.get(ty)) {
-            (Projection::Deref, Type::Pointer { to, .. }) => to,
-            (step, ty) => unreachable!("{step:?} from {ty:?}"),
+            (Projection::Deref, Type::Pointer { to, .. }) => Some(to),
+            (Projection::Field(index), Type::Tuple(parts)) => types.list(parts).get(index as usize).copied(),
+            (Projection::Field(index), Type::Adt(adt)) => {
+                types.adt(adt).variants[0].fields.get(index as usize).map(|field| field.ty)
+            }
+            _ => None,
         }
     }
 }

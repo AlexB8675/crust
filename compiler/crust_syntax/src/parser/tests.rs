@@ -77,6 +77,20 @@ fn precedence() {
         ("a && &&b == &c", "(and a (== (address (address b)) (address c)))"),
         ("a--*b", "(- a (neg (deref b)))"),
         ("*f(&x)[0] = 1", "(= (deref (index (call f (address x)) 0)) 1)"),
+        ("-a.b.c(1).d[2]", "(neg (index (field (method c (field a b) 1) d) 2))"),
+        ("&a.b as *u8", "(as (address (field a b)) *u8)"),
+        ("t.0.1 + t.1 .0", "(+ (field (field t 0) 1) (field (field t 1) 0))"),
+        ("P::new(1).x", "(field (call P::new 1) x)"),
+        ("P { x: a.b, y }.x", "(field (struct P (x (field a b)) (y y)) x)"),
+        ("(a.f)(1)", "(call (field a f) 1)"),
+        ("(1, 2.5)", "(tuple 1 2.5)"),
+        ("(1,)", "(tuple 1)"),
+        ("()", "(tuple)"),
+        ("((a), (b, ()))", "(tuple a (tuple b (tuple)))"),
+        (
+            "if (P { x: 1 }) == f(P { x: 2 }) { }",
+            "(if (== (struct P (x 1)) (call f (struct P (x 2)))) (block))",
+        ),
     ] {
         assert_eq!(expr(source), want);
     }
@@ -115,7 +129,7 @@ fn one_mistake_one_error() {
         ("fn f() { (1 + 2; }", vec![E0102]),
         ("fn f() { a < b < c; }", vec![E0103]),
         ("fn f() { a < b == c > d; }", vec![E0103]),
-        ("struct X { a: i32 } fn g() { }", vec![E0100]),
+        ("trait X { a: i32 } fn g() { }", vec![E0100]),
         ("fn f() { a b c; d; }", vec![E0100]),
         ("fn f() { g(1 2); g(1; }", vec![E0100, E0102]),
         ("fn f() { g(1, *, 3); }", vec![E0100]),
@@ -222,6 +236,10 @@ fn deep_nesting_is_an_error_not_a_crash() {
         ("if a { } else ", "{ }", ""),
         ("if a { ", "1", " }"),
         ("return ", "1", ""),
+        ("", "a", ".b"),
+        ("", "a", ".b()"),
+        ("P { a: ", "1", " }"),
+        ("(1, ", "2", ")"),
     ] {
         assert_eq!(nested(open, middle, close), [E0105, E0100], "{open}{middle}{close}");
     }
@@ -427,4 +445,107 @@ fn deeply_nested_types_are_one_error() {
     with_deep_stack(|| assert_eq!(functions(&source(100_000)), ["f", "g"]));
     let cast = format!("fn f() {{ 0 as {}i32; }}", "*".repeat(100_000));
     assert_eq!(codes(&cast), [E0105]);
+}
+
+#[test]
+fn structs() {
+    let source = "pub struct P { pub x: f64, y: (i32, *P), } struct Meters(f64, pub u8); struct Marker; struct Empty { }";
+    let want =
+        "(pub struct P (x f64) (y (i32 *P)))\n(struct Meters (f64) (u8))\n(struct Marker)\n(struct Empty)\n";
+    assert_eq!(tree(source), want);
+    assert_eq!(tree("fn f(a: (i32), b: (i32,), c: ()) { }"), "(fn f ((a i32) (b (i32)) (c ())) (block))\n");
+}
+
+#[test]
+fn methods() {
+    let source = "impl P { fn a(self) { } pub fn b(*self, n: i32) -> Self { self.x } fn c(*const self); fn d() { Self::a } }";
+    assert_eq!(
+        parsed(source).tree,
+        "(impl P (fn a (self) (block)) (pub fn b (*self (n i32)) Self (block (tail (field self x)))) \
+         (fn c (*const self) (block (tail error))) (fn d () (block (tail Self::a))))\n"
+    );
+    assert_eq!(codes(source), [E0100], "only `c` has no body");
+}
+
+#[test]
+fn misplaced_and_borrowed_receivers_are_explained() {
+    let borrowed = "write `*self` to change the value, or `*const self` to only read it";
+    for (source, want) in [
+        ("impl P { fn f(&self) { } }", borrowed),
+        ("impl P { fn f(&mut self, a: i32) { } }", borrowed),
+        ("impl P { fn f(self: *P) { } }", "write `self`, `*self` or `*const self`, without a type"),
+        ("impl P { fn f(a: i32, *self) { } }", "write it before the other parameters"),
+        ("fn f(*self) { }", "put the function in an `impl` block, or give the parameter a name and a type"),
+        ("extern \"C\" { fn f(self); }", "give the parameter a name and a type"),
+    ] {
+        assert_eq!(codes(source), [E0100], "{source}");
+        assert_eq!(help(source), want, "{source}");
+    }
+}
+
+#[test]
+fn a_struct_literal_in_a_condition_needs_parentheses() {
+    for source in [
+        "fn f() { if a == P { x: 1 } { } b }",
+        "fn f() { while P { x, y }.x { } b }",
+        "fn f() { if a { } else if P { x: 1 } == a { } b }",
+    ] {
+        assert_eq!(codes(source), [E0100], "{source}");
+        assert_eq!(
+            help(source),
+            "write `(P { … })`, so that the `{` doesn't look like the start of the block"
+        );
+    }
+    assert_eq!(codes("fn f() { if a { b } while a { } if a { b.c } }"), []);
+    assert_eq!(codes("fn f() { if g(P { x: 1 }) && { P { x: 1 }.y } && p[P { x: 1 }.z] { } }"), []);
+}
+
+#[test]
+fn broken_structs_and_literals_are_one_error() {
+    for source in [
+        "struct P { x f64, y: f64 } fn g() { }",
+        "struct P { x: f64; y: f64 } fn g() { }",
+        "struct P { x: f64 y: f64 } fn g() { }",
+        "struct P { type: f64 } fn g() { }",
+        "struct P<T> { x: T } fn g() { }",
+        "struct { x: f64 } fn g() { }",
+        "struct P(x: f64); fn g() { }",
+        "impl { fn f() { } } fn g() { }",
+        "impl P { fn f() { } x: i32 } fn g() { }",
+        "impl P { x: i32 fn f() { } } fn g() { }",
+        "pub impl P { } fn g() { }",
+        "fn f() { P { x = 1, y: 2 }; } fn g() { }",
+        "fn f() { P { 1, 2 }; } fn g() { }",
+        "fn f() { a.; } fn g() { }",
+        "fn f() { a.match; } fn g() { }",
+        "fn f() { a.b.(1); } fn g() { }",
+        "fn f() { P::; } fn g() { }",
+        "fn f() { (1, 2; } fn g() { }",
+        "fn f() { (1 2); } fn g() { }",
+        "fn f() { struct P { x: f64 } } fn g() { }",
+    ] {
+        assert_eq!(codes(source).len(), 1, "{source}: {:?}", codes(source));
+        assert_eq!(functions(source).last().map(String::as_str), Some("g"), "{source}");
+    }
+    assert_eq!(codes("struct P { x: f64 fn g() { }"), [E0102]);
+    assert_eq!(codes("struct P(f64)\nfn g() { }"), [E0101]);
+    assert_eq!(codes("struct P\nfn g() { }"), [E0101]);
+}
+
+#[test]
+fn only_a_broken_struct_is_marked() {
+    let broken = |source: &str| match &parsed(source).file.items[0] {
+        Item::Struct(item) => item.is_broken,
+        _ => panic!("{source}"),
+    };
+    assert!(broken("struct P { x f64 }"));
+    assert!(!broken("struct P { x: f64 } fn f() { 1 + }"));
+}
+
+#[test]
+fn deeply_nested_tuple_types_are_one_error() {
+    let source =
+        |deep: usize| format!("fn f(p: {}i32{}) {{ }} fn g() {{ }}", "(".repeat(deep), ",)".repeat(deep));
+    assert_eq!(codes(&source(1_990)), []);
+    assert_eq!(codes(&source(100_000)), [E0105]);
 }

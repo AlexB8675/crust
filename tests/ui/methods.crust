@@ -1,0 +1,44 @@
+struct Counter {
+    count: i32,
+}
+
+struct Other {
+    count: i32,
+    count: i32,
+}
+
+impl Counter {
+    fn new() -> Self { Counter { count: 0 } }
+    fn get(*const self) -> i32 { self.count }
+    fn grow(*self, by: i32) { self.count += by; }
+    fn taken(self) { self = Counter::new(); }
+    fn kept(*const self) { self.count = 1; self.grow(1); }
+    fn get(self) { }
+    fn late(a: i32, self) { }
+}
+
+impl Missing { }
+
+impl i32 {
+    fn double(self) -> i32 { self * 2 }
+}
+
+struct Other;
+
+fn f(c: Counter, p: *const Counter) {
+    c.gte();
+    c.new();
+    c.count();
+    c.grow();
+    c.grow(1);
+    p.grow(1);
+    Counter::new().grow(true);
+    Counter::got();
+    Counter::new;
+    Counter::count;
+    Counter::grow(p, 1);
+    1.max(2);
+    let mut mine = Counter::new();
+    mine.grow(1, 2);
+    self.count;
+}

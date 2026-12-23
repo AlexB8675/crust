@@ -1,0 +1,22 @@
+error[E0312]: the struct `Tree` contains itself, so it would never end
+ --> sizes.crust:3:11
+  |
+1 | struct Tree {
+  |        ---- `Tree` starts here
+3 |     left: Tree,
+  |           ^^^^ another `Tree` is in here
+  |
+  = help: a pointer always has the same size: write `*Tree`
+
+error[E0312]: the struct `A` contains itself, so it would never end
+ --> sizes.crust:8:15
+  |
+6 | struct A { b: B }
+  |        - `A` starts here
+8 | struct C { a: A }
+  |        - `C` is a part of `A`
+  |               ^ another `A` is in here
+  |
+  = help: a pointer always has the same size: write `*A`
+
+2 errors

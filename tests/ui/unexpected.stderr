@@ -28,11 +28,11 @@ error[E0100]: expected an argument or `)`, found `,`
 5 |     foo(1, , 2);
   |            ^
 
-error[E0100]: expected `fn`, `pub` or `extern`, found `struct`
+error[E0100]: expected an item, such as `fn` or `struct`, found `trait`
  --> unexpected.crust:8:1
   |
-8 | struct Point { x: i32 }
-  | ^^^^^^
+8 | trait Point { x: i32 }
+  | ^^^^^
 
 error[E0100]: expected a function name, found `(`
   --> unexpected.crust:10:4

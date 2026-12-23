@@ -5,7 +5,7 @@
 
 use std::fmt::Write;
 
-use crust_resolve::PrimitiveType;
+use crust_resolve::{AdtId, PrimitiveType};
 use crust_source::{Id, Interner};
 use rustc_hash::FxHashMap;
 
@@ -16,11 +16,14 @@ const UNARY: u8 = 11;
 const CALL: u8 = 12;
 const ATOM: u8 = 13;
 
-/// Prints every function, separated by empty lines.
+/// Prints every struct and function, with empty lines around functions.
 pub fn print_hir(program: &Program, names: &Interner) -> String {
     let mut out = String::new();
-    for (id, function) in program.fns.iter_enumerated() {
-        if id.index() > 0 {
+    for adt in program.adts.iter() {
+        print_struct(program, adt, names, &mut out);
+    }
+    for function in program.fns.iter() {
+        if !out.is_empty() {
             out.push('\n');
         }
         print_function(program, function, names, &mut out);
@@ -28,15 +31,31 @@ pub fn print_hir(program: &Program, names: &Interner) -> String {
     out
 }
 
+fn print_struct(program: &Program, adt: &Adt, names: &Interner, out: &mut String) {
+    let Variant { name, shape, fields } = &adt.variants[0];
+    let fields = fields.iter().map(|field| {
+        let name = field.name.map_or(String::new(), |name| format!("{}: ", names.get(name.name)));
+        name + &program.type_name(field.ty, names)
+    });
+    let fields = fields.collect::<Vec<_>>().join(", ");
+    *out += &format!("struct {}", names.get(name.name));
+    *out += &match shape {
+        Shape::Unit => ";\n".into(),
+        Shape::Tuple => format!("({fields});\n"),
+        Shape::Named if fields.is_empty() => " { }\n".into(),
+        Shape::Named => format!(" {{ {fields} }}\n"),
+    };
+}
+
 fn print_function(program: &Program, function: &Function, names: &Interner, out: &mut String) {
     let params = function
         .params
         .iter()
-        .map(|(name, ty)| format!("{}: {}", names.get(name.name), program.type_name(*ty)));
+        .map(|(name, ty)| format!("{}: {}", names.get(name.name), program.type_name(*ty, names)));
     let params = params.collect::<Vec<_>>().join(", ");
     let keyword = if function.is_extern { "extern fn" } else { "fn" };
-    let ret = function.ret.map_or("()".into(), |ty| program.type_name(ty));
-    *out += &format!("{keyword} {}({params}) -> {ret}", names.get(function.name.name));
+    let ret = function.ret.map_or("()".into(), |ty| program.type_name(ty, names));
+    *out += &format!("{keyword} {}({params}) -> {ret}", program.function_name(function, names));
     if let Some(body) = &function.body {
         let locals = local_names(body, names);
         let mut printer = Printer { program, body, names, locals, indent: 0, out };
@@ -60,13 +79,27 @@ fn local_names(body: &Body, names: &Interner) -> Vec<String> {
 }
 
 impl Program {
+    /// The name of a function, with that of the type it belongs to: `Point::length`.
+    pub fn function_name(&self, function: &Function, names: &Interner) -> String {
+        let name = names.get(function.name.name);
+        match function.owner {
+            Some(owner) => format!("{}::{name}", names.get(self.adts[owner].name.name)),
+            None => name.into(),
+        }
+    }
+
     /// A type as it is written in the source.
-    fn type_name(&self, id: TypeRefId) -> String {
-        match self.types[id].kind {
+    fn type_name(&self, id: TypeRefId, names: &Interner) -> String {
+        match &self.types[id].kind {
             TypeRefKind::Primitive(ty) => ty.name().into(),
             TypeRefKind::Unit => "()".into(),
+            TypeRefKind::Tuple(parts) => {
+                let shown: Vec<_> = parts.iter().map(|part| self.type_name(*part, names)).collect();
+                format!("({}{})", shown.join(", "), if parts.len() == 1 { "," } else { "" })
+            }
+            TypeRefKind::Adt(adt) => names.get(self.adts[*adt].name.name).into(),
             TypeRefKind::Pointer { mutable, to } => {
-                format!("*{}{}", if mutable { "" } else { "const " }, self.type_name(to))
+                format!("*{}{}", if *mutable { "" } else { "const " }, self.type_name(*to, names))
             }
             TypeRefKind::Error => "error".into(),
         }
@@ -119,7 +152,34 @@ impl Printer<'_> {
             ExprKind::Float { value, suffix } => self.number(format_args!("{:?}", value.as_f64), *suffix),
             ExprKind::Bool(value) => self.text(if *value { "true" } else { "false" }),
             ExprKind::Local(id) => self.local(*id),
-            ExprKind::Fn(id) => self.text(self.names.get(self.program.fns[*id].name.name)),
+            ExprKind::Fn(id) => {
+                let name = self.program.function_name(&self.program.fns[*id], self.names);
+                self.text(&name);
+            }
+            ExprKind::TypeMember { ty, name } => {
+                self.ty(*ty);
+                self.text("::");
+                self.text(self.names.get(name.name));
+            }
+            ExprKind::Construct { adt, variant, fields } => self.construct(*adt, *variant, fields),
+            ExprKind::Tuple(values) => {
+                self.list(values.iter().copied());
+                if values.len() == 1 {
+                    self.out.pop();
+                    self.text(",)");
+                }
+            }
+            ExprKind::Field { base, name } => {
+                self.expr(*base, CALL);
+                self.text(".");
+                self.text(self.names.get(name.name));
+            }
+            ExprKind::MethodCall { base, name, args } => {
+                self.expr(*base, CALL);
+                self.text(".");
+                self.text(self.names.get(name.name));
+                self.list(args.iter().copied());
+            }
             ExprKind::Unary { op, operand } => {
                 self.text(op.symbol());
                 self.expr(*operand, UNARY);
@@ -147,16 +207,13 @@ impl Printer<'_> {
             ExprKind::Cast { value, ty } => {
                 self.expr(*value, CAST);
                 self.text(" as ");
-                self.text(&self.program.type_name(*ty));
+                self.ty(*ty);
             }
             ExprKind::Call { callee, args } => {
-                self.expr(*callee, CALL);
-                self.text("(");
-                for (index, arg) in args.iter().enumerate() {
-                    self.text(if index == 0 { "" } else { ", " });
-                    self.expr(*arg, 0);
-                }
-                self.text(")");
+                // Without parentheses, `(a.b)()` would look like a method call.
+                let is_field = matches!(self.body.exprs[*callee].kind, ExprKind::Field { .. });
+                self.expr(*callee, if is_field { ATOM } else { CALL });
+                self.list(args.iter().copied());
             }
             ExprKind::Let { local, init } => {
                 let body = self.body;
@@ -165,7 +222,7 @@ impl Printer<'_> {
                 self.local(*local);
                 if let Some(ty) = declared.ty {
                     self.text(": ");
-                    self.text(&self.program.type_name(ty));
+                    self.ty(ty);
                 }
                 if let Some(init) = init {
                     self.text(" = ");
@@ -205,6 +262,41 @@ impl Printer<'_> {
             }
             ExprKind::Block { stmts, tail } => self.block(stmts, *tail),
             ExprKind::Error => self.text("error"),
+        }
+    }
+
+    fn ty(&mut self, id: TypeRefId) {
+        self.out.push_str(&self.program.type_name(id, self.names));
+    }
+
+    /// Prints values in parentheses.
+    fn list(&mut self, values: impl Iterator<Item = ExprId>) {
+        self.text("(");
+        for (index, value) in values.enumerate() {
+            self.text(if index == 0 { "" } else { ", " });
+            self.expr(value, 0);
+        }
+        self.text(")");
+    }
+
+    fn construct(&mut self, adt: AdtId, variant: u32, fields: &[(u32, ExprId)]) {
+        let variant = &self.program.adts[adt].variants[variant as usize];
+        self.text(self.names.get(variant.name.name));
+        match variant.shape {
+            Shape::Unit => {}
+            Shape::Tuple => self.list(fields.iter().map(|(_, value)| *value)),
+            Shape::Named => {
+                self.text(" {");
+                for (position, (index, value)) in fields.iter().enumerate() {
+                    self.text(if position == 0 { " " } else { ", " });
+                    if let Some(name) = variant.fields[*index as usize].name {
+                        self.text(self.names.get(name.name));
+                        self.text(": ");
+                    }
+                    self.expr(*value, 0);
+                }
+                self.text(" }");
+            }
         }
     }
 
@@ -267,12 +359,18 @@ fn precedence(kind: &ExprKind) -> u8 {
         ExprKind::Binary { op, .. } => op.precedence(),
         ExprKind::Cast { .. } => CAST,
         ExprKind::Unary { .. } | ExprKind::AddressOf(_) | ExprKind::Deref(_) => UNARY,
-        ExprKind::Call { .. } | ExprKind::Index { .. } => CALL,
+        ExprKind::Call { .. }
+        | ExprKind::MethodCall { .. }
+        | ExprKind::Field { .. }
+        | ExprKind::Index { .. } => CALL,
         ExprKind::Int { .. }
         | ExprKind::Float { .. }
         | ExprKind::Bool(_)
         | ExprKind::Local(_)
         | ExprKind::Fn(_)
+        | ExprKind::TypeMember { .. }
+        | ExprKind::Construct { .. }
+        | ExprKind::Tuple(_)
         | ExprKind::Break
         | ExprKind::Continue
         | ExprKind::Error => ATOM,
