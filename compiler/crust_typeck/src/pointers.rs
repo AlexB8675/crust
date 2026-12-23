@@ -1,0 +1,165 @@
+//! Checks expressions that make or use pointers.
+
+use crust_hir::{BinaryOp, ExprId, ExprKind, LocalId};
+
+use crate::check::{Because, Checker, Expected, Needs};
+use crate::infer::{Kind, Look};
+use crate::types::{IntType, MAX_TYPE_DEPTH, Type, TypeId, TypeStore};
+
+/// How an expression gets to the memory it stands for.
+pub(crate) enum Access {
+    Variable(LocalId),
+    /// Through the value of `pointer`.
+    Pointer {
+        pointer: ExprId,
+        mutable: bool,
+    },
+    /// It is a calculated value, which only lives until its statement ends.
+    Temporary,
+}
+
+impl Checker<'_> {
+    pub fn access(&mut self, place: ExprId) -> Access {
+        match self.body.exprs[place].kind {
+            ExprKind::Local(local) => Access::Variable(local),
+            ExprKind::Deref(pointer) | ExprKind::Index { base: pointer, .. } => {
+                // After an error the type isn't a pointer, and nothing more should be reported.
+                let mutable = self.pointer(self.type_of(pointer)).is_none_or(|(_, mutable)| mutable);
+                Access::Pointer { pointer, mutable }
+            }
+            _ => Access::Temporary,
+        }
+    }
+
+    /// Reports a place that is assigned to but can't change. Variables are left to a later stage, which knows
+    /// whether this is their first value.
+    pub fn check_can_change(&mut self, place: ExprId) {
+        if let Access::Pointer { pointer, mutable: false } = self.access(place) {
+            self.changed_through_const(place, pointer);
+        }
+    }
+
+    pub fn address_of(&mut self, id: ExprId, place: ExprId) -> TypeId {
+        let to = self.expr(place, None);
+        // With the known type instead of a variable, its depth is known too.
+        let to = self.infer.shallow(to);
+        if to == TypeId::NEVER || to == TypeId::ERROR {
+            return to;
+        }
+        let mutable = match self.access(place) {
+            Access::Variable(local) => self.body.locals[local].mutable,
+            Access::Pointer { mutable, .. } => mutable,
+            Access::Temporary => false,
+        };
+        let ty = self.infer.types.intern(Type::Pointer { to, mutable });
+        if self.infer.types.depth(ty) > MAX_TYPE_DEPTH {
+            self.type_too_deep(self.body.exprs[id].span);
+            return TypeId::ERROR;
+        }
+        ty
+    }
+
+    /// Reports the address of a temporary value where a `let` would keep it. `id` is the value of the `let`, or
+    /// a part of it.
+    pub fn check_kept_addresses(&mut self, id: ExprId) {
+        match self.body.exprs[id].kind {
+            ExprKind::AddressOf(place) => {
+                let is_known = !matches!(self.type_of(id), TypeId::ERROR | TypeId::NEVER);
+                if is_known && matches!(self.access(place), Access::Temporary) {
+                    self.address_of_temporary(id);
+                }
+            }
+            ExprKind::Block { tail: Some(value), .. } | ExprKind::Cast { value, .. } => {
+                self.check_kept_addresses(value);
+            }
+            ExprKind::If { then, otherwise: Some(otherwise), .. } => {
+                self.check_kept_addresses(then);
+                self.check_kept_addresses(otherwise);
+            }
+            _ => {}
+        }
+    }
+
+    /// Finds what `pointer` points to, for `*pointer` and `pointer[…]`.
+    pub fn target(&mut self, op: &'static str, pointer: ExprId) -> TypeId {
+        let ty = self.expr(pointer, None);
+        match self.infer.look(ty) {
+            Look::Known(Type::Pointer { to, .. }) => to,
+            Look::Known(Type::Error | Type::Never) => ty,
+            Look::Open(Kind::Any | Kind::Diverging) => {
+                self.not_known_yet(pointer);
+                self.infer.unify(ty, TypeId::ERROR);
+                TypeId::ERROR
+            }
+            _ => {
+                self.wrong_operand(op, Needs::Pointer, ty, pointer);
+                TypeId::ERROR
+            }
+        }
+    }
+
+    /// Checks `left op right` or `left op= right`, whose left side is a pointer of type `first`.
+    pub fn pointer_operator(
+        &mut self,
+        op: BinaryOp,
+        first: TypeId,
+        left: ExprId,
+        right: ExprId,
+        is_assignment: bool,
+    ) -> TypeId {
+        let same = Some(Expected { ty: first, because: Because::SameAs(left) });
+        match op {
+            BinaryOp::Add => {
+                let count = self.expr(right, None);
+                self.count(right, count);
+                first
+            }
+            BinaryOp::Sub => {
+                let second = self.expr(right, None);
+                if is_assignment || self.pointer(second).is_none() {
+                    self.count(right, second);
+                    return first;
+                }
+                match self.fit(right, second, same) {
+                    TypeId::ERROR => TypeId::ERROR,
+                    _ => TypeId::ISIZE,
+                }
+            }
+            op if op.is_comparison() => {
+                self.expr(right, same);
+                TypeId::BOOL
+            }
+            op => {
+                self.wrong_operand(op.symbol(), Needs::of(op), first, left);
+                self.expr(right, None);
+                TypeId::ERROR
+            }
+        }
+    }
+
+    /// Checks a number of values to move a pointer by, now or once its type is known.
+    pub fn count(&mut self, id: ExprId, ty: TypeId) {
+        match self.infer.look(ty) {
+            Look::Open(_) => self.counts.push((id, ty)),
+            Look::Known(ty) if is_count(ty) => {}
+            Look::Known(_) => self.wrong_count(id, ty),
+        }
+    }
+
+    /// Decides the counts that are still open. Those that nothing else has decided can be negative.
+    pub fn decide_counts(&mut self) {
+        for (id, ty) in std::mem::take(&mut self.counts) {
+            match self.infer.look(ty) {
+                Look::Known(ty) if is_count(ty) => {}
+                Look::Open(Kind::Int) => _ = self.infer.unify(ty, TypeId::ISIZE),
+                // A variable without a type is reported where it is declared.
+                Look::Open(Kind::Any | Kind::Diverging) => {}
+                Look::Known(_) | Look::Open(Kind::Float) => self.wrong_count(id, ty),
+            }
+        }
+    }
+}
+
+fn is_count(ty: Type) -> bool {
+    matches!(ty, Type::Int(IntType::Isize | IntType::Usize) | Type::Error | Type::Never)
+}

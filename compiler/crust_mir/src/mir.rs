@@ -3,10 +3,10 @@
 use crust_hir::{BinaryOp, UnaryOp};
 use crust_resolve::FnId;
 use crust_source::{Id, IdVec, Ident, Span};
-use crust_typeck::{Signature, TypeId};
+use crust_typeck::{Signature, Type, TypeId, Types};
 
 crust_source::define_id!(
-    /// A place in a [`Body`] that holds one value. `_0` is the return value, then come the parameters.
+    /// The memory for one value in a [`Body`]. `_0` is the return value, then come the parameters.
     pub struct Slot
 );
 
@@ -40,6 +40,46 @@ pub struct Body {
     pub slots: IdVec<Slot, SlotDecl>,
     pub param_count: u32,
     pub blocks: IdVec<BlockId, Block>,
+    /// The steps of all places. Use [`Body::steps`].
+    pub projections: Vec<Projection>,
+}
+
+/// Memory that can be read, written or pointed to: a slot, or what some steps lead to from there.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Place {
+    pub slot: Slot,
+    pub path: Path,
+}
+
+/// The steps from a slot to a place, as a part of [`Body::projections`].
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct Path {
+    pub start: u32,
+    pub len: u32,
+}
+
+/// One step from a place to another.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Projection {
+    /// To what the pointer in this place points to.
+    Deref,
+}
+
+impl From<Slot> for Place {
+    fn from(slot: Slot) -> Self {
+        Self { slot, path: Path::default() }
+    }
+}
+
+impl Path {
+    pub fn is_empty(self) -> bool {
+        self.len == 0
+    }
+
+    /// The steps of this path in `projections`.
+    pub fn steps(self, projections: &[Projection]) -> &[Projection] {
+        &projections[self.start as usize..][..self.len as usize]
+    }
 }
 
 pub struct SlotDecl {
@@ -47,6 +87,8 @@ pub struct SlotDecl {
     /// `None` for the return value and for temporary values.
     pub name: Option<Ident>,
     pub mutable: bool,
+    /// Whether the source takes the address of it or a part of it. If not, only this function can change it.
+    pub address_taken: bool,
 }
 
 /// Steps that run one after the other, and what happens after them.
@@ -64,7 +106,7 @@ pub struct Statement {
 /// `simplify` removes them.
 pub enum StatementKind {
     Assign {
-        target: Slot,
+        target: Place,
         value: Rvalue,
     },
     /// A `let` without a value: from here on, the variable has none.
@@ -78,7 +120,7 @@ pub enum StatementKind {
 /// A value that needs no computation.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Operand {
-    Slot(Slot),
+    Copy(Place),
     Int(i128, TypeId),
     Float(f64, TypeId),
     Bool(bool),
@@ -94,6 +136,14 @@ pub enum Rvalue {
     /// Whether an integer `+`, `-` or `*` gives a result that doesn't fit.
     Overflows(BinaryOp, Operand, Operand),
     Cast(Operand, TypeId),
+    AddressOf(Place),
+    /// Moves a pointer by a number of values, which is an `isize` or a `usize`.
+    Offset {
+        pointer: Operand,
+        by: Operand,
+    },
+    /// How many values lie between two pointers: the first minus the second, as an `isize`.
+    Distance(Operand, Operand),
 }
 
 pub struct Terminator {
@@ -111,7 +161,7 @@ pub enum TerminatorKind {
     Call {
         callee: FnId,
         args: Vec<Operand>,
-        target: Slot,
+        target: Place,
         next: BlockId,
     },
     /// Ends the program with a message unless `cond` is `expected`.
@@ -174,13 +224,31 @@ impl Body {
         order
     }
 
-    /// The type of an operand. Its slot must exist.
-    pub fn type_of(&self, operand: &Operand) -> TypeId {
+    /// The steps from the slot of a place to the place itself.
+    pub fn steps(&self, place: Place) -> &[Projection] {
+        place.path.steps(&self.projections)
+    }
+
+    pub fn place_type(&self, place: Place, types: &Types) -> TypeId {
+        self.steps(place).iter().fold(self.slots[place.slot].ty, |ty, step| step.leads_to(ty, types))
+    }
+
+    pub fn type_of(&self, operand: &Operand, types: &Types) -> TypeId {
         match operand {
-            Operand::Slot(slot) => self.slots[*slot].ty,
+            Operand::Copy(place) => self.place_type(*place, types),
             Operand::Int(_, ty) | Operand::Float(_, ty) => *ty,
             Operand::Bool(_) => TypeId::BOOL,
             Operand::Unit => TypeId::UNIT,
+        }
+    }
+}
+
+impl Projection {
+    /// The type after this step from a place with type `ty`.
+    pub fn leads_to(self, ty: TypeId, types: &Types) -> TypeId {
+        match (self, types.get(ty)) {
+            (Projection::Deref, Type::Pointer { to, .. }) => to,
+            (step, ty) => unreachable!("{step:?} from {ty:?}"),
         }
     }
 }
@@ -189,10 +257,14 @@ impl Rvalue {
     pub fn for_each_operand(&self, mut visit: impl FnMut(&Operand)) {
         match self {
             Rvalue::Use(operand) | Rvalue::Unary(_, operand) | Rvalue::Cast(operand, _) => visit(operand),
-            Rvalue::Binary(_, left, right) | Rvalue::Overflows(_, left, right) => {
+            Rvalue::Binary(_, left, right)
+            | Rvalue::Overflows(_, left, right)
+            | Rvalue::Offset { pointer: left, by: right }
+            | Rvalue::Distance(left, right) => {
                 visit(left);
                 visit(right);
             }
+            Rvalue::AddressOf(_) => {}
         }
     }
 }

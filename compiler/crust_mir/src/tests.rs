@@ -9,17 +9,17 @@ use crust_typeck::{TypeId, Typed, check};
 use crate::*;
 
 const DEBUG: BuildOptions = BuildOptions { overflow_checks: true };
-const RELEASE: BuildOptions = BuildOptions { overflow_checks: false };
+pub(crate) const RELEASE: BuildOptions = BuildOptions { overflow_checks: false };
 const SUM: &str = include_str!("../../../tests/run/sum.crust");
 
-struct Built {
-    program: Program,
+pub(crate) struct Built {
+    pub program: Program,
     typed: Typed,
-    names: Interner,
+    pub names: Interner,
 }
 
 /// Builds a program without errors, but doesn't simplify it.
-fn unsimplified(source: &str, options: BuildOptions) -> Built {
+pub(crate) fn unsimplified(source: &str, options: BuildOptions) -> Built {
     let (mut sources, mut names, mut out) =
         (SourceMap::default(), Interner::default(), Diagnostics::default());
     let id = sources.add("test.crust".into(), source.into());
@@ -268,6 +268,71 @@ fn values_without_content_are_never_stored() {
 }
 
 #[test]
+fn writes_through_a_pointer() {
+    assert!(mir("fn f(p: *i32) { *p = 1; }", RELEASE).contains("(*_1) = 1_i32;"));
+    assert_in_order(&blocks("fn f(p: **i32) { **p += 2; }", RELEASE), &["(*(*_1)) = (*(*_1)) + 2_i32;"]);
+}
+
+#[test]
+fn pointer_operators() {
+    for (ty, value, want) in [
+        ("i32", "*p", vec!["_0 = (*_1);"]),
+        ("i32", "p[i]", vec!["_4 = offset(_1, _3);", "_0 = (*_4);"]),
+        ("*i32", "&p[i]", vec!["_4 = offset(_1, _3);", "_0 = _4;"]),
+        ("*i32", "&*p", vec!["_0 = _1;"]),
+        ("*const *i32", "&p", vec!["_0 = &_1;"]),
+        ("*i32", "p + i", vec!["_0 = offset(_1, _3);"]),
+        ("*i32", "p + 3", vec!["_0 = offset(_1, 3_isize);"]),
+        ("*i32", "p - 3", vec!["_0 = offset(_1, -3_isize);"]),
+        ("*i32", "p - i", vec!["_4 = -_3;", "_0 = offset(_1, _4);"]),
+        ("isize", "p - q", vec!["_0 = distance(_1, _2);"]),
+        ("bool", "p < q", vec!["_0 = _1 < _2;"]),
+        ("usize", "p as usize", vec!["_0 = _1 as usize;"]),
+        ("*const usize", "&(i + 1)", vec!["_4 = _3 + 1_usize;", "_0 = &_4;"]),
+    ] {
+        let source = format!("fn f(p: *i32, q: *const i32, i: usize) -> {ty} {{ {value} }}");
+        assert_eq!(
+            blocks(&source, RELEASE)
+                .lines()
+                .map(str::trim)
+                .filter(|line| line.contains(" = "))
+                .collect::<Vec<_>>(),
+            want,
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn a_call_can_change_an_earlier_operand() {
+    let change = "fn change(p: *i32) -> i32 { *p = 5; 1 }";
+    let text = blocks(&format!("{change} fn f() -> i32 {{ let mut x = 1; x + change(&x) }}"), RELEASE);
+    assert_in_order(&text, &["_2 = _1;", "&_1;", "= change(", "_0 = _2 + "]);
+    let text = blocks(&format!("{change} fn f(p: *i32) -> i32 {{ *p + change(p) }}"), RELEASE);
+    assert_in_order(&text, &["_2 = (*_1);", "= change(_1)", "_0 = _2 + "]);
+    // Nothing says that a variable without `mut` can't change through a pointer.
+    let source = "fn f() -> i32 { let x = 1; let p = &x as *i32; x + { *p = 2; 1 } }";
+    let text = blocks(source, RELEASE);
+    assert_in_order(&text, &["_4 = _1;", "(*_2) = 2_i32;", "_0 = _4 + 1_i32;"]);
+    // Without a pointer to it, it can't.
+    let text = blocks(&format!("{change} fn f(p: *i32) -> i32 {{ let x = 1; x + change(p) }}"), RELEASE);
+    assert_in_order(&text, &["= change(_1)", "_0 = _2 + "]);
+}
+
+#[test]
+fn the_place_of_an_assignment_comes_last() {
+    let calls = "fn to() -> *i32 { to() } fn value() -> i32 { 1 }";
+    let text = blocks(&format!("{calls} fn f() {{ *to() = value(); }}"), RELEASE);
+    assert_in_order(&text, &["= value()", "= to()", ") = "]);
+    let text = blocks(&format!("{calls} fn f(a: i32) {{ let mut x = a; *to() = x; }}"), RELEASE);
+    assert_in_order(&text, &["_3 = _2;", "= to()", ") = _3;"]);
+    let text = blocks(&format!("{calls} fn f(a: i32) {{ let mut x = a; *to() += x; }}"), RELEASE);
+    assert_in_order(&text, &["_3 = _2;", "= to()", " + _3;"]);
+    let text = blocks("fn f(p: *i32) { let mut q = p; q[{ q = p; 1 }] = 2; }", RELEASE);
+    assert_in_order(&text, &["_3 = _2;", "_2 = _1;", "offset(_3, 1_isize)", ") = 2_i32;"]);
+}
+
+#[test]
 fn deeply_nested_code_is_built() {
     let nested =
         |depth: usize| format!("fn f(a: i32) -> i32 {{ {}a{} }}", "(1 + ".repeat(depth), ")".repeat(depth));
@@ -280,7 +345,8 @@ fn deeply_nested_code_is_built() {
 
 /// Replaces the value in the first statement of a body.
 fn set_value(body: &mut Body, value: Rvalue) {
-    body.blocks[BlockId::ENTRY].statements[0].kind = StatementKind::Assign { target: Slot::RETURN, value };
+    body.blocks[BlockId::ENTRY].statements[0].kind =
+        StatementKind::Assign { target: Slot::RETURN.into(), value };
 }
 
 fn set_terminator(body: &mut Body, kind: TerminatorKind) {
@@ -290,14 +356,14 @@ fn set_terminator(body: &mut Body, kind: TerminatorKind) {
 #[test]
 fn verifier_catches_wrong_types_and_bad_blocks() {
     type Change = fn(&mut Body);
-    let changes: [(Change, &str); 7] = [
+    let changes: [(Change, &str); 9] = [
         (|body| set_value(body, Rvalue::Use(Operand::Bool(true))), "Bool"),
         (|body| set_terminator(body, TerminatorKind::Goto(BlockId::from_index(9))), "bb9"),
-        (|body| set_value(body, Rvalue::Use(Operand::Slot(Slot::from_index(7)))), "_7"),
+        (|body| set_value(body, Rvalue::Use(Operand::Copy(Slot::from_index(7).into()))), "_7"),
         (|body| set_value(body, Rvalue::Use(Operand::Int(300, TypeId::U8))), "300"),
         (
             |body| {
-                let cond = Operand::Slot(Slot::from_index(1));
+                let cond = Operand::Copy(Slot::from_index(1).into());
                 set_terminator(
                     body,
                     TerminatorKind::If { cond, then: BlockId::ENTRY, otherwise: BlockId::ENTRY },
@@ -307,12 +373,27 @@ fn verifier_catches_wrong_types_and_bad_blocks() {
         ),
         (
             |body| {
-                let (callee, target, next) = (FnId::from_index(0), Slot::RETURN, BlockId::ENTRY);
+                let (callee, target, next) = (FnId::from_index(0), Slot::RETURN.into(), BlockId::ENTRY);
                 set_terminator(body, TerminatorKind::Call { callee, args: vec![], target, next });
             },
             "argument",
         ),
         (|body| body.param_count = 5, "parameter"),
+        (
+            |body| {
+                body.projections.push(Projection::Deref);
+                let place = Place { slot: Slot::from_index(1), path: Path { start: 0, len: 1 } };
+                set_value(body, Rvalue::Use(Operand::Copy(place)));
+            },
+            "goes through",
+        ),
+        (
+            |body| {
+                let place = Place { slot: Slot::from_index(1), path: Path { start: 3, len: 1 } };
+                set_value(body, Rvalue::Use(Operand::Copy(place)));
+            },
+            "path",
+        ),
     ];
     for (change, want) in changes {
         let mut built = built("fn f(a: i32) -> i32 { a + 1 }", RELEASE);

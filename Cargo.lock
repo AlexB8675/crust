@@ -116,6 +116,7 @@ dependencies = [
  "crust_syntax",
  "crust_typeck",
  "insta",
+ "rustc-hash",
 ]
 
 [[package]]

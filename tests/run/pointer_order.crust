@@ -1,0 +1,65 @@
+// stdout: vpvpvbipvpab
+// exit: 0
+
+// The right side of an assignment runs before the place. Operands run from left to right, and each one has the
+// value from that moment, even if a later one changes it through a pointer.
+
+extern "C" {
+    fn putchar(c: i32) -> i32;
+}
+
+fn value(n: i32) -> i32 { putchar(118); n }
+
+fn place(p: *i32) -> *i32 { putchar(112); p }
+
+fn index(n: isize) -> isize { putchar(105); n }
+
+fn base(p: *i32) -> *i32 { putchar(98); p }
+
+fn set(p: *i32, n: i32) -> i32 { *p = n; n }
+
+fn three(a: i32, b: i32, c: i32) -> i32 { a * 100 + b * 10 + c }
+
+fn main() -> i32 {
+    let mut x = 1;
+    *place(&x) = value(2);
+    if x != 2 { return 1; }
+    *place(&x) += value(3);
+    if x != 5 { return 2; }
+    base(&x)[index(0)] = value(1);
+    if x != 1 { return 3; }
+
+    if x + set(&x, 5) != 6 { return 4; }
+    if three(x, set(&x, 6), x) != 566 { return 5; }
+    let p = &x;
+    if *p + set(p, 1) != 7 { return 6; }
+    if p[0] + { x = 3; 1 } != 2 { return 7; }
+
+    // Without `mut`, but changed through a pointer.
+    let fixed = 1;
+    let q = &fixed as *i32;
+    if fixed + { *q = 2; 0 } != 1 { return 8; }
+    if fixed != 2 { return 9; }
+
+    // The value is calculated before the place moves the pointer it comes from.
+    let mut a = 10;
+    let mut r = &a + 1;
+    r -= 1;
+    let before = r;
+    *{ r = &x; before } = *r + 1;
+    if a != 11 || x != 3 { return 10; }
+    *{ x = 4; &a } = x;
+    if a != 3 { return 11; }
+    *{ x = 5; &a } += x;
+    if a != 7 { return 12; }
+
+    // The index changes the pointer after it was read.
+    let mut s = &a;
+    s[{ s = &x; 0 }] = 20;
+    if a != 20 || x != 5 { return 13; }
+    if s[0] != 5 { return 14; }
+    *place(&x) = *place(&a) + value(0);
+    putchar(97);
+    putchar(98);
+    0
+}

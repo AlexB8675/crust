@@ -17,7 +17,7 @@ pub fn print_graph(program: &Program, types: &Types, names: &Interner) -> String
         for (id, block) in body.blocks.iter_enumerated() {
             let from = id.index();
             // `\l` ends a line and aligns it to the left.
-            let lines: String = printer.lines(block).iter().map(|line| escape(line) + "\\l").collect();
+            let lines: String = printer.lines(body, block).iter().map(|line| escape(line) + "\\l").collect();
             out += &format!("        \"{name}.bb{from}\" [label=\"bb{from}\\l{lines}\"];\n");
             let is_if = matches!(block.terminator.kind, TerminatorKind::If { .. });
             for (index, to) in block.terminator.kind.targets().enumerate() {

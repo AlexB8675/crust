@@ -54,6 +54,12 @@ pub struct Param {
 pub enum TypeExpr {
     Name(Ident),
     Unit(Span),
+    /// `*T`, or `*const T` if it isn't mutable.
+    Pointer {
+        mutable: bool,
+        to: Box<TypeExpr>,
+        span: Span,
+    },
     Error(Span),
 }
 
@@ -61,7 +67,7 @@ impl TypeExpr {
     pub fn span(&self) -> Span {
         match self {
             TypeExpr::Name(name) => name.span,
-            TypeExpr::Unit(span) | TypeExpr::Error(span) => *span,
+            TypeExpr::Unit(span) | TypeExpr::Pointer { span, .. } | TypeExpr::Error(span) => *span,
         }
     }
 }
@@ -89,20 +95,61 @@ pub struct Expr {
 
 #[derive(Clone, Debug)]
 pub enum ExprKind {
-    Int { value: u128, suffix: Option<Symbol> },
-    Float { text: Symbol, suffix: Option<Symbol> },
+    Int {
+        value: u128,
+        suffix: Option<Symbol>,
+    },
+    Float {
+        text: Symbol,
+        suffix: Option<Symbol>,
+    },
     Bool(bool),
     Name(Ident),
-    Call { callee: Box<Expr>, args: Vec<Expr> },
-    Unary { op: UnaryOp, operand: Box<Expr> },
-    Binary { op: BinaryOp, left: Box<Expr>, right: Box<Expr> },
+    Call {
+        callee: Box<Expr>,
+        args: Vec<Expr>,
+    },
+    Unary {
+        op: UnaryOp,
+        operand: Box<Expr>,
+    },
+    /// `&x`
+    AddressOf(Box<Expr>),
+    /// `*p`
+    Deref(Box<Expr>),
+    Index {
+        base: Box<Expr>,
+        index: Box<Expr>,
+    },
+    Binary {
+        op: BinaryOp,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
     And(Box<Expr>, Box<Expr>),
     Or(Box<Expr>, Box<Expr>),
-    Cast { value: Box<Expr>, ty: TypeExpr },
-    Assign { place: Box<Expr>, value: Box<Expr> },
-    AssignOp { op: BinaryOp, place: Box<Expr>, value: Box<Expr> },
-    If { cond: Box<Expr>, then: Block, otherwise: Option<Box<Expr>> },
-    While { cond: Box<Expr>, body: Block },
+    Cast {
+        value: Box<Expr>,
+        ty: TypeExpr,
+    },
+    Assign {
+        place: Box<Expr>,
+        value: Box<Expr>,
+    },
+    AssignOp {
+        op: BinaryOp,
+        place: Box<Expr>,
+        value: Box<Expr>,
+    },
+    If {
+        cond: Box<Expr>,
+        then: Block,
+        otherwise: Option<Box<Expr>>,
+    },
+    While {
+        cond: Box<Expr>,
+        body: Block,
+    },
     Block(Block),
     Return(Option<Box<Expr>>),
     Break,

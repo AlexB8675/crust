@@ -50,6 +50,11 @@ impl Verifier<'_> {
         result
     }
 
+    fn can_be_assigned(&self, place: ExprId) -> bool {
+        use ExprKind::*;
+        matches!(self.body.exprs[place].kind, Local(_) | Deref(_) | Index { .. } | Error)
+    }
+
     /// Checks everything about an expression except the ones inside it.
     fn kind(&self, kind: &ExprKind, in_loop: bool) -> Result<(), String> {
         match kind {
@@ -58,6 +63,9 @@ impl Verifier<'_> {
             {
                 Err(format!("uses _{}, which doesn't exist", local.index()))
             }
+            ExprKind::Cast { ty, .. } if ty.index() >= self.program.types.len() => {
+                Err(format!("uses type {}, which doesn't exist", ty.index()))
+            }
             ExprKind::Fn(id) if id.index() >= self.program.fns.len() => {
                 Err(format!("uses function {}, which doesn't exist", id.index()))
             }
@@ -65,8 +73,7 @@ impl Verifier<'_> {
                 Err("leaves or repeats a loop outside a loop".into())
             }
             ExprKind::Assign { place, .. } | ExprKind::AssignOp { place, .. }
-                if place.index() < self.body.exprs.len()
-                    && !matches!(self.body.exprs[*place].kind, ExprKind::Local(_) | ExprKind::Error) =>
+                if place.index() < self.body.exprs.len() && !self.can_be_assigned(*place) =>
             {
                 Err("assigns to something that can't be assigned to".into())
             }

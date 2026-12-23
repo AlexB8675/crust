@@ -1,0 +1,37 @@
+fn change(p: *i32) { }
+
+fn f(p: *i32, c: *const i32, other: *i64, n: i32, u: usize) -> *i32 {
+    *c = 1;
+    c[2] += 1;
+    *(c + 1) = 1;
+
+    let a = 1;
+    change(&a);
+    change(&n);
+    change(c);
+    change(other);
+    change(n);
+    let b: i32 = p;
+    let d: *const i32 = n;
+
+    *n;
+    n[0];
+    p * 2;
+    -p;
+    p + p;
+    p - other;
+    p == other;
+    2 + p;
+    p[n];
+    p + 1.5;
+    n as *i32;
+    p as i32;
+    p as bool;
+    if p { }
+    let unknown;
+    *unknown = 1;
+    unknown = p;
+    c
+}
+
+fn g(a: &i32, b: *mut i32, c: *) { }

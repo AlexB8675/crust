@@ -43,6 +43,8 @@ impl<'a> Overlay<'a> {
     }
 
     fn push(&mut self, ty: Type, has_variables: bool) -> TypeId {
+        let depth = self.new_depth(ty);
+        self.added.depths.push(depth);
         self.added.types.push(ty);
         self.has_variables.push(has_variables);
         TypeId::from_index(self.base.table.types.len() + self.added.types.len() - 1)
@@ -81,6 +83,13 @@ impl TypeStore for Overlay<'_> {
         let id = self.push(ty, has_variables);
         self.added.type_ids.insert(ty, id);
         id
+    }
+
+    fn depth(&self, id: TypeId) -> u32 {
+        match id.index().checked_sub(self.base.table.types.len()) {
+            Some(index) => self.added.depths[index],
+            None => self.base.depth(id),
+        }
     }
 
     fn list(&self, id: ListId) -> &[TypeId] {

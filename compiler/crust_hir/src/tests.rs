@@ -78,6 +78,11 @@ fn parentheses_appear_only_where_needed() {
         "a - b - c",
         "-a as i64",
         "-(a as i64)",
+        "*&a + -*&b",
+        "&(a + b)",
+        "(&a as *const i32)[1]",
+        "&(&a)[b]",
+        "&a as *const *const u8",
         "(a < b) == (b < c)",
         "a & b | c",
         "a & (b | c)",
@@ -128,7 +133,7 @@ fn break_in_a_condition_belongs_to_no_loop() {
 }
 
 #[test]
-fn only_variables_can_be_assigned_to() {
+fn only_places_can_be_assigned_to() {
     assert_eq!(codes("fn f() { 1 = 2; }"), [E0100]);
     assert_eq!(codes("fn f() { f() += 2; f = 1; }"), [E0100, E0100]);
     assert_eq!(codes("fn f() { nope = 2; }"), [E0200]);
@@ -185,7 +190,7 @@ fn program(kinds: Vec<ExprKind>) -> Program {
     let body = Body { locals: IdVec::new(), exprs, root: root.unwrap() };
     let mut fns = IdVec::new();
     fns.push(Function { name, is_extern: false, params: vec![], ret: None, body: Some(body), span });
-    Program { fns, main: None }
+    Program { fns, types: IdVec::new(), main: None }
 }
 
 #[test]
@@ -220,4 +225,12 @@ fn the_example_in_the_documentation_is_right() {
 #[test]
 fn sample_program_snapshot() {
     insta::assert_snapshot!(hir(include_str!("../../../tests/run/sum.crust")));
+}
+
+#[test]
+fn places_can_be_assigned_to() {
+    assert_eq!(codes("fn f(p: *i32) { *p = 1; p[1] = 2; *p += 1; }"), []);
+    for place in ["1", "&a", "g()", "a + 1", "g", "-a", "(a as u8)"] {
+        assert_eq!(codes(&format!("fn g() {{ }} fn f(a: i32) {{ {place} = 1; }}")), [E0100], "{place}");
+    }
 }

@@ -101,7 +101,6 @@ design nor the plan gave an answer, or the plan had to change. "If wrong" says w
 
 ## Known problems, not fixed yet
 
-- Checking for uninitialized variables needs memory proportional to their number squared (30,000 in one function: 781 MB).
 - `--release=false` turns release on.
 - `-o outdir/` writes `outdir.exe` beside the folder, and an existing folder gives "it may still be running".
 - `built PATH` mixes `/` and `\` when the source path has `/`.

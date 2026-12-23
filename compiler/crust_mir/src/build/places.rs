@@ -1,0 +1,119 @@
+//! Finds the memory that expressions stand for, and builds what pointers need.
+
+use crust_hir::{BinaryOp, ExprId, ExprKind, UnaryOp};
+use crust_source::{Id, Span};
+use crust_typeck::{Type, TypeId};
+
+use super::{Builder, slot_of};
+use crate::mir::*;
+
+impl Builder<'_> {
+    /// Finds the place that an expression stands for, after running what leads there. A value that has no
+    /// place gets a temporary slot.
+    pub(super) fn place(&mut self, id: ExprId) -> Place {
+        match self.body.exprs[id].kind {
+            ExprKind::Local(local) => slot_of(local).into(),
+            ExprKind::Deref(pointer) => {
+                let pointer = self.operand(pointer);
+                self.pointed_to(pointer)
+            }
+            ExprKind::Index { base, index } => {
+                let (ty, span) = (self.type_of(base), self.span(id));
+                let pointer = self.operand_before(base, self.may_write[index.index()]);
+                let by = self.operand(index);
+                let element = self.store(Rvalue::Offset { pointer, by }, ty, span);
+                self.pointed_to(element)
+            }
+            _ => {
+                let slot = self.temporary(self.type_of(id));
+                self.expr_into(Some(slot.into()), id);
+                slot.into()
+            }
+        }
+    }
+
+    fn pointed_to(&mut self, pointer: Operand) -> Place {
+        match pointer {
+            Operand::Copy(place) => self.project(place, Projection::Deref),
+            // No constant is a pointer. This one stands for code that can't be reached, where nothing is built.
+            _ => Slot::RETURN.into(),
+        }
+    }
+
+    /// The place one step further.
+    fn project(&mut self, place: Place, step: Projection) -> Place {
+        let Path { mut start, len } = place.path;
+        let (from, to) = (start as usize, start as usize + len as usize);
+        if to != self.projections.len() {
+            // Something else comes after the steps so far, so they are repeated at the end.
+            start = self.projections.len() as u32;
+            self.projections.extend_from_within(from..to);
+        }
+        self.projections.push(step);
+        Place { slot: place.slot, path: Path { start, len: len + 1 } }
+    }
+
+    pub(super) fn place_type(&self, place: Place) -> TypeId {
+        let steps = place.path.steps(&self.projections).iter();
+        steps.fold(self.slots[place.slot].ty, |ty, step| step.leads_to(ty, self.types))
+    }
+
+    /// Marks that the source uses a variable, if `id` is one.
+    pub(super) fn mark_read(&mut self, id: ExprId) {
+        if let ExprKind::Local(local) = self.body.exprs[id].kind {
+            self.statement(StatementKind::Read(slot_of(local)), self.span(id));
+        }
+    }
+
+    /// Marks that the source has assigned to a variable, if `id` is one.
+    pub(super) fn mark_change(&mut self, id: ExprId, span: Span) {
+        if let ExprKind::Local(local) = self.body.exprs[id].kind {
+            self.statement(StatementKind::Change(slot_of(local)), span);
+        }
+    }
+
+    pub(super) fn address_of(&mut self, id: ExprId) -> Rvalue {
+        let place = self.place(id);
+        self.mark_read(id);
+        let Path { start, len } = place.path;
+        if let Some(Projection::Deref) = place.path.steps(&self.projections).last() {
+            // `&*p` is `p`.
+            let path = if len == 1 { Path::default() } else { Path { start, len: len - 1 } };
+            return Rvalue::Use(Operand::Copy(Place { slot: place.slot, path }));
+        }
+        self.slots[place.slot].address_taken = true;
+        Rvalue::AddressOf(place)
+    }
+
+    /// Builds `left op right`, with a pointer on the left side.
+    pub(super) fn pointer_arithmetic(
+        &mut self,
+        op: BinaryOp,
+        left: Operand,
+        right: Operand,
+        span: Span,
+    ) -> Rvalue {
+        let right_type = self.operand_type(right);
+        match (op, self.types.get(right_type)) {
+            (BinaryOp::Add, _) => Rvalue::Offset { pointer: left, by: self.as_signed(right) },
+            (BinaryOp::Sub, Type::Pointer { .. }) => Rvalue::Distance(left, right),
+            (BinaryOp::Sub, _) => {
+                let by = match self.as_signed(right) {
+                    Operand::Int(value, TypeId::ISIZE) => Operand::Int(-value, TypeId::ISIZE),
+                    // This wraps, but a `usize` for which that matters would be out of bounds anyway.
+                    _ => self.store(Rvalue::Unary(UnaryOp::Neg, right), right_type, span),
+                };
+                Rvalue::Offset { pointer: left, by }
+            }
+            _ => Rvalue::Binary(op, left, right),
+        }
+    }
+
+    /// Gives small constants the same type, whatever type they have in the source.
+    fn as_signed(&self, count: Operand) -> Operand {
+        match count {
+            Operand::Int(value, _) if (0..1 << 32).contains(&value) => Operand::Int(value, TypeId::ISIZE),
+            _ => count,
+        }
+    }
+}

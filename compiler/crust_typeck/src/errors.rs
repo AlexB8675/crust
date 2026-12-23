@@ -3,11 +3,12 @@
 use crust_diagnostics::{Code, Diagnostic};
 use crust_hir::{ExprId, ExprKind};
 use crust_resolve::FnId;
-use crust_source::{Ident, Span};
+use crust_source::{Id, Ident, Span};
 
 use crate::check::{Because, Checker, Expected, Needs, larger_type};
 use crate::infer::{Kind, Look};
-use crate::types::{Type, TypeId, TypeStore};
+use crate::pointers::Access;
+use crate::types::{MAX_TYPE_DEPTH, Type, TypeId, TypeStore};
 
 impl Checker<'_> {
     fn span(&self, id: ExprId) -> Span {
@@ -35,7 +36,9 @@ impl Checker<'_> {
         match expected.because {
             Because::Always => diagnostic,
             Because::Declared(span) => diagnostic.also(span, format!("expected {ty} because of this")),
-            Because::SameAs(other) => diagnostic.also(self.span(other), format!("this is {ty}")),
+            Because::SameAs(other) | Because::Place(other) => {
+                diagnostic.also(self.span(other), format!("this is {ty}"))
+            }
             Because::Variable(span) => diagnostic.also(span, format!("this variable is {ty}")),
             Because::NoReturnType(span) => diagnostic.also(span, "this function returns nothing"),
         }
@@ -53,6 +56,9 @@ impl Checker<'_> {
 
     /// Suggests a way to give an expression the expected type.
     fn how_to_fit(&mut self, id: ExprId, found: TypeId, expected: Expected) -> Option<String> {
+        if let Some(help) = self.how_to_fit_pointer(id, found, expected.ty) {
+            return Some(help);
+        }
         let kinds = (&self.body.exprs[id].kind, self.infer.look(found), self.infer.look(expected.ty));
         match kinds {
             (ExprKind::Assign { .. }, _, _) if expected.ty == TypeId::BOOL => {
@@ -75,6 +81,38 @@ impl Checker<'_> {
                 (Because::NoReturnType(_), Look::Open(..)) => Some("give the function a return type".into()),
                 _ => None,
             },
+        }
+    }
+
+    /// Suggests a `let mut`, a conversion, a `*` or a `&`.
+    fn how_to_fit_pointer(&mut self, id: ExprId, found: TypeId, expected: TypeId) -> Option<String> {
+        let (from, to) = (self.pointer(found), self.pointer(expected));
+        if let (Some((from, false)), Some((to, true))) = (from, to)
+            && let ExprKind::AddressOf(place) = self.body.exprs[id].kind
+            && let Access::Variable(local) = self.access(place)
+            && self.infer.unify(from, to)
+        {
+            let name = self.names.get(self.body.locals[local].name.name);
+            let is_parameter = local.index() < self.function.params.len();
+            return Some(match is_parameter {
+                true => format!("copy it first: `let mut {name} = {name};`"),
+                false => format!("write `let mut {name}`"),
+            });
+        }
+        let variable = match self.body.exprs[id].kind {
+            ExprKind::Local(local) => Some(self.names.get(self.body.locals[local].name.name)),
+            _ => None,
+        };
+        match (from, to) {
+            (Some(_), Some(_)) => Some(self.conversion(id, expected)),
+            (Some((to, _)), None) if self.infer.unify(to, expected) => Some(match variable {
+                Some(name) => format!("write `*{name}` for the value it points to"),
+                None => "write `*` in front of it for the value it points to".into(),
+            }),
+            (None, Some((to, _))) if variable.is_some() && self.infer.unify(found, to) => {
+                variable.map(|name| format!("take its address with `&{name}`"))
+            }
+            _ => None,
         }
     }
 
@@ -166,7 +204,9 @@ impl Checker<'_> {
         let works_on = match needs {
             Needs::Number => "numbers",
             Needs::SignedNumber => "signed numbers",
-            Needs::NumberOrBool => "numbers and `bool`",
+            Needs::Sum | Needs::Order => "numbers and pointers",
+            Needs::Equality => "numbers, pointers and `bool`",
+            Needs::Pointer => "pointers",
             Needs::Integer => "whole numbers",
             Needs::IntegerOrBool => "whole numbers and `bool`",
         };
@@ -179,6 +219,10 @@ impl Checker<'_> {
 
     pub fn wrong_cast(&mut self, value: ExprId, from: TypeId, to: TypeId) {
         let is_test = to == TypeId::BOOL && self.infer.types.get(from).is_number();
+        let is_address = match (self.infer.types.get(from), self.infer.types.get(to)) {
+            (Type::Pointer { .. }, other) | (other, Type::Pointer { .. }) => matches!(other, Type::Int(_)),
+            _ => false,
+        };
         let (from, to) = (self.name_of(from), self.name_of(to));
         let mut diagnostic = Diagnostic::error(
             Code::E0306,
@@ -188,6 +232,9 @@ impl Checker<'_> {
         .label(format!("this is `{from}`"));
         if is_test {
             diagnostic = diagnostic.help("compare it instead, such as `value != 0`");
+        }
+        if is_address {
+            diagnostic = diagnostic.help("convert it to `usize` first");
         }
         self.out.push(diagnostic);
     }
@@ -210,6 +257,65 @@ impl Checker<'_> {
             diagnostic = diagnostic.help(format!("write `{sign}{value}{}`", self.name_of(larger)));
         }
         self.out.push(diagnostic);
+    }
+
+    pub fn changed_through_const(&mut self, place: ExprId, pointer: ExprId) {
+        let (ty, to) = (self.name_of(self.type_of(pointer)), self.name_of(self.type_of(place)));
+        let mut diagnostic = Diagnostic::error(
+            Code::E0315,
+            self.span(place),
+            "this can't be changed through a `*const` pointer",
+        )
+        .label("changed here")
+        .help(format!("only a `*{to}` can change what it points to"));
+        if let ExprKind::Local(local) = self.body.exprs[pointer].kind {
+            let name = self.body.locals[local].name;
+            diagnostic = diagnostic.also(name.span, format!("`{}` is `{ty}`", self.names.get(name.name)));
+        }
+        self.out.push(diagnostic);
+    }
+
+    pub fn address_of_temporary(&mut self, id: ExprId) {
+        self.out.push(
+            Diagnostic::error(
+                Code::E0316,
+                self.span(id),
+                "this points to a value that is gone after the `let`",
+            )
+            .label("address of a temporary value")
+            .help("store the value in a variable first, and take the address of that"),
+        );
+    }
+
+    /// Reports a number of values to move a pointer by that has the wrong type.
+    pub fn wrong_count(&mut self, id: ExprId, ty: TypeId) {
+        let found = self.describe(ty);
+        let is_int = matches!(self.infer.look(ty), Look::Known(Type::Int(_)));
+        let message = format!("expected `usize` or `isize`, found {found}");
+        let mut diagnostic =
+            Diagnostic::error(Code::E0300, self.span(id), message).label(format!("this is {found}"));
+        diagnostic.help = is_int.then(|| self.conversion(id, TypeId::ISIZE));
+        self.out.push(diagnostic);
+    }
+
+    /// Reports a value that is used as a pointer before anything says what it is.
+    pub fn not_known_yet(&mut self, id: ExprId) {
+        let mut diagnostic =
+            Diagnostic::error(Code::E0304, self.span(id), "the type of this isn't known yet")
+                .label("used as a pointer here");
+        if let ExprKind::Local(local) = self.body.exprs[id].kind {
+            let name = self.names.get(self.body.locals[local].name.name);
+            diagnostic = diagnostic.help(format!("write its type, such as `let {name}: *i32`"));
+        }
+        self.out.push(diagnostic);
+    }
+
+    pub fn type_too_deep(&mut self, at: Span) {
+        self.has_deep_type = true;
+        self.out.push(
+            Diagnostic::error(Code::E0105, at, "the type of this is nested too deeply")
+                .label(format!("more than {MAX_TYPE_DEPTH} levels")),
+        );
     }
 }
 

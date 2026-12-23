@@ -13,6 +13,7 @@ tree that mirrors the source. Names and types mean nothing yet.
 | `PrimitiveType` | The built-in types. The lexer uses it to check number suffixes. |
 | `ast::File` | The items of a file: functions, `extern` blocks, and `Error` where one couldn't be read. |
 | `ast::Expr` | An expression with a `NodeId`, a kind and a span. |
+| `ast::TypeExpr` | A type as it is written, such as `*const i32`. |
 | `NodeId` | A number for every expression, `let` and parameter, unique in its file. Name resolution uses it as a key. |
 
 ## Invariants
@@ -35,7 +36,7 @@ goes back over tokens it has read, so a correct file takes time proportional to 
 
 **Depth.** `nested` counts how deep the recursion is, and `expr` counts how high the tree has become, which
 matters where a loop builds it, as in `a + b + c`. Their sum is checked, so many long chains inside each
-other are caught too. Statements next to each other don't add up. Past the limit, the rest of the function
+other are caught too. Types count in the same way. Statements next to each other don't add up. Past the limit, the rest of the function
 body is skipped with a single E0105.
 
 ### Precedence
@@ -44,8 +45,8 @@ From tightest to loosest. Operators in one row group from left to right, except 
 
 | Operators | |
 |---|---|
-| `f()` | |
-| `-x` `!x` | |
+| `f()` `p[i]` | |
+| `-x` `!x` `&x` `*p` | |
 | `as` | |
 | `*` `/` `%` | |
 | `+` `-` | |
@@ -74,7 +75,8 @@ The goal is one error per mistake.
 5. **Anything else** skips to the next `;`, `}`, `fn`, `pub` or `extern`, or to a `let` that starts a line,
    jumping over whole bracket pairs.
 6. **A block that ends in a broken statement** has an unknown value, so its type isn't reported as well.
-7. **Habits from other languages**, such as `i++` or a keyword used as a name, get a suggestion of their own.
+7. **Habits from other languages**, such as `i++`, `&mut x` or a keyword used as a name, get a suggestion of their
+   own.
 
 The partners of all brackets are found in one pass, at the first error that needs them, so recovery is
 linear too.

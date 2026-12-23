@@ -4,7 +4,8 @@
 
 use crust_hir::{BinaryOp, UnaryOp};
 use crust_mir::{
-    BlockId, Body, Operand, PanicKind, Rvalue, Slot, Statement, StatementKind, Terminator, TerminatorKind,
+    BlockId, Body, Operand, PanicKind, Rvalue, Slot, SlotDecl, Statement, StatementKind, Terminator,
+    TerminatorKind,
 };
 use crust_resolve::FnId;
 use crust_source::{IdVec, Span};
@@ -12,6 +13,7 @@ use crust_typeck::{Type, TypeId};
 use llvm_sys::{LLVMIntPredicate, LLVMOpcode, LLVMRealPredicate};
 
 use crate::llvm::{Block, Function, Session, Value};
+use crate::memory::memory_type;
 use crate::{Module, value_type};
 
 /// Writes the body of a function that has been declared.
@@ -23,18 +25,19 @@ pub fn define(module: &mut Module, id: FnId, body: &Body) {
 
     session.continue_in(start);
     let types = module.input.types;
-    let allocate = |ty| match ty {
-        TypeId::BOOL => Some(session.allocate(session.int_type(8))),
-        _ => value_type(session, types, ty).map(|ty| session.allocate(ty)),
+    let allocate = |slot: &SlotDecl| {
+        // Even without content, something must have the address.
+        let without_content = slot.address_taken.then(|| session.int_type(8));
+        memory_type(session, types, slot.ty).or(without_content).map(|ty| session.allocate(ty))
     };
-    let slots: IdVec<Slot, _> = body.slots.iter().map(|decl| allocate(decl.ty)).collect();
+    let slots: IdVec<Slot, _> = body.slots.iter().map(allocate).collect();
     let mut generator = FunctionGenerator { module, session, function, body, slots, blocks };
 
-    // Parameters without content have no place and are not passed.
-    let params = generator.slots.iter_enumerated().skip(1).take(body.param_count as usize);
-    let passed: Vec<_> = params.filter(|(_, place)| place.is_some()).map(|(slot, _)| slot).collect();
-    for (index, slot) in passed.into_iter().enumerate() {
-        generator.store(slot, Some(session.param(function, index)));
+    // Parameters without content are not passed.
+    let params = body.slots.iter_enumerated().skip(1).take(body.param_count as usize);
+    let passed = params.filter(|(_, decl)| value_type(session, types, decl.ty).is_some());
+    for (index, (slot, _)) in passed.enumerate() {
+        generator.store(slot.into(), Some(session.param(function, index)));
     }
     session.jump(generator.blocks[BlockId::ENTRY]);
 
@@ -63,52 +66,30 @@ impl Kind {
     }
 }
 
-/// Values without content, like `()`, are `None` everywhere.
-struct FunctionGenerator<'a, 'm> {
-    module: &'a mut Module<'m>,
-    session: &'m Session,
+/// See `memory` for how it reads and writes. Values without content, like `()`, are `None` everywhere.
+pub struct FunctionGenerator<'a, 'm> {
+    pub module: &'a mut Module<'m>,
+    pub session: &'m Session,
     function: Function,
-    body: &'a Body,
+    pub body: &'a Body,
     /// Where each slot is in memory.
-    slots: IdVec<Slot, Option<Value>>,
+    pub slots: IdVec<Slot, Option<Value>>,
     blocks: IdVec<BlockId, Block>,
 }
 
 impl FunctionGenerator<'_, '_> {
-    fn type_of(&self, operand: &Operand) -> Type {
-        self.module.input.types.get(self.body.type_of(operand))
+    pub fn type_of(&self, operand: &Operand) -> Type {
+        let types = self.module.input.types;
+        types.get(self.body.type_of(operand, types))
     }
 
     fn llvm_type(&self, ty: TypeId) -> crate::llvm::Type {
-        value_type(self.session, self.module.input.types, ty).expect("numbers have content")
-    }
-
-    fn is_bool(&self, slot: Slot) -> bool {
-        self.body.slots[slot].ty == TypeId::BOOL
-    }
-
-    /// Stores a value in its slot. In memory, a `bool` is a byte.
-    fn store(&self, slot: Slot, value: Option<Value>) {
-        let (Some(place), Some(value)) = (self.slots[slot], value) else { return };
-        let value = match self.is_bool(slot) {
-            true => self.session.cast(LLVMOpcode::LLVMZExt, value, self.session.int_type(8)),
-            false => value,
-        };
-        self.session.store(value, place);
-    }
-
-    fn load(&self, slot: Slot) -> Option<Value> {
-        let place = self.slots[slot]?;
-        if self.is_bool(slot) {
-            let byte = self.session.load(self.session.int_type(8), place);
-            return Some(self.session.cast(LLVMOpcode::LLVMTrunc, byte, self.session.int_type(1)));
-        }
-        Some(self.session.load(self.llvm_type(self.body.slots[slot].ty), place))
+        value_type(self.session, self.module.input.types, ty).expect("numbers and pointers have content")
     }
 
     fn operand(&self, operand: &Operand) -> Option<Value> {
         match operand {
-            Operand::Slot(slot) => self.load(*slot),
+            Operand::Copy(place) => self.load(*place),
             Operand::Int(value, ty) => {
                 let signed = Kind::of(self.type_of(operand)) == Kind::Signed;
                 Some(self.session.int(self.llvm_type(*ty), *value, signed))
@@ -121,9 +102,9 @@ impl FunctionGenerator<'_, '_> {
         }
     }
 
-    /// The value of an operand that is known to be a number or a `bool`.
-    fn scalar(&self, operand: &Operand) -> Value {
-        self.operand(operand).expect("operators work on numbers and `bool`")
+    /// The value of an operand that is known to be a number, a `bool` or a pointer.
+    pub fn scalar(&self, operand: &Operand) -> Value {
+        self.operand(operand).expect("operators work on values with content")
     }
 
     fn statement(&self, statement: &Statement) {
@@ -147,6 +128,9 @@ impl FunctionGenerator<'_, '_> {
             Rvalue::Binary(op, left, right) => self.binary(*op, left, right),
             Rvalue::Overflows(op, left, right) => self.overflows(*op, left, right),
             Rvalue::Cast(operand, to) => self.cast(operand, *to),
+            Rvalue::AddressOf(place) => self.address(*place).expect("a slot whose address is taken has one"),
+            Rvalue::Offset { pointer, by } => self.offset(pointer, by),
+            Rvalue::Distance(left, right) => self.distance(left, right),
         })
     }
 
@@ -224,6 +208,9 @@ impl FunctionGenerator<'_, '_> {
             _ => 1,
         };
         let opcode = match (Kind::of(from), Kind::of(to)) {
+            _ if matches!((from, to), (Type::Pointer { .. }, Type::Pointer { .. })) => return value,
+            _ if matches!(from, Type::Pointer { .. }) => LLVMPtrToInt,
+            _ if matches!(to, Type::Pointer { .. }) => LLVMIntToPtr,
             (Kind::Float, Kind::Float) if bits(to) > bits(from) => LLVMFPExt,
             (Kind::Float, Kind::Float) if bits(to) < bits(from) => LLVMFPTrunc,
             (Kind::Float, Kind::Float) => return value,
@@ -262,7 +249,7 @@ impl FunctionGenerator<'_, '_> {
                 self.session.continue_in(failed);
                 self.panic(*panic, terminator.span);
             }
-            TerminatorKind::Return => match self.load(Slot::RETURN) {
+            TerminatorKind::Return => match self.load(Slot::RETURN.into()) {
                 Some(value) => self.session.return_value(value),
                 None => self.session.return_nothing(),
             },

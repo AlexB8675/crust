@@ -1,6 +1,6 @@
 //! The types of the language.
 
-use crust_hir::TypeRefKind;
+use crust_hir::{Program, TypeRefId, TypeRefKind};
 use crust_resolve::{AdtId, PrimitiveType};
 use crust_source::{Id, Interner};
 use rustc_hash::FxHashMap;
@@ -168,15 +168,23 @@ impl From<PrimitiveType> for TypeId {
     }
 }
 
-impl From<TypeRefKind> for TypeId {
-    fn from(kind: TypeRefKind) -> Self {
-        match kind {
-            TypeRefKind::Primitive(ty) => ty.into(),
-            TypeRefKind::Unit => TypeId::UNIT,
-            TypeRefKind::Error => TypeId::ERROR,
+/// The type that a type written in the source stands for.
+pub(crate) fn written_type(program: &Program, id: TypeRefId, types: &mut impl TypeStore) -> TypeId {
+    match program.types[id].kind {
+        TypeRefKind::Primitive(ty) => ty.into(),
+        TypeRefKind::Unit => TypeId::UNIT,
+        TypeRefKind::Pointer { mutable, to } => {
+            let to = written_type(program, to, types);
+            let ty = types.intern(Type::Pointer { to, mutable });
+            // The parser has reported those that are deeper.
+            if types.depth(ty) > MAX_TYPE_DEPTH { TypeId::ERROR } else { ty }
         }
+        TypeRefKind::Error => TypeId::ERROR,
     }
 }
+
+/// How many types can be inside each other. Later stages walk through them recursively.
+pub(crate) const MAX_TYPE_DEPTH: u32 = 2_000;
 
 /// A place that stores each type once: [`Types`], or an [`Overlay`](crate::overlay::Overlay) on top of it.
 pub(crate) trait TypeStore {
@@ -188,6 +196,20 @@ pub(crate) trait TypeStore {
     fn list(&self, id: ListId) -> &[TypeId];
 
     fn intern_list(&mut self, items: &[TypeId]) -> ListId;
+
+    /// How many types are inside each other, this one included. A variable counts as one.
+    fn depth(&self, id: TypeId) -> u32;
+
+    /// Works out the depth of a type from those of its parts, for `intern`.
+    fn new_depth(&self, ty: Type) -> u32 {
+        1 + match ty {
+            Type::Pointer { to: part, .. } | Type::Slice { of: part, .. } | Type::Array { of: part, .. } => {
+                self.depth(part)
+            }
+            Type::Tuple(parts) => self.list(parts).iter().map(|part| self.depth(*part)).max().unwrap_or(0),
+            _ => 0,
+        }
+    }
 }
 
 /// Names longer than this end with `…`. Without a limit, `(a, a)` in `(b, b)` in `(c, c)` … would never end.
@@ -282,6 +304,7 @@ fn close(out: &mut String, text: &str) {
 #[derive(Default)]
 pub(crate) struct Table {
     pub types: Vec<Type>,
+    pub depths: Vec<u32>,
     pub lists: Vec<Box<[TypeId]>>,
     pub type_ids: FxHashMap<Type, TypeId>,
     pub list_ids: FxHashMap<Box<[TypeId]>, ListId>,
@@ -330,11 +353,19 @@ impl TypeStore for Types {
 
     fn intern(&mut self, ty: Type) -> TypeId {
         debug_assert!(!matches!(ty, Type::Variable(_)), "variables belong to an overlay");
-        let Table { types, type_ids, .. } = &mut self.table;
-        *type_ids.entry(ty).or_insert_with(|| {
-            types.push(ty);
-            TypeId::from_index(types.len() - 1)
-        })
+        if let Some(id) = self.table.type_ids.get(&ty) {
+            return *id;
+        }
+        let depth = self.new_depth(ty);
+        let id = TypeId::from_index(self.table.types.len());
+        self.table.types.push(ty);
+        self.table.depths.push(depth);
+        self.table.type_ids.insert(ty, id);
+        id
+    }
+
+    fn depth(&self, id: TypeId) -> u32 {
+        self.table.depths[id.index()]
     }
 
     fn list(&self, id: ListId) -> &[TypeId] {

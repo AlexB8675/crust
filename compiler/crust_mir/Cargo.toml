@@ -14,6 +14,7 @@ crust_resolve.workspace = true
 crust_source.workspace = true
 crust_syntax.workspace = true
 crust_typeck.workspace = true
+rustc-hash.workspace = true
 
 [dev-dependencies]
 crust_expand.workspace = true

@@ -14,4 +14,20 @@ error[E0303]: `y` has no value yet
 9 |     y + 1;
   |     ^ used here
 
-2 errors
+error[E0303]: `z` has no value yet
+  --> no_value_yet.crust:11:14
+   |
+10 |     let z: i32;
+   |         - declared here without a value
+11 |     let p = &z;
+   |              ^ used here
+
+error[E0303]: `q` has no value yet
+  --> no_value_yet.crust:13:6
+   |
+12 |     let q: *i32;
+   |         - declared here without a value
+13 |     *q = 1;
+   |      ^ used here
+
+4 errors

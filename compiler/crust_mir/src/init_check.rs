@@ -1,12 +1,15 @@
 //! Checks that variables have a value before they are used, and that only `mut` ones are changed.
 //!
 //! Only variables declared without a value need an analysis: the others have one wherever they can be used.
-//! For the few that do, the check follows every path through the function.
+//! For the few that do, the check follows every path through the function. It takes them in groups, so that
+//! even a function with a very large number of them needs little memory.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 use crust_diagnostics::{Code, Diagnostic, Diagnostics};
 use crust_source::{Id, IdVec, Interner, Span};
+use rustc_hash::FxHashSet;
 
 use crate::BitSet;
 use crate::mir::*;
@@ -14,14 +17,20 @@ use crate::mir::*;
 /// Reports E0303 and E0307. Runs before [`simplify`](crate::simplify), which removes the marks it reads.
 pub fn check_initialized(program: &Program, names: &Interner, out: &mut Diagnostics) {
     for body in program.fns.iter().filter_map(|function| function.body.as_ref()) {
-        let checker = Checker::new(body, names);
-        let entries = checker.analyze();
-        checker.report(&entries, out);
+        let mut checker = Checker::new(body, names);
+        let mut entries = Entries::default();
+        while checker.next_group() {
+            checker.analyze(&mut entries);
+            checker.report(&entries, out);
+        }
     }
 }
 
-/// What is known at one point of a function about the variables declared without a value.
-#[derive(Clone)]
+/// What is known at the start of each block, or `None` for those where no variable of the group is declared yet.
+type Entries = Vec<Option<State>>;
+
+/// What is known at one point of a function about the variables of a group.
+#[derive(Clone, Copy, Default)]
 struct State {
     /// Those that have a value on every path leading here.
     always: BitSet,
@@ -41,72 +50,94 @@ impl State {
 struct Checker<'a> {
     body: &'a Body,
     names: &'a Interner,
-    /// The number of each variable declared without a value, and `None` for all other slots.
+    /// Counts the variables declared without a value. All other slots have `None`.
     tracked: IdVec<Slot, Option<usize>>,
-    tracked_count: usize,
+    /// The blocks that declare them, in the same order.
+    declared_in: Vec<BlockId>,
+    /// The current group, as numbers in `tracked`. The first one also stands for all slots with `None`.
+    group: Option<Range<usize>>,
+    order: Vec<BlockId>,
+    /// Where each block is in `order`.
+    positions: IdVec<BlockId, usize>,
 }
 
 impl<'a> Checker<'a> {
     fn new(body: &'a Body, names: &'a Interner) -> Self {
         let mut tracked: IdVec<_, _> = body.slots.iter().map(|_| None).collect();
-        let mut tracked_count = 0;
-        for statement in body.blocks.iter().flat_map(|block| &block.statements) {
-            if let StatementKind::Declare(slot) = statement.kind {
-                tracked[slot] = Some(tracked_count);
-                tracked_count += 1;
+        let mut declared_in = Vec::new();
+        for (id, block) in body.blocks.iter_enumerated() {
+            for statement in &block.statements {
+                if let StatementKind::Declare(slot) = statement.kind {
+                    tracked[slot] = Some(declared_in.len());
+                    declared_in.push(id);
+                }
             }
         }
-        Self { body, names, tracked, tracked_count }
-    }
-
-    /// Works out what is known at the start of each block. Blocks that can't be reached get `None`.
-    ///
-    /// Taking the earliest open block in reverse postorder means that a block without loops around it is
-    /// visited once, after everything that leads to it.
-    fn analyze(&self) -> IdVec<BlockId, Option<State>> {
-        let order = self.body.reverse_postorder();
-        let mut positions: IdVec<BlockId, usize> = self.body.blocks.iter().map(|_| 0).collect();
+        let order = body.reverse_postorder();
+        let mut positions: IdVec<BlockId, usize> = body.blocks.iter().map(|_| 0).collect();
         for (position, block) in order.iter().enumerate() {
             positions[*block] = position;
         }
+        Self { body, names, tracked, declared_in, group: None, order, positions }
+    }
 
-        let nothing = BitSet::new(self.tracked_count);
-        let mut entries: IdVec<BlockId, Option<State>> = self.body.blocks.iter().map(|_| None).collect();
-        entries[BlockId::ENTRY] = Some(State { always: nothing.clone(), sometimes: nothing });
-        let mut open = BTreeSet::from([positions[BlockId::ENTRY]]);
+    /// Goes on to the next group of variables, unless there are none left.
+    fn next_group(&mut self) -> bool {
+        let start = self.group.as_ref().map_or(0, |group| group.end);
+        let end = self.declared_in.len().min(start + BitSet::LIMIT);
+        let has_next = self.group.is_none() || start < end;
+        self.group = Some(start..end);
+        has_next
+    }
+
+    /// The place of a variable in the sets, if it is in the current group.
+    fn index(&self, slot: Slot) -> Option<usize> {
+        let (group, tracked) = (self.group.as_ref()?, self.tracked[slot]?);
+        group.contains(&tracked).then(|| tracked - group.start)
+    }
+
+    /// Works out what is known at the start of each block, beginning where the variables are declared. No path
+    /// around such a block leads to where they are used.
+    ///
+    /// Taking the earliest open block in reverse postorder means that a block without loops around it is
+    /// visited once, after everything that leads to it.
+    fn analyze(&self, entries: &mut Entries) {
+        entries.clear();
+        entries.resize(self.body.blocks.len(), None);
+        let declared_in = &self.declared_in[self.group.clone().unwrap_or_default()];
+        let mut open: BTreeSet<_> = declared_in.iter().map(|block| self.positions[*block]).collect();
         while let Some(position) = open.pop_first() {
-            let block = &self.body.blocks[order[position]];
-            let mut state =
-                entries[order[position]].clone().expect("a block is opened after its entry is set");
+            let id = self.order[position];
+            let block = &self.body.blocks[id];
+            let mut state = entries[id.index()].unwrap_or_default();
             for statement in &block.statements {
                 self.apply(statement, &mut state);
             }
             for target in block.terminator.kind.targets() {
-                let changed = match &mut entries[target] {
+                let changed = match &mut entries[target.index()] {
                     Some(entry) => entry.join(&state),
                     entry => {
-                        *entry = Some(state.clone());
+                        *entry = Some(state);
                         true
                     }
                 };
                 if changed {
-                    open.insert(positions[target]);
+                    open.insert(self.positions[target]);
                 }
             }
         }
-        entries
     }
 
     fn apply(&self, statement: &Statement, state: &mut State) {
         match statement.kind {
             StatementKind::Declare(slot) => {
-                if let Some(variable) = self.tracked[slot] {
+                if let Some(variable) = self.index(slot) {
                     state.always.remove(variable);
                     state.sometimes.remove(variable);
                 }
             }
             StatementKind::Change(slot) => {
-                if let Some(variable) = self.tracked[slot] {
+                if let Some(variable) = self.index(slot) {
                     state.always.insert(variable);
                     state.sometimes.insert(variable);
                 }
@@ -117,25 +148,21 @@ impl<'a> Checker<'a> {
 
     /// Goes through each block once more, now that everything is known. Each variable is reported at most
     /// once for each kind of error.
-    fn report(&self, entries: &IdVec<BlockId, Option<State>>, out: &mut Diagnostics) {
-        let mut reported_reads = BitSet::new(self.body.slots.len());
-        let mut reported_changes = BitSet::new(self.body.slots.len());
-        for (id, block) in self.body.blocks.iter_enumerated() {
-            let Some(mut state) = entries[id].clone() else { continue };
+    fn report(&self, entries: &Entries, out: &mut Diagnostics) {
+        let (mut reported_reads, mut reported_changes) = (FxHashSet::default(), FxHashSet::default());
+        for (block, entry) in self.body.blocks.iter().zip(entries) {
+            let mut state = entry.unwrap_or_default();
             for statement in &block.statements {
-                let (error, slot, reported) = match statement.kind {
+                let error = match statement.kind {
                     StatementKind::Read(slot) => {
-                        (self.read(slot, statement.span, &state), slot, &mut reported_reads)
+                        self.read(slot, statement.span, &state).filter(|_| reported_reads.insert(slot))
                     }
                     StatementKind::Change(slot) => {
-                        (self.change(slot, statement.span, &state), slot, &mut reported_changes)
+                        self.change(slot, statement.span, &state).filter(|_| reported_changes.insert(slot))
                     }
-                    _ => (None, Slot::RETURN, &mut reported_reads),
+                    StatementKind::Declare(_) | StatementKind::Assign { .. } => None,
                 };
-                if let Some(error) = error
-                    && !reported.contains(slot.index())
-                {
-                    reported.insert(slot.index());
+                if let Some(error) = error {
                     out.push(error);
                 }
                 self.apply(statement, &mut state);
@@ -143,16 +170,18 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Whether a variable has a value on every path, and whether it has one on any.
-    fn has_value(&self, slot: Slot, state: &State) -> (bool, bool) {
-        match self.tracked[slot] {
-            Some(variable) => (state.always.contains(variable), state.sometimes.contains(variable)),
-            None => (true, true),
+    /// Whether a variable has a value on every path, and whether it has one on any. `None` for a variable that
+    /// belongs to another group.
+    fn has_value(&self, slot: Slot, state: &State) -> Option<(bool, bool)> {
+        if self.tracked[slot].is_none() {
+            return self.group.as_ref().is_some_and(|group| group.start == 0).then_some((true, true));
         }
+        let variable = self.index(slot)?;
+        Some((state.always.contains(variable), state.sometimes.contains(variable)))
     }
 
     fn read(&self, slot: Slot, span: Span, state: &State) -> Option<Diagnostic> {
-        let (always, sometimes) = self.has_value(slot, state);
+        let (always, sometimes) = self.has_value(slot, state)?;
         if always {
             return None;
         }
@@ -168,7 +197,7 @@ impl<'a> Checker<'a> {
     }
 
     fn change(&self, slot: Slot, span: Span, state: &State) -> Option<Diagnostic> {
-        let (always, sometimes) = self.has_value(slot, state);
+        let (always, sometimes) = self.has_value(slot, state)?;
         let decl = &self.body.slots[slot];
         if !sometimes || decl.mutable {
             return None;
@@ -195,8 +224,8 @@ impl<'a> Checker<'a> {
 #[cfg(test)]
 mod tests {
     use crust_diagnostics::Code::*;
-    use crust_diagnostics::{Code, Diagnostic};
 
+    use super::*;
     use crate::tests::check_errors;
 
     fn codes(source: &str) -> Vec<Code> {
@@ -237,6 +266,12 @@ mod tests {
             ("fn f(a: bool) { let mut x: i32; while a { x = 1; x; } }", vec![]),
             ("fn f(a: bool) { while a { let mut x: i32; if a { x; } x = 1; } }", vec![E0303]),
             ("fn f(a: bool) { let x: i32; while a { while a { if a { x = 1; } } } }", vec![E0307]),
+            ("fn f(a: bool) { let x: i32; x = 1; while a { let y: i32; if a { y = x; } } }", vec![]),
+            (
+                "fn f(a: bool) { let x: i32; while a { let y: i32; y = 1; if a { x; } x = 2; } }",
+                vec![E0303, E0307],
+            ),
+            ("fn f(a: bool) { if a { let x: i32; x = 1; x; } else { let y: i32; y; } }", vec![E0303]),
         ] {
             assert_eq!(codes(source), want, "{source}");
         }
@@ -258,6 +293,15 @@ mod tests {
             ("fn f() { let x: (); x }", vec![E0303]),
             ("fn f() { let x: (); x = { }; x }", vec![]),
             ("fn f(a: bool) -> bool { let x: bool; a && { x = true; true } && x }", vec![]),
+            ("fn f() { let x: i32; let p = &x; }", vec![E0303]),
+            ("fn f() { let p: *i32; *p; }", vec![E0303]),
+            ("fn f() { let p: *i32; *p = 1; }", vec![E0303]),
+            ("fn f() { let p: *i32; p[0] += 1; }", vec![E0303]),
+            ("fn f() { let p: **i32; &**p; }", vec![E0303]),
+            ("fn f() { let p: *(); *p; }", vec![E0303]),
+            ("fn f(p: *i32) { *p = 1; p[1] = 2; }", vec![]),
+            ("fn f(p: **i32) { *p = *p + 1; }", vec![]),
+            ("fn f() { let mut x: i32; x = 1; let p = &x; *p = 2; }", vec![]),
         ] {
             assert_eq!(codes(source), want, "{source}");
         }
@@ -305,5 +349,23 @@ mod tests {
         let start = std::time::Instant::now();
         assert_eq!(codes(&source), []);
         assert!(start.elapsed().as_secs() < 5, "took {:?}", start.elapsed());
+    }
+
+    #[test]
+    fn checks_need_little_memory() {
+        let mut source = String::from("fn f(a: bool) {");
+        for index in 0..30_000 {
+            source += &format!("let x{index}: i32; if a {{ x{index} = 1; }}\n");
+        }
+        source += "x3; x29999; }";
+        let built = crate::tests::unsimplified(&source, crate::tests::RELEASE);
+        let body = built.program.fns.iter().next().unwrap().body.as_ref().unwrap();
+        let bytes = body.blocks.len() * size_of::<Option<State>>();
+        assert!(bytes < 50_000_000, "{bytes} bytes");
+        let mut out = Diagnostics::default();
+        let start = std::time::Instant::now();
+        check_initialized(&built.program, &built.names, &mut out);
+        assert!(start.elapsed().as_secs() < 5, "took {:?}", start.elapsed());
+        assert_eq!(out.into_sorted().len(), 2);
     }
 }

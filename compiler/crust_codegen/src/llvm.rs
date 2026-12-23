@@ -48,7 +48,8 @@ pub struct Function {
 }
 
 /// What an attribute belongs to.
-pub enum Place {
+#[derive(Clone, Copy)]
+pub enum AttributePlace {
     Function,
     Return,
     /// Counted from 0.
@@ -259,15 +260,15 @@ impl Session {
 
     /// Adds what is true for every generated function: it never unwinds, and Windows can still walk the stack.
     pub fn add_common_attributes(&self, function: Function) {
-        self.add_attribute(function, Place::Function, "nounwind", 0);
-        self.add_attribute(function, Place::Function, "uwtable", 2);
+        self.add_attribute(function, AttributePlace::Function, "nounwind", 0);
+        self.add_attribute(function, AttributePlace::Function, "uwtable", 2);
     }
 
-    pub fn add_attribute(&self, function: Function, place: Place, name: &str, value: u64) {
+    pub fn add_attribute(&self, function: Function, place: AttributePlace, name: &str, value: u64) {
         let index = match place {
-            Place::Function => LLVMAttributeFunctionIndex,
-            Place::Return => LLVMAttributeReturnIndex,
-            Place::Param(index) => index as u32 + 1,
+            AttributePlace::Function => LLVMAttributeFunctionIndex,
+            AttributePlace::Return => LLVMAttributeReturnIndex,
+            AttributePlace::Param(index) => index as u32 + 1,
         };
         // SAFETY: LLVM only reads the name, and the function belongs to this session.
         unsafe {
@@ -339,6 +340,15 @@ impl Session {
     pub fn store(&self, value: Value, to: Value) {
         // SAFETY: both values belong to this session.
         unsafe { LLVMBuildStore(self.builder, value.0, to.0) };
+    }
+
+    /// Moves a pointer by `count` values of `size` bytes, without leaving the memory it points into.
+    pub fn offset(&self, pointer: Value, size: u64, count: Value) -> Value {
+        // SAFETY: both values belong to this session, and LLVM only reads the list of the one index.
+        Value(unsafe {
+            let bytes = LLVMArrayType2(LLVMInt8TypeInContext(self.context), size);
+            LLVMBuildInBoundsGEP2(self.builder, bytes, pointer.0, [count.0].as_mut_ptr(), 1, NO_NAME)
+        })
     }
 
     pub fn call(&self, function: Function, args: &[Value]) -> Value {

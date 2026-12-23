@@ -11,6 +11,7 @@ uses LLVM.
 |---|---|
 | `lib.rs` | The interface of the crate, and the declarations of all functions. |
 | `function.rs` | The body of one function. |
+| `memory.rs` | Reading and writing places, addresses, and the sizes of types. |
 | `runtime.rs` | `crust_rt.panic`, and the C function `main` where the program starts. |
 | `llvm.rs` | A small layer over LLVM's C interface. It is the only file with `unsafe` code. |
 | `build.rs` | Finds LLVM: in `CRUST_LLVM_DIR`, or else through the `PATH` folder that holds `LLVM-C.dll`. |
@@ -22,7 +23,10 @@ uses LLVM.
 | Slot | An `alloca` at the start of the function. LLVM turns them into registers. |
 | Block | A block with the same name. A block `start` before them reserves the slots. |
 | `bool` | `i1` while it is computed, one byte in memory. |
-| `()` | Nothing. It has no slot, and it is not passed to functions. |
+| `()` | Nothing. It is not passed to functions, and has a slot only if its address is taken. |
+| `offset(p, n)` | `getelementptr inbounds`, which counts in bytes times the size of a value. |
+| `distance(p, q)` | The difference of the two addresses, divided by the size of a value. |
+| Pointers to `usize` and back | `ptrtoint` and `inttoptr`. |
 | `+ - *` | The plain instructions, which wrap. They never get LLVM's `nsw` or `nuw`. |
 | `overflows(a + b)` | `llvm.sadd.with.overflow` and its relatives. |
 | Float to integer | `llvm.fptosi.sat` and `llvm.fptoui.sat`, which clamp and turn NaN into 0. |
@@ -37,6 +41,11 @@ passed as a whole byte that is 0 or 1.
 **Panics.** `crust_rt.panic` writes the message to the standard error stream and calls C's `exit(101)`, which
 also prints whatever the program still had buffered. It is marked `cold` and `noinline`, so LLVM moves the
 calls out of the way of the normal path. It is left out when nothing can panic.
+
+**Promises to LLVM.** Parameters and results of Crust functions are marked `noundef`, since they always have a
+value, and pointers also `nonnull`. C functions get neither. Two things are never promised: that a pointer leads
+to memory (`dereferenceable`), because it may dangle while nobody uses it, and that memory doesn't change because
+a `*const T` leads to it (`readonly`), because other pointers may change it.
 
 ## Invariants
 
@@ -73,7 +82,7 @@ fn main() -> i32 { add(40, 2) }
 In a debug build, `add` becomes:
 
 ```llvm
-define internal i32 @crust.add(i32 %0, i32 %1) #0 {
+define internal noundef i32 @crust.add(i32 noundef %0, i32 noundef %1) #0 {
 start:
   %2 = alloca i32, align 4
   %3 = alloca i32, align 4

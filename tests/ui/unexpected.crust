@@ -1,6 +1,6 @@
 fn main() {
     let = 5;
-    let y = * 2;
+    let y = / 2;
     let z = 1 + ;
     foo(1, , 2);
 }

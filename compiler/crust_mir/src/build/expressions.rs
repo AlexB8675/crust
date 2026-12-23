@@ -1,29 +1,31 @@
 //! Flattens expressions into steps.
 
-use crust_hir::{ExprId, ExprKind, FloatValue, UnaryOp};
+use crust_hir::{BinaryOp, ExprId, ExprKind, FloatValue, UnaryOp};
 use crust_source::{Id, Span};
-use crust_typeck::TypeId;
+use crust_typeck::{Type, TypeId};
 
-use super::{Builder, LoopBlocks};
+use super::{Builder, LoopBlocks, slot_of};
 use crate::mir::*;
 
 impl Builder<'_> {
-    fn span(&self, id: ExprId) -> Span {
+    pub(super) fn span(&self, id: ExprId) -> Span {
         self.body.exprs[id].span
     }
 
-    fn type_of(&self, id: ExprId) -> TypeId {
+    pub(super) fn type_of(&self, id: ExprId) -> TypeId {
         self.body_types.exprs[id]
     }
 
     /// Runs an expression and writes its value straight to `target`. Without a target, the value is dropped.
-    pub(super) fn expr_into(&mut self, target: Option<Slot>, id: ExprId) {
+    ///
+    /// The target must not go through a pointer, since the expression could change where that leads.
+    pub(super) fn expr_into(&mut self, target: Option<Place>, id: ExprId) {
         if self.current.is_none() {
             return;
         }
         let (body, span) = (self.body, self.span(id));
         if let Some(target) = target
-            && self.slots[target].ty == TypeId::UNIT
+            && self.place_type(target) == TypeId::UNIT
         {
             self.expr_into(None, id);
             self.assign(target, Rvalue::Use(Operand::Unit), span);
@@ -52,31 +54,27 @@ impl Builder<'_> {
             }
             ExprKind::Call { callee, args } => self.call_into(target, *callee, args, self.type_of(id), span),
             ExprKind::Let { local, init } => {
-                let slot = self.slot_of(*local);
+                let slot = slot_of(*local);
                 match init {
-                    Some(init) => self.expr_into(Some(slot), *init),
+                    Some(init) => self.expr_into(Some(slot.into()), *init),
                     None => self.statement(StatementKind::Declare(slot), span),
                 }
             }
-            ExprKind::Assign { place, value } => {
-                let slot = self.place(*place);
-                self.expr_into(Some(slot), *value);
-                self.statement(StatementKind::Change(slot), span);
-            }
+            ExprKind::Assign { place, value } => self.assignment(*place, *value, span),
             ExprKind::AssignOp { op, place, value } => {
-                // The right side runs before the variable is read.
-                let right = self.operand(*value);
-                let slot = self.place(*place);
-                self.statement(StatementKind::Read(slot), self.span(*place));
-                let value = self.arithmetic(*op, Operand::Slot(slot), right, span);
-                self.assign(slot, value, span);
-                self.statement(StatementKind::Change(slot), span);
+                // The right side runs before the place is found and read.
+                let right = self.operand_before(*value, self.may_write[place.index()]);
+                let target = self.place(*place);
+                self.mark_read(*place);
+                let value = self.operator(*op, Operand::Copy(target), right, span);
+                self.assign(target, value, span);
+                self.mark_change(*place, span);
             }
             ExprKind::Break => self.goto(self.innermost_loop().exit, span),
             ExprKind::Continue => self.goto(self.innermost_loop().start, span),
             ExprKind::Return(value) => {
                 if let Some(value) = value {
-                    self.expr_into(self.return_slot(), *value);
+                    self.expr_into(self.return_place(), *value);
                 }
                 self.terminate(TerminatorKind::Return, span);
             }
@@ -86,6 +84,9 @@ impl Builder<'_> {
             | ExprKind::Local(_)
             | ExprKind::Unary { .. }
             | ExprKind::Binary { .. }
+            | ExprKind::AddressOf(_)
+            | ExprKind::Deref(_)
+            | ExprKind::Index { .. }
             | ExprKind::Cast { .. } => {
                 let value = self.rvalue(id);
                 if let Some(target) = target {
@@ -100,16 +101,24 @@ impl Builder<'_> {
         self.loops.last().expect("lowering reports `break` and `continue` outside a loop")
     }
 
-    fn place(&self, place: ExprId) -> Slot {
-        match self.body.exprs[place].kind {
-            ExprKind::Local(local) => self.slot_of(local),
-            _ => unreachable!("lowering reports other places"),
+    fn assignment(&mut self, place: ExprId, value: ExprId, span: Span) {
+        if let ExprKind::Local(local) = self.body.exprs[place].kind {
+            self.expr_into(Some(slot_of(local).into()), value);
+            self.mark_change(place, span);
+            return;
         }
+        // The value comes first. It is stored if finding the place could change what it is calculated from.
+        let value = match self.may_write[place.index()] {
+            true => Rvalue::Use(self.operand_before(value, true)),
+            false => self.rvalue(value),
+        };
+        let target = self.place(place);
+        self.assign(target, value, span);
     }
 
     fn if_into(
         &mut self,
-        target: Option<Slot>,
+        target: Option<Place>,
         cond: ExprId,
         then: ExprId,
         otherwise: Option<ExprId>,
@@ -157,17 +166,17 @@ impl Builder<'_> {
         }
     }
 
-    fn call_into(&mut self, target: Option<Slot>, callee: ExprId, args: &[ExprId], ty: TypeId, span: Span) {
+    fn call_into(&mut self, target: Option<Place>, callee: ExprId, args: &[ExprId], ty: TypeId, span: Span) {
         let ExprKind::Fn(callee) = self.body.exprs[callee].kind else {
             unreachable!("type checking reports calls to anything else");
         };
-        let last_assignment = args.iter().rposition(|arg| self.contains_assignment[arg.index()]);
+        let last_write = args.iter().rposition(|arg| self.may_write[arg.index()]);
         let operands = args.iter().enumerate().map(|(index, &arg)| {
-            let may_change = last_assignment.is_some_and(|last| last > index);
+            let may_change = last_write.is_some_and(|last| last > index);
             self.operand_before(arg, may_change)
         });
         let args = operands.collect();
-        let target = target.unwrap_or_else(|| self.temporary(ty));
+        let target = target.unwrap_or_else(|| self.temporary(ty).into());
         let next = self.new_block();
         self.terminate(TerminatorKind::Call { callee, args, target, next }, span);
         self.enter(next);
@@ -183,9 +192,11 @@ impl Builder<'_> {
         }
         match &body.exprs[id].kind {
             ExprKind::Local(local) => {
-                let slot = self.slot_of(*local);
-                self.statement(StatementKind::Read(slot), self.span(id));
-                Operand::Slot(slot)
+                self.mark_read(id);
+                Operand::Copy(slot_of(*local).into())
+            }
+            ExprKind::Deref(_) | ExprKind::Index { .. } if ty != TypeId::NEVER => {
+                Operand::Copy(self.place(id))
             }
             ExprKind::Block { stmts, tail: Some(tail) } => {
                 for &stmt in stmts {
@@ -198,23 +209,23 @@ impl Builder<'_> {
                 Operand::Unit
             }
             _ => {
-                let slot = self.temporary(ty);
-                self.expr_into(Some(slot), id);
-                Operand::Slot(slot)
+                let place = self.temporary(ty).into();
+                self.expr_into(Some(place), id);
+                Operand::Copy(place)
             }
         }
     }
 
     /// Like `operand`, for a value that is used only after something else has run. If that could change the
-    /// variable the value comes from, the value is copied first.
-    fn operand_before(&mut self, id: ExprId, may_change: bool) -> Operand {
+    /// memory the value comes from, the value is copied first.
+    pub(super) fn operand_before(&mut self, id: ExprId, may_write: bool) -> Operand {
         let operand = self.operand(id);
-        match operand {
-            Operand::Slot(slot) if may_change && self.slots[slot].mutable => {
-                self.store(Rvalue::Use(operand), self.slots[slot].ty, self.span(id))
-            }
-            _ => operand,
+        let Operand::Copy(place) = operand else { return operand };
+        let SlotDecl { mutable, address_taken, .. } = self.slots[place.slot];
+        if may_write && (mutable || address_taken || !place.path.is_empty()) {
+            return self.store(Rvalue::Use(operand), self.type_of(id), self.span(id));
         }
+        operand
     }
 
     /// The value of a literal, with a `-` in front of it or not.
@@ -252,10 +263,12 @@ impl Builder<'_> {
                 Rvalue::Unary(*op, operand)
             }
             ExprKind::Binary { op, left, right } => {
-                let left = self.operand_before(*left, self.contains_assignment[right.index()]);
+                let left = self.operand_before(*left, self.may_write[right.index()]);
                 let right = self.operand(*right);
-                self.arithmetic(*op, left, right, span)
+                self.operator(*op, left, right, span)
             }
+            ExprKind::AddressOf(place) => self.address_of(*place),
+            ExprKind::Deref(_) | ExprKind::Index { .. } => Rvalue::Use(Operand::Copy(self.place(id))),
             ExprKind::Cast { value, .. } => {
                 let (from, to) = (self.type_of(*value), self.type_of(id));
                 let value = self.operand(*value);
@@ -265,10 +278,17 @@ impl Builder<'_> {
         }
     }
 
+    fn operator(&mut self, op: BinaryOp, left: Operand, right: Operand, span: Span) -> Rvalue {
+        match self.types.get(self.operand_type(left)) {
+            Type::Pointer { .. } => self.pointer_arithmetic(op, left, right, span),
+            _ => self.arithmetic(op, left, right, span),
+        }
+    }
+
     /// The type of a finished operand.
     pub(super) fn operand_type(&self, operand: Operand) -> TypeId {
         match operand {
-            Operand::Slot(slot) => self.slots[slot].ty,
+            Operand::Copy(place) => self.place_type(place),
             Operand::Int(_, ty) | Operand::Float(_, ty) => ty,
             Operand::Bool(_) => TypeId::BOOL,
             Operand::Unit => TypeId::UNIT,

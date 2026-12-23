@@ -72,6 +72,10 @@ impl Printer<'_> {
         match ty {
             TypeExpr::Name(name) => self.name(name.name),
             TypeExpr::Unit(_) => self.text("()"),
+            TypeExpr::Pointer { mutable, to, .. } => {
+                self.text(if *mutable { "*" } else { "*const " });
+                self.ty(to);
+            }
             TypeExpr::Error(_) => self.text("error"),
         }
     }
@@ -135,6 +139,9 @@ impl Printer<'_> {
             ExprKind::Call { callee, args } => self.list("call", std::iter::once(&**callee).chain(args)),
             ExprKind::Unary { op: UnaryOp::Neg, operand } => self.list("neg", [&**operand]),
             ExprKind::Unary { op: UnaryOp::Not, operand } => self.list("not", [&**operand]),
+            ExprKind::AddressOf(place) => self.list("address", [&**place]),
+            ExprKind::Deref(pointer) => self.list("deref", [&**pointer]),
+            ExprKind::Index { base, index } => self.list("index", [&**base, index]),
             ExprKind::Binary { op, left, right } => self.list(op.symbol(), [&**left, right]),
             ExprKind::And(left, right) => self.list("and", [&**left, right]),
             ExprKind::Or(left, right) => self.list("or", [&**left, right]),

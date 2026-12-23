@@ -13,6 +13,7 @@ basic forms. It is still a tree and still close to the source, which suits type 
 | `Function` | Name, parameters, return type and body. `extern` functions have no body. |
 | `Body` | One function's variables and expressions, each in its own array. |
 | `Expr`, `ExprId` | An expression, and its index in the body. Expressions refer to each other by id. |
+| `TypeRef`, `TypeRefId` | A type written in the source, and its index in `Program::types`. Those inside a type come before it. |
 | `Local`, `LocalId` | A variable or parameter. Parameters come first. |
 | `FloatValue` | A number with a decimal point, already rounded for `f32` and for `f64`. |
 
@@ -29,7 +30,7 @@ Statements are expressions too: a `let` is `ExprKind::Let`, and a `;` moves an e
 | `1f32` | the float `1.0f32` |
 
 It also reports two mistakes: `break` or `continue` outside the body of a loop (E0203), and assigning to
-something other than a variable (E0100). A `break` in the condition of a `while` belongs to no loop.
+something other than a place (E0100). A place is a variable, `*p` or `p[i]`. A `break` in the condition of a `while` belongs to no loop.
 
 ## Invariants
 
@@ -38,7 +39,7 @@ something other than a variable (E0100). A `break` in the condition of a `while`
 - Every id refers to something that exists.
 - Every expression has exactly one parent. The root of the body has none.
 - `Break` and `Continue` are inside a `Loop`.
-- The left side of an assignment is a `Local`, or an `Error` that was already reported.
+- The left side of an assignment is a `Local`, `Deref` or `Index`, or an `Error` that was already reported.
 
 Also, the branches of an `If` are blocks, except when it stands for `&&` or `||`.
 

@@ -1,0 +1,16 @@
+fn show(p: *const i32) { }
+
+fn f(a: i32, yes: bool, p: *const i32) {
+    let sum = &(a + 1);
+    let one: *const i32 = &1;
+    let block = {
+        let b = a;
+        &(b * 2)
+    };
+    let branch = if yes { p } else { &2 };
+    let twice = &&a;
+    show(&(a + 1));
+
+    let y = 1;
+    let s = &mut y;
+}

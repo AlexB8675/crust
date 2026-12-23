@@ -142,7 +142,10 @@ impl Resolver<'_> {
         }
     }
 
-    fn ty(&mut self, ty: Option<&TypeExpr>) {
+    fn ty(&mut self, mut ty: Option<&TypeExpr>) {
+        while let Some(TypeExpr::Pointer { to, .. }) = ty {
+            ty = Some(to);
+        }
         let Some(TypeExpr::Name(ident)) = ty else { return };
         let name = self.names.get(ident.name);
         if primitive(name).is_some() {
@@ -220,10 +223,13 @@ impl Resolver<'_> {
                 }
                 self.exprs(args);
             }
-            ExprKind::Unary { operand, .. } => self.expr(operand),
+            ExprKind::Unary { operand: only, .. } | ExprKind::AddressOf(only) | ExprKind::Deref(only) => {
+                self.expr(only);
+            }
             ExprKind::Binary { left: a, right: b, .. }
             | ExprKind::And(a, b)
             | ExprKind::Or(a, b)
+            | ExprKind::Index { base: a, index: b }
             | ExprKind::Assign { place: a, value: b }
             | ExprKind::AssignOp { place: a, value: b, .. } => self.exprs([&**a, b]),
             ExprKind::Cast { value, ty } => {

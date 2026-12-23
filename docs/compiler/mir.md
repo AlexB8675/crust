@@ -11,10 +11,12 @@ what code generation reads.
 | Type | What it is |
 |---|---|
 | `Body` | The slots and blocks of one function. |
-| `Slot` | A place that holds one value. `_0` is the return value, then come the parameters, the variables and the temporaries. |
+| `Slot` | The memory for one value. `_0` is the return value, then come the parameters, the variables and the temporaries. |
 | `Block` | Statements that run in order, and a terminator. `bb0` is where the function starts. |
-| `Statement` | `Assign` stores an `Rvalue` in a slot. `Declare`, `Read` and `Change` mark what the source does to a variable, for the checks below. |
-| `Operand` | A slot or a constant. |
+| `Place` | Memory that can be read, written or pointed to: a slot, or what some steps lead to from there. The steps of all places are in one list in the `Body`, so a `Place` is small and can be copied. |
+| `Projection` | One of these steps. `Deref` goes to what a pointer points to. |
+| `Statement` | `Assign` stores an `Rvalue` in a place. `Declare`, `Read` and `Change` mark what the source does to a variable, for the checks below. |
+| `Operand` | The value in a place, or a constant. |
 | `Rvalue` | One computation on operands. It never fails and has no effects. |
 | `Terminator` | What happens at the end of a block: jump, choose, call, check, or return. |
 
@@ -24,7 +26,9 @@ what code generation reads.
 
 - Every slot, block and function that is mentioned exists.
 - `_0` and the parameters have the types in the signature.
-- The value stored in a slot has the type of the slot. Both sides of an operator have the same type, shift
+- Every step of a place fits the type it starts from: only pointers are followed.
+- A stored value has the type of its place, except that a `*T` may be stored as a `*const T` and the other way
+  round. Both sides of an operator have the same type, shift
   amounts included.
 - Constants fit their type.
 - `if` and `assert` use a `bool`, and calls pass the right arguments.
@@ -37,12 +41,26 @@ Dividing by zero and shifting too far have no result at all, so a check always c
 `expr_into(target, expr)` runs an expression and writes its value straight to where it belongs, and
 `operand(expr)` runs one and returns its value. Together they need few temporary slots.
 
-- **Order.** Operands run from left to right. If a later operand assigns to a variable, the earlier value
-  is copied first: in `x + { x = 2; x }`, the left side is the old `x`. In an assignment, the right side
-  runs before the variable is read.
+- **Order.** Operands run from left to right. Reading memory can wait until the value is needed, unless a later
+  operand might change it: in `x + { x = 2; x }`, the left side is the old `x`, so it is copied first. An
+  expression might change memory if it contains an assignment or a call. That matters for everything reached
+  through a pointer, and for variables that are `mut` or whose address is taken.
+- **Assignments.** The right side runs first, then what leads to the place on the left, as in `*next() = value();`.
 - **Conditions** with `&&`, `||` and `!` become jumps, without storing a `bool`.
 - **Code that can't be reached** isn't built: after `return`, `break` and `continue`, and after
   `while true { … }` without a `break`.
+
+### Pointers
+
+| Source | MIR |
+|---|---|
+| `*p` | the place `(*_1)` |
+| `p[i]` | `_3 = offset(_1, _2)`, then the place `(*_3)` |
+| `p + n`, `p - n` | `offset(_1, _2)`, with `-n` for the second |
+| `p - q` | `distance(_1, _2)` |
+| `&x` | `&_1` |
+| `&*p` | `_1`: it is `p` again |
+| `&(a + b)` | `&_3`, where `_3` is a temporary slot with the value |
 
 ### Checks
 
@@ -94,9 +112,10 @@ Building is one walk over the HIR. Whether an expression contains an assignment 
 them in one pass beforehand. Simplifying and verifying visit each block a fixed number of times. All of
 this takes time proportional to the function.
 
-The initialization check always continues with the earliest open block in reverse postorder. Without loops
+The initialization check starts where the variables are declared, and always continues with the earliest open block in reverse postorder. Without loops
 it visits each block once; a loop body is visited again only while something changes. The sets have one bit
-for each variable declared without a value, so they are nearly always empty or very small.
+for each variable declared without a value. A function with more than 1,024 of them is checked in several
+rounds, so that the sets stay small however long the function is.
 
 ## Printers
 

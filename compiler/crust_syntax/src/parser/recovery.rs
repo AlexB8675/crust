@@ -27,7 +27,7 @@ pub(super) struct Recovery {
 
 impl Parser<'_> {
     /// Reports an error at the next token, unless it already has one or the lexer reported it.
-    fn error_here(&mut self, diagnostic: Diagnostic) {
+    pub(super) fn error_here(&mut self, diagnostic: Diagnostic) {
         if !self.has_error_here() && !self.at(TokenKind::Error) {
             self.out.push(diagnostic);
         }

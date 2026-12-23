@@ -2,7 +2,7 @@
 
 use crust_hir::{BinaryOp, UnaryOp};
 use crust_source::Id;
-use crust_typeck::{Type, TypeId, Types};
+use crust_typeck::{IntType, Type, TypeId, Types};
 
 use crate::mir::*;
 
@@ -22,6 +22,13 @@ struct Verifier<'a> {
     types: &'a Types,
     function: &'a Function,
     body: &'a Body,
+}
+
+/// The type of a computed value.
+enum Found {
+    Type(TypeId),
+    /// A pointer to this type.
+    PointerTo(TypeId),
 }
 
 /// Fails with a message unless a rule holds.
@@ -54,17 +61,44 @@ impl Verifier<'_> {
                     self.slot(*slot)?;
                 }
                 StatementKind::Assign { target, value } => {
-                    let (target, value) = (self.slot(*target)?, self.rvalue(value)?);
-                    self.same(value, target)?;
+                    let target = self.place(*target)?;
+                    match self.rvalue(value)? {
+                        Found::Type(value) => self.same(value, target)?,
+                        Found::PointerTo(to) => self.same(to, self.pointed_to(target)?)?,
+                    }
                 }
             }
         }
         self.terminator(&block.terminator.kind)
     }
 
+    /// Whether pointers can change what they point to makes no difference here: a `*T` is also a `*const T`.
     fn same(&self, found: TypeId, expected: TypeId) -> Result<(), String> {
-        ensure(found == expected, || {
-            format!("found {:?} where {:?} is needed", self.types.get(found), self.types.get(expected))
+        let (from, to) = (self.types.get(found), self.types.get(expected));
+        let fits = match (from, to) {
+            (Type::Pointer { to: from, .. }, Type::Pointer { to, .. }) => from == to,
+            _ => found == expected,
+        };
+        ensure(fits, || format!("found {from:?} where {to:?} is needed"))
+    }
+
+    fn pointed_to(&self, ty: TypeId) -> Result<TypeId, String> {
+        match self.types.get(ty) {
+            Type::Pointer { to, .. } => Ok(to),
+            ty => Err(format!("found a pointer where {ty:?} is needed")),
+        }
+    }
+
+    fn place(&self, place: Place) -> Result<TypeId, String> {
+        let (Path { start, len }, slot) = (place.path, self.slot(place.slot)?);
+        let end = start as usize + len as usize;
+        ensure(end <= self.body.projections.len(), || {
+            format!("a path from _{} doesn't exist", place.slot.index())
+        })?;
+        self.body.steps(place).iter().try_fold(slot, |ty, step| match step {
+            Projection::Deref => self
+                .pointed_to(ty)
+                .map_err(|_| format!("goes through {:?}, which isn't a pointer", self.types.get(ty))),
         })
     }
 
@@ -74,10 +108,10 @@ impl Verifier<'_> {
     }
 
     fn operand(&self, operand: &Operand) -> Result<TypeId, String> {
-        if let Operand::Slot(slot) = operand {
-            return self.slot(*slot);
+        if let Operand::Copy(place) = operand {
+            return self.place(*place);
         }
-        let ty = self.body.type_of(operand);
+        let ty = self.body.type_of(operand, self.types);
         let fits = match (operand, self.types.get(ty)) {
             (Operand::Int(value, _), Type::Int(ty)) => (ty.min()..=ty.max()).contains(value),
             (Operand::Int(..), _) => false,
@@ -88,8 +122,24 @@ impl Verifier<'_> {
         Ok(ty)
     }
 
-    fn rvalue(&self, value: &Rvalue) -> Result<TypeId, String> {
-        match value {
+    fn rvalue(&self, value: &Rvalue) -> Result<Found, String> {
+        let ty = match value {
+            Rvalue::AddressOf(place) => return Ok(Found::PointerTo(self.place(*place)?)),
+            Rvalue::Offset { pointer, by } => {
+                let id = self.operand(pointer)?;
+                self.pointed_to(id)?;
+                let by = self.operand(by)?;
+                ensure(matches!(by, TypeId::ISIZE | TypeId::USIZE), || {
+                    format!("moves a pointer by {:?}", self.types.get(by))
+                })?;
+                Ok(id)
+            }
+            Rvalue::Distance(left, right) => {
+                let id = self.operand(left)?;
+                self.pointed_to(id)?;
+                self.same(self.operand(right)?, id)?;
+                Ok(TypeId::ISIZE)
+            }
             Rvalue::Use(operand) => self.operand(operand),
             Rvalue::Unary(op, operand) => {
                 let id = self.operand(operand)?;
@@ -105,8 +155,10 @@ impl Verifier<'_> {
                 let id = self.operand(left)?;
                 self.same(self.operand(right)?, id)?;
                 let ty = self.types.get(id);
+                let is_pointer = matches!(ty, Type::Pointer { .. });
                 let works = match op {
-                    BinaryOp::Eq | BinaryOp::Ne => ty.is_number() || ty == Type::Bool,
+                    BinaryOp::Eq | BinaryOp::Ne => ty.is_number() || is_pointer || ty == Type::Bool,
+                    BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => ty.is_number() || is_pointer,
                     BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => {
                         matches!(ty, Type::Int(_) | Type::Bool)
                     }
@@ -127,12 +179,15 @@ impl Verifier<'_> {
             }
             Rvalue::Cast(operand, ty) => {
                 let (from, to) = (self.types.get(self.operand(operand)?), self.types.get(*ty));
+                let is_address = |ty| matches!(ty, Type::Pointer { .. } | Type::Int(IntType::Usize));
                 let works = (from.is_number() && to.is_number())
-                    || (from == Type::Bool && matches!(to, Type::Int(_)));
+                    || (from == Type::Bool && matches!(to, Type::Int(_)))
+                    || (is_address(from) && is_address(to));
                 ensure(works, || format!("{from:?} converted to {to:?}"))?;
                 Ok(*ty)
             }
-        }
+        };
+        ty.map(Found::Type)
     }
 
     fn terminator(&self, kind: &TerminatorKind) -> Result<(), String> {
@@ -156,7 +211,7 @@ impl Verifier<'_> {
                 for (arg, param) in args.iter().zip(&signature.params) {
                     self.same(self.operand(arg)?, *param)?;
                 }
-                self.same(signature.ret, self.slot(*target)?)
+                self.same(signature.ret, self.place(*target)?)
             }
             TerminatorKind::Goto(_) | TerminatorKind::Return | TerminatorKind::Unreachable => Ok(()),
         }

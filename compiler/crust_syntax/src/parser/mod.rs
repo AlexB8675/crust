@@ -9,6 +9,7 @@ mod recovery;
 mod statements;
 #[cfg(test)]
 mod tests;
+mod types;
 
 use crust_diagnostics::Diagnostics;
 use crust_source::{Ident, Interner, Span, Symbol};

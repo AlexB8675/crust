@@ -1,0 +1,244 @@
+error[E0315]: this can't be changed through a `*const` pointer
+ --> pointers.crust:4:5
+  |
+3 | fn f(p: *i32, c: *const i32, other: *i64, n: i32, u: usize) -> *i32 {
+  |               - `c` is `*const i32`
+4 |     *c = 1;
+  |     ^^ changed here
+  |
+  = help: only a `*i32` can change what it points to
+
+error[E0315]: this can't be changed through a `*const` pointer
+ --> pointers.crust:5:5
+  |
+3 | fn f(p: *i32, c: *const i32, other: *i64, n: i32, u: usize) -> *i32 {
+  |               - `c` is `*const i32`
+5 |     c[2] += 1;
+  |     ^^^^ changed here
+  |
+  = help: only a `*i32` can change what it points to
+
+error[E0315]: this can't be changed through a `*const` pointer
+ --> pointers.crust:6:5
+  |
+6 |     *(c + 1) = 1;
+  |     ^^^^^^^^ changed here
+  |
+  = help: only a `*i32` can change what it points to
+
+error[E0300]: expected `*i32`, found `*const i32`
+ --> pointers.crust:9:12
+  |
+1 | fn change(p: *i32) { }
+  |              ---- expected `*i32` because of this
+9 |     change(&a);
+  |            ^^ this is `*const i32`
+  |
+  = help: write `let mut a`
+
+error[E0300]: expected `*i32`, found `*const i32`
+  --> pointers.crust:10:12
+   |
+ 1 | fn change(p: *i32) { }
+   |              ---- expected `*i32` because of this
+10 |     change(&n);
+   |            ^^ this is `*const i32`
+   |
+   = help: copy it first: `let mut n = n;`
+
+error[E0300]: expected `*i32`, found `*const i32`
+  --> pointers.crust:11:12
+   |
+ 1 | fn change(p: *i32) { }
+   |              ---- expected `*i32` because of this
+11 |     change(c);
+   |            ^ this is `*const i32`
+   |
+   = help: convert it with `c as *i32`
+
+error[E0300]: expected `*i32`, found `*i64`
+  --> pointers.crust:12:12
+   |
+ 1 | fn change(p: *i32) { }
+   |              ---- expected `*i32` because of this
+12 |     change(other);
+   |            ^^^^^ this is `*i64`
+   |
+   = help: convert it with `other as *i32`
+
+error[E0300]: expected `*i32`, found `i32`
+  --> pointers.crust:13:12
+   |
+ 1 | fn change(p: *i32) { }
+   |              ---- expected `*i32` because of this
+13 |     change(n);
+   |            ^ this is `i32`
+   |
+   = help: take its address with `&n`
+
+error[E0300]: expected `i32`, found `*i32`
+  --> pointers.crust:14:18
+   |
+14 |     let b: i32 = p;
+   |            --- expected `i32` because of this
+   |                  ^ this is `*i32`
+   |
+   = help: write `*p` for the value it points to
+
+error[E0300]: expected `*const i32`, found `i32`
+  --> pointers.crust:15:25
+   |
+15 |     let d: *const i32 = n;
+   |            ---------- expected `*const i32` because of this
+   |                         ^ this is `i32`
+   |
+   = help: take its address with `&n`
+
+error[E0305]: `*` doesn't work on `i32`
+  --> pointers.crust:17:6
+   |
+17 |     *n;
+   |      ^ this is `i32`
+   |
+   = help: `*` works on pointers
+
+error[E0305]: `[]` doesn't work on `i32`
+  --> pointers.crust:18:5
+   |
+18 |     n[0];
+   |     ^ this is `i32`
+   |
+   = help: `[]` works on pointers
+
+error[E0305]: `*` doesn't work on `*i32`
+  --> pointers.crust:19:5
+   |
+19 |     p * 2;
+   |     ^ this is `*i32`
+   |
+   = help: `*` works on numbers
+
+error[E0305]: `-` doesn't work on `*i32`
+  --> pointers.crust:20:6
+   |
+20 |     -p;
+   |      ^ this is `*i32`
+   |
+   = help: `-` works on signed numbers
+
+error[E0300]: expected `usize` or `isize`, found `*i32`
+  --> pointers.crust:21:9
+   |
+21 |     p + p;
+   |         ^ this is `*i32`
+
+error[E0300]: expected `*i32`, found `*i64`
+  --> pointers.crust:22:9
+   |
+22 |     p - other;
+   |     - this is `*i32`
+   |         ^^^^^ this is `*i64`
+   |
+   = help: convert it with `other as *i32`
+
+error[E0300]: expected `*i32`, found `*i64`
+  --> pointers.crust:23:10
+   |
+23 |     p == other;
+   |     - this is `*i32`
+   |          ^^^^^ this is `*i64`
+   |
+   = help: convert it with `other as *i32`
+
+error[E0300]: expected a whole number, found `*i32`
+  --> pointers.crust:24:9
+   |
+24 |     2 + p;
+   |     - this is a whole number
+   |         ^ this is `*i32`
+   |
+   = help: write `*p` for the value it points to
+
+error[E0300]: expected `usize` or `isize`, found `i32`
+  --> pointers.crust:25:7
+   |
+25 |     p[n];
+   |       ^ this is `i32`
+   |
+   = help: convert it with `n as isize`
+
+error[E0300]: expected `usize` or `isize`, found a number with a decimal point
+  --> pointers.crust:26:9
+   |
+26 |     p + 1.5;
+   |         ^^^ this is a number with a decimal point
+
+error[E0306]: `i32` can't be converted to `*i32`
+  --> pointers.crust:27:5
+   |
+27 |     n as *i32;
+   |     ^ this is `i32`
+   |
+   = help: convert it to `usize` first
+
+error[E0306]: `*i32` can't be converted to `i32`
+  --> pointers.crust:28:5
+   |
+28 |     p as i32;
+   |     ^ this is `*i32`
+   |
+   = help: convert it to `usize` first
+
+error[E0306]: `*i32` can't be converted to `bool`
+  --> pointers.crust:29:5
+   |
+29 |     p as bool;
+   |     ^ this is `*i32`
+
+error[E0300]: expected `bool`, found `*i32`
+  --> pointers.crust:30:8
+   |
+30 |     if p { }
+   |        ^ this is `*i32`
+
+error[E0304]: the type of this isn't known yet
+  --> pointers.crust:32:6
+   |
+32 |     *unknown = 1;
+   |      ^^^^^^^ used as a pointer here
+   |
+   = help: write its type, such as `let unknown: *i32`
+
+error[E0300]: expected `*i32`, found `*const i32`
+  --> pointers.crust:34:5
+   |
+ 3 | fn f(p: *i32, c: *const i32, other: *i64, n: i32, u: usize) -> *i32 {
+   |                                                                ---- expected `*i32` because of this
+34 |     c
+   |     ^ this is `*const i32`
+   |
+   = help: convert it with `c as *i32`
+
+error[E0100]: expected a type, found `&`
+  --> pointers.crust:37:9
+   |
+37 | fn g(a: &i32, b: *mut i32, c: *) { }
+   |         ^
+   |
+   = help: Crust has pointers instead of references: write `*const T` or `*T`
+
+error[E0100]: expected a type, found `mut`
+  --> pointers.crust:37:19
+   |
+37 | fn g(a: &i32, b: *mut i32, c: *) { }
+   |                   ^^^
+   |
+   = help: write `*T`; a pointer can change what it points to unless it is `*const T`
+
+error[E0100]: expected a type, found `)`
+  --> pointers.crust:37:32
+   |
+37 | fn g(a: &i32, b: *mut i32, c: *) { }
+   |                                ^
+
+29 errors

@@ -2,17 +2,17 @@
 
 const BITS: usize = u64::BITS as usize;
 
-/// A set of numbers below a fixed limit, with one bit for each. Sets that are joined must have the same limit.
-#[derive(Clone, PartialEq, Eq, Debug)]
+/// A set of numbers below [`BitSet::LIMIT`], with one bit for each.
+///
+/// Analyses that need one for every block of a function go through larger numbers of things in groups of this
+/// size. That bounds the memory they need, whatever the function looks like.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub struct BitSet {
-    words: Vec<u64>,
+    words: [u64; BitSet::LIMIT / BITS],
 }
 
 impl BitSet {
-    /// An empty set for numbers below `len`.
-    pub fn new(len: usize) -> Self {
-        Self { words: vec![0; len.div_ceil(BITS)] }
-    }
+    pub const LIMIT: usize = 1024;
 
     pub fn insert(&mut self, item: usize) {
         self.words[item / BITS] |= 1 << (item % BITS);
@@ -37,7 +37,6 @@ impl BitSet {
     }
 
     fn combine(&mut self, other: &Self, join: impl Fn(u64, u64) -> u64) -> bool {
-        debug_assert_eq!(self.words.len(), other.words.len());
         let mut changed = false;
         for (own, other) in self.words.iter_mut().zip(&other.words) {
             let joined = join(*own, *other);
@@ -53,7 +52,7 @@ mod tests {
     use super::*;
 
     fn set(items: &[usize]) -> BitSet {
-        let mut set = BitSet::new(200);
+        let mut set = BitSet::default();
         items.iter().for_each(|item| set.insert(*item));
         set
     }

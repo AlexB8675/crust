@@ -78,6 +78,9 @@ fn starts_expression(kind: TokenKind) -> bool {
             | LeftParen
             | LeftBrace
             | Minus
+            | Star
+            | And
+            | AndAnd
             | Not
             | If
             | While
@@ -230,9 +233,12 @@ impl Parser<'_> {
     }
 
     fn unary(&mut self) -> Expr {
-        let op = match self.peek().kind {
-            TokenKind::Minus => UnaryOp::Neg,
-            TokenKind::Not => UnaryOp::Not,
+        let start = self.peek().span;
+        let kind: fn(Box<Expr>) -> ExprKind = match self.peek().kind {
+            TokenKind::Minus => |operand| ExprKind::Unary { op: UnaryOp::Neg, operand },
+            TokenKind::Not => |operand| ExprKind::Unary { op: UnaryOp::Not, operand },
+            TokenKind::Star => ExprKind::Deref,
+            TokenKind::And | TokenKind::AndAnd => ExprKind::AddressOf,
             TokenKind::Plus if let Some(signs) = self.increment_signs() => {
                 self.position += 2;
                 let place = self.nested(Self::unary);
@@ -240,13 +246,24 @@ impl Parser<'_> {
             }
             _ => return self.call(),
         };
-        let start = self.advance().span;
+        let is_double = self.advance().kind == TokenKind::AndAnd;
+        if self.at(TokenKind::Mut) && matches!(self.tokens[self.position - 1].kind, TokenKind::And) {
+            let help = "write `&x`; it can change `x` if that is declared with `let mut`";
+            self.unexpected_with_help("an expression", Some(help));
+            self.advance();
+        }
         let operand = self.nested(Self::unary);
         let span = start.to(operand.span);
-        self.expr(ExprKind::Unary { op, operand: Box::new(operand) }, span)
+        let value = self.expr(kind(Box::new(operand)), span);
+        if !is_double {
+            return value;
+        }
+        // `&&x` is the address of `&x`. Its second `&` starts one byte further on.
+        let inner = Expr { span: Span { start: span.start + 1, ..span }, ..value };
+        self.expr(ExprKind::AddressOf(Box::new(inner)), span)
     }
 
-    /// Reads a value and the calls after it, and `++` and `--`, which are errors.
+    /// Reads a value, the calls and indexes after it, and `++` and `--`, which are errors.
     fn call(&mut self) -> Expr {
         let mut callee = self.primary();
         loop {
@@ -254,6 +271,16 @@ impl Parser<'_> {
             if next.kind == TokenKind::Error && !next.starts_line {
                 let rest = self.reported();
                 callee = self.expr(ExprKind::Error, callee.span.to(rest.span));
+                continue;
+            }
+            let open = self.position;
+            if next.kind == TokenKind::LeftBracket {
+                self.advance();
+                let index = self.expression();
+                self.close(open, "`]`");
+                let span = self.span_from(callee.span);
+                let kind = ExprKind::Index { base: Box::new(callee), index: Box::new(index) };
+                callee = self.expr(kind, span);
                 continue;
             }
             if let Some(signs) = self.increment_after() {
@@ -264,7 +291,6 @@ impl Parser<'_> {
             if next.kind != TokenKind::LeftParen {
                 return callee;
             }
-            let open = self.position;
             self.advance();
             let errors_before = self.recovery.count;
             let mut args = self.list(open, "an argument", starts_argument, Self::expression);

@@ -29,10 +29,13 @@ pub fn print_hir(program: &Program, names: &Interner) -> String {
 }
 
 fn print_function(program: &Program, function: &Function, names: &Interner, out: &mut String) {
-    let params = function.params.iter().map(|(name, ty)| format!("{}: {}", names.get(name.name), ty.name()));
+    let params = function
+        .params
+        .iter()
+        .map(|(name, ty)| format!("{}: {}", names.get(name.name), program.type_name(*ty)));
     let params = params.collect::<Vec<_>>().join(", ");
     let keyword = if function.is_extern { "extern fn" } else { "fn" };
-    let ret = function.ret.map_or("()", |ty| ty.name());
+    let ret = function.ret.map_or("()".into(), |ty| program.type_name(ty));
     *out += &format!("{keyword} {}({params}) -> {ret}", names.get(function.name.name));
     if let Some(body) = &function.body {
         let locals = local_names(body, names);
@@ -56,12 +59,16 @@ fn local_names(body: &Body, names: &Interner) -> Vec<String> {
     body.locals.iter_enumerated().map(name).collect()
 }
 
-impl TypeRef {
-    fn name(&self) -> &'static str {
-        match self.kind {
-            TypeRefKind::Primitive(ty) => ty.name(),
-            TypeRefKind::Unit => "()",
-            TypeRefKind::Error => "error",
+impl Program {
+    /// A type as it is written in the source.
+    fn type_name(&self, id: TypeRefId) -> String {
+        match self.types[id].kind {
+            TypeRefKind::Primitive(ty) => ty.name().into(),
+            TypeRefKind::Unit => "()".into(),
+            TypeRefKind::Pointer { mutable, to } => {
+                format!("*{}{}", if mutable { "" } else { "const " }, self.type_name(to))
+            }
+            TypeRefKind::Error => "error".into(),
         }
     }
 }
@@ -117,6 +124,20 @@ impl Printer<'_> {
                 self.text(op.symbol());
                 self.expr(*operand, UNARY);
             }
+            ExprKind::AddressOf(place) => {
+                self.text("&");
+                self.expr(*place, UNARY);
+            }
+            ExprKind::Deref(pointer) => {
+                self.text("*");
+                self.expr(*pointer, UNARY);
+            }
+            ExprKind::Index { base, index } => {
+                self.expr(*base, CALL);
+                self.text("[");
+                self.expr(*index, 0);
+                self.text("]");
+            }
             ExprKind::Binary { op, left, right } => {
                 // Comparisons can't be chained, so both sides of one need parentheses.
                 self.expr(*left, op.precedence() + u8::from(op.is_comparison()));
@@ -126,7 +147,7 @@ impl Printer<'_> {
             ExprKind::Cast { value, ty } => {
                 self.expr(*value, CAST);
                 self.text(" as ");
-                self.text(ty.name());
+                self.text(&self.program.type_name(*ty));
             }
             ExprKind::Call { callee, args } => {
                 self.expr(*callee, CALL);
@@ -142,9 +163,9 @@ impl Printer<'_> {
                 let declared = &body.locals[*local];
                 self.text(if declared.mutable { "let mut " } else { "let " });
                 self.local(*local);
-                if let Some(ty) = &declared.ty {
+                if let Some(ty) = declared.ty {
                     self.text(": ");
-                    self.text(ty.name());
+                    self.text(&self.program.type_name(ty));
                 }
                 if let Some(init) = init {
                     self.text(" = ");
@@ -152,12 +173,12 @@ impl Printer<'_> {
                 }
             }
             ExprKind::Assign { place, value } => {
-                self.expr(*place, ATOM);
+                self.expr(*place, UNARY);
                 self.text(" = ");
                 self.expr(*value, 0);
             }
             ExprKind::AssignOp { op, place, value } => {
-                self.expr(*place, ATOM);
+                self.expr(*place, UNARY);
                 self.text(&format!(" {}= ", op.symbol()));
                 self.expr(*value, 0);
             }
@@ -245,8 +266,8 @@ fn precedence(kind: &ExprKind) -> u8 {
         | ExprKind::Block { .. } => 0,
         ExprKind::Binary { op, .. } => op.precedence(),
         ExprKind::Cast { .. } => CAST,
-        ExprKind::Unary { .. } => UNARY,
-        ExprKind::Call { .. } => CALL,
+        ExprKind::Unary { .. } | ExprKind::AddressOf(_) | ExprKind::Deref(_) => UNARY,
+        ExprKind::Call { .. } | ExprKind::Index { .. } => CALL,
         ExprKind::Int { .. }
         | ExprKind::Float { .. }
         | ExprKind::Bool(_)

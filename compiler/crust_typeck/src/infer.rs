@@ -4,7 +4,7 @@ use crust_source::{IdVec, Interner};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::overlay::Overlay;
-use crate::types::{Type, TypeId, TypeStore, Types, VariableId, type_name};
+use crate::types::{MAX_TYPE_DEPTH, Type, TypeId, TypeStore, Types, VariableId, type_name};
 
 /// What is known about a type that isn't decided yet.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -49,6 +49,8 @@ pub(crate) struct Inference<'a> {
     changed: Vec<(VariableId, State)>,
     /// Results of `finish` that still hold.
     finished: FxHashMap<TypeId, Option<TypeId>>,
+    /// Whether `finish` has found a type that is too deep. The caller reports it.
+    pub too_deep: bool,
 }
 
 impl<'a> Inference<'a> {
@@ -58,6 +60,7 @@ impl<'a> Inference<'a> {
             states: IdVec::new(),
             changed: Vec::new(),
             finished: FxHashMap::default(),
+            too_deep: false,
         }
     }
 
@@ -116,7 +119,7 @@ impl<'a> Inference<'a> {
     pub fn unify(&mut self, a: TypeId, b: TypeId) -> bool {
         self.shorten(a);
         self.shorten(b);
-        let fits = self.join(a, b, &mut FxHashSet::default());
+        let fits = self.join(a, b);
         if !fits {
             while let Some((id, before)) = self.changed.pop() {
                 self.states[id] = before;
@@ -129,51 +132,54 @@ impl<'a> Inference<'a> {
         fits
     }
 
-    /// `done` has the pairs of types with parts that were joined already, since types can share parts.
-    fn join(&mut self, a: TypeId, b: TypeId, done: &mut FxHashSet<(TypeId, TypeId)>) -> bool {
-        let (a, b) = match (self.find(a), self.find(b)) {
-            (Found::Known(a), Found::Known(b)) => (a, b),
-            (Found::Known(ty), Found::Open(id, kind)) | (Found::Open(id, kind), Found::Known(ty)) => {
-                let fits =
-                    kind.accepts(self.types.get(ty)) && !self.contains(ty, id, &mut FxHashSet::default());
-                if fits {
+    /// Does the work of `unify`. Goes through the pairs that must be equal one by one, not recursively, since
+    /// types can be very deep before anyone notices.
+    fn join(&mut self, a: TypeId, b: TypeId) -> bool {
+        let mut todo = vec![(a, b)];
+        // Types can share parts. Each pair is looked at once.
+        let mut done = FxHashSet::default();
+        while let Some((a, b)) = todo.pop() {
+            let (a, b) = match (self.find(a), self.find(b)) {
+                (Found::Known(a), Found::Known(b)) => (a, b),
+                (Found::Known(ty), Found::Open(id, kind)) | (Found::Open(id, kind), Found::Known(ty)) => {
+                    if !kind.accepts(self.types.get(ty)) || self.contains(ty, id) {
+                        return false;
+                    }
                     self.set(id, State::Known(ty));
+                    continue;
                 }
-                return fits;
+                (Found::Open(a, _), Found::Open(b, _)) if a == b => continue,
+                (Found::Open(a, kind_a), Found::Open(b, kind_b)) => {
+                    let Some(kind) = kind_a.merge(kind_b) else { return false };
+                    self.set(a, State::SameAs(b));
+                    self.set(b, State::Open(kind));
+                    continue;
+                }
+            };
+            if a == b || !done.insert((a, b)) {
+                continue;
             }
-            (Found::Open(a, _), Found::Open(b, _)) if a == b => return true,
-            (Found::Open(a, kind_a), Found::Open(b, kind_b)) => {
-                let Some(kind) = kind_a.merge(kind_b) else { return false };
-                self.set(a, State::SameAs(b));
-                self.set(b, State::Open(kind));
-                return true;
-            }
-        };
-        if a == b || done.contains(&(a, b)) {
-            return true;
-        }
-        match (self.types.get(a), self.types.get(b)) {
-            (Type::Error, _) | (_, Type::Error) => {
-                self.spread_error(a, &mut FxHashSet::default());
-                self.spread_error(b, &mut FxHashSet::default());
-                return true;
-            }
-            (Type::Pointer { mutable: m, .. }, Type::Pointer { mutable: n, .. })
-            | (Type::Slice { mutable: m, .. }, Type::Slice { mutable: n, .. })
-                if m == n => {}
-            (Type::Array { len: m, .. }, Type::Array { len: n, .. }) if m == n => {}
-            (Type::Tuple(_), Type::Tuple(_)) => {}
-            _ => return false,
-        }
-        done.insert((a, b));
-        let mut index = 0;
-        loop {
-            match (self.part(a, index), self.part(b, index)) {
-                (None, None) => return true,
-                (Some(a), Some(b)) if self.join(a, b, done) => index += 1,
+            match (self.types.get(a), self.types.get(b)) {
+                (Type::Error, _) | (_, Type::Error) => {
+                    self.spread_error(a);
+                    self.spread_error(b);
+                    continue;
+                }
+                (Type::Pointer { mutable: m, .. }, Type::Pointer { mutable: n, .. })
+                | (Type::Slice { mutable: m, .. }, Type::Slice { mutable: n, .. })
+                    if m == n => {}
+                (Type::Array { len: m, .. }, Type::Array { len: n, .. }) if m == n => {}
+                (Type::Tuple(m), Type::Tuple(n)) if self.types.list(m).len() == self.types.list(n).len() => {}
                 _ => return false,
             }
+            todo.extend(self.parts(a).zip(self.parts(b)));
         }
+        true
+    }
+
+    /// The types directly inside a type.
+    fn parts(&self, ty: TypeId) -> impl Iterator<Item = TypeId> {
+        (0..).map_while(move |index| self.part(ty, index))
     }
 
     /// One of the types directly inside a type. Most have only one.
@@ -188,34 +194,31 @@ impl<'a> Inference<'a> {
     }
 
     /// Whether a variable is a part of a type. It can't be equal to that type then.
-    fn contains(&self, ty: TypeId, variable: VariableId, seen: &mut FxHashSet<TypeId>) -> bool {
-        if !self.types.has_variables(ty) {
-            return false;
-        }
-        match self.find(ty) {
-            Found::Open(id, _) => id == variable,
-            Found::Known(ty) => {
-                let mut parts = (0..).map_while(|index| self.part(ty, index));
-                seen.insert(ty) && parts.any(|part| self.contains(part, variable, seen))
-            }
-        }
+    fn contains(&self, ty: TypeId, variable: VariableId) -> bool {
+        self.open_parts(ty).contains(&variable)
     }
 
     /// Makes every variable in a type an error.
-    fn spread_error(&mut self, ty: TypeId, seen: &mut FxHashSet<TypeId>) {
-        if !self.types.has_variables(ty) || !seen.insert(ty) {
-            return;
+    fn spread_error(&mut self, ty: TypeId) {
+        for id in self.open_parts(ty) {
+            self.set(id, State::Known(TypeId::ERROR));
         }
-        match self.find(ty) {
-            Found::Open(id, _) => self.set(id, State::Known(TypeId::ERROR)),
-            Found::Known(ty) => {
-                let mut index = 0;
-                while let Some(part) = self.part(ty, index) {
-                    self.spread_error(part, seen);
-                    index += 1;
-                }
+    }
+
+    /// The variables in a type that aren't decided yet.
+    fn open_parts(&self, ty: TypeId) -> Vec<VariableId> {
+        let mut todo = vec![ty];
+        let (mut seen, mut open) = (FxHashSet::default(), Vec::new());
+        while let Some(ty) = todo.pop() {
+            if !self.types.has_variables(ty) || !seen.insert(ty) {
+                continue;
+            }
+            match self.find(ty) {
+                Found::Open(id, _) => open.push(id),
+                Found::Known(ty) => todo.extend(self.parts(ty)),
             }
         }
+        open
     }
 
     /// The type as it is written in the source, as far as it is known. Decides nothing.
@@ -229,8 +232,13 @@ impl<'a> Inference<'a> {
 
     /// The final type. Numbers that nothing else decided become `i32` and `f64`.
     ///
-    /// Returns `None` when a part of it isn't known.
+    /// Returns `None` when a part of it isn't known. Where it is too deep, it becomes `Error` and `too_deep` is
+    /// set.
     pub fn finish(&mut self, ty: TypeId) -> Option<TypeId> {
+        self.finish_part(ty, 0)
+    }
+
+    fn finish_part(&mut self, ty: TypeId, depth: u32) -> Option<TypeId> {
         if !self.types.has_variables(ty) {
             return Some(ty);
         }
@@ -245,9 +253,17 @@ impl<'a> Inference<'a> {
         if let Some(result) = self.finished.get(&known) {
             return *result;
         }
-        let parts = (0..).map_while(|index| self.part(known, index).map(|part| self.finish(part)));
-        let parts: Option<Vec<_>> = parts.collect();
-        let result = parts.map(|parts| self.rebuild(known, &parts));
+        if depth > MAX_TYPE_DEPTH {
+            self.too_deep = true;
+            return Some(TypeId::ERROR);
+        }
+        let parts: Vec<_> = self.parts(known).collect();
+        let parts: Option<Vec<_>> = parts.into_iter().map(|part| self.finish_part(part, depth + 1)).collect();
+        let mut result = parts.map(|parts| self.rebuild(known, &parts));
+        if result.is_some_and(|ty| self.types.depth(ty) > MAX_TYPE_DEPTH) {
+            self.too_deep = true;
+            result = Some(TypeId::ERROR);
+        }
         self.finished.insert(known, result);
         result
     }

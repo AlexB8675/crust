@@ -4,6 +4,7 @@
 
 mod function;
 mod llvm;
+mod memory;
 mod runtime;
 #[cfg(test)]
 mod tests;
@@ -17,7 +18,7 @@ use crust_source::{IdVec, Interner, SourceMap};
 use crust_typeck::{Type, TypeId, Types};
 
 pub use llvm::llvm_version;
-use llvm::{Place, Session};
+use llvm::{AttributePlace, Session};
 
 /// The processor that programs are built for by default: any x86-64 with AVX2.
 pub const DEFAULT_CPU: &str = "x86-64-v3";
@@ -123,9 +124,22 @@ fn value_type(session: &Session, types: &Types, ty: TypeId) -> Option<llvm::Type
         Type::Int(ty) => Some(session.int_type(ty.bits())),
         Type::Float(ty) => Some(session.float_type(ty.bits())),
         Type::Bool => Some(session.int_type(1)),
+        Type::Pointer { .. } => Some(session.pointer_type()),
         Type::Unit | Type::Never => None,
         ty => unreachable!("{ty:?} can't get here yet"),
     }
+}
+
+/// Tells LLVM what the language promises about a parameter or a result: it has a value, and a pointer isn't
+/// null. LLVM isn't told that a pointer leads to memory, since it may dangle while nobody uses it, or that a
+/// `*const T` leads to memory that doesn't change, since other pointers can change it.
+fn promise_valid(session: &Session, function: llvm::Function, place: AttributePlace, ty: Type) {
+    let attributes: &[_] = match ty {
+        Type::Pointer { .. } => &["noundef", "nonnull"],
+        Type::Int(_) | Type::Float(_) | Type::Bool | Type::Char => &["noundef"],
+        _ => &[],
+    };
+    attributes.iter().for_each(|name| session.add_attribute(function, place, name, 0));
 }
 
 /// Functions written in Crust get the prefix `crust.`. No C function and no function of the runtime has a name
@@ -139,6 +153,11 @@ fn declare(session: &Session, input: &Input, function: &mir::Function) -> llvm::
     if !function.is_extern {
         let declared = session.new_function(&format!("crust.{name}"), &params, ret);
         session.make_internal(declared);
+        let passed = signature.params.iter().filter(|ty| value_type(ty).is_some()).enumerate();
+        let places = passed.map(|(index, ty)| (AttributePlace::Param(index), *ty));
+        for (place, ty) in places.chain([(AttributePlace::Return, signature.ret)]) {
+            promise_valid(session, declared, place, input.types.get(ty));
+        }
         return declared;
     }
     // C passes a `bool` as a whole byte that is 0 or 1. LLVM doesn't do that by itself.
@@ -146,10 +165,10 @@ fn declare(session: &Session, input: &Input, function: &mir::Function) -> llvm::
     let is_bool = |ty: &TypeId| *ty == TypeId::BOOL;
     let with_content = signature.params.iter().filter(|ty| value_type(ty).is_some());
     for (index, _) in with_content.enumerate().filter(|(_, ty)| is_bool(ty)) {
-        session.add_attribute(declared, Place::Param(index), "zeroext", 0);
+        session.add_attribute(declared, AttributePlace::Param(index), "zeroext", 0);
     }
     if is_bool(&signature.ret) {
-        session.add_attribute(declared, Place::Return, "zeroext", 0);
+        session.add_attribute(declared, AttributePlace::Return, "zeroext", 0);
     }
     declared
 }

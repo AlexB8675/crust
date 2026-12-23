@@ -277,12 +277,144 @@ fn a_broken_signature_or_call_has_no_type_errors() {
         ("fn add(a: i32, b: i32) -> { a + b }", E0100),
         ("extern \"C\" { fn add(a: i32, b: i32) i32; }", E0100),
         ("extern \"C\" { const X: i32; fn add(a: i32, b: i32) -> i32; }", E0100),
-        ("fn add(a: i32, b: i32) -> i32 { a + b } fn h(x: i32) -> i32 { add(x, &x) }", E0100),
-        ("fn add(a: i32, b: i32) -> i32 { a + b } fn h(x: i32) -> i32 { add(&x, x) }", E0100),
+        ("fn add(a: i32, b: i32) -> i32 { a + b } fn h(x: i32) -> i32 { add(x, %x) }", E0100),
+        ("fn add(a: i32, b: i32) -> i32 { a + b } fn h(x: i32) -> i32 { add(%x, x) }", E0100),
         ("fn add(a: i32, b: i32) -> i32 { a + b } fn h() -> i32 { add(\"text\") }", E0100),
     ] {
         assert_eq!(codes(&format!("{source} {uses}")), [want], "{source}");
     }
     let wrong_body = "fn add(a: i32, b: i32) i32 { a == b }";
     assert_eq!(codes(&format!("{wrong_body} {uses}")), [E0100, E0300], "the body is still checked");
+}
+
+#[test]
+fn pointer_types() {
+    for (source, name, want) in [
+        ("fn f() { let mut a = 1; let p = &a; }", "p", "*i32"),
+        ("fn f() { let a = 1u8; let p = &a; }", "p", "*const u8"),
+        ("fn f(p: **const i32) { let q = &**p; }", "q", "*const i32"),
+        ("fn f(p: *const *i32) { let q = &**p; }", "q", "*i32"),
+        ("fn f(p: *const i32) { let mut q = p; let r = &q; }", "r", "**const i32"),
+        ("fn f(p: *i32, c: bool) { let a = 1; let q = if c { p } else { &a }; }", "q", "*const i32"),
+        ("fn f(p: *i32, c: bool) { let a = 1; let q = if c { &a } else { p }; }", "q", "*const i32"),
+        (
+            "fn f(p: *i32, c: bool) { let a = 1; let q = if c { p } else if c { &a } else { p }; }",
+            "q",
+            "*const i32",
+        ),
+        ("fn f(p: *i32, q: *const i32) { let d = p - q; }", "d", "isize"),
+        ("fn f(p: *i32, q: *const i32) { let d = p == q || p < q; }", "d", "bool"),
+        ("fn f(p: *u8) { let mut n = 0; n = p[1]; }", "n", "u8"),
+        ("fn f(p: *u8) { let q = p + 1 - 2; }", "q", "*u8"),
+        ("fn f(p: *u8) { let mut i = 0; p[i]; i += 1; }", "i", "isize"),
+        ("fn f(p: *u8, n: usize) { let mut i = 0; p[i]; while i < n { i += 1; } }", "i", "usize"),
+        ("fn f() { let x; let p = &x; x = 1u16; }", "p", "*const u16"),
+        ("fn f(n: usize) { let p = n as *u8; let n = p as usize; }", "n", "usize"),
+        ("fn f() { let p = 0 as **i32; }", "p", "**i32"),
+    ] {
+        assert_eq!(type_of(source, name), want, "{source}");
+    }
+}
+
+#[test]
+fn pointer_errors() {
+    for (source, want) in [
+        ("fn f(p: *const i32) { *p = 1; }", vec![E0315]),
+        ("fn f(p: *const i32) { p[1] += 1; }", vec![E0315]),
+        ("fn f(p: *const *i32) { **p = 1; }", vec![]),
+        ("fn f(p: **const i32) { *p = *p; **p = 1; }", vec![E0315]),
+        ("fn g(p: *i32) { } fn f() { let a = 1; g(&a); }", vec![E0300]),
+        ("fn f(p: *const i32) -> *i32 { p }", vec![E0300]),
+        ("fn f(p: *const i32) -> *i32 { p as *i32 }", vec![]),
+        ("fn f(p: *i32) -> *const i32 { p }", vec![]),
+        ("fn f(p: **i32) -> **const i32 { p }", vec![E0300]),
+        ("fn f(p: *const i32, q: *i32) { let mut r = q; r = p; }", vec![E0300]),
+        ("fn f(p: **i32, q: *const i32) { *p = q; }", vec![E0300]),
+        ("fn f(p: *i32) -> *i64 { p }", vec![E0300]),
+        ("fn f(p: *i32) -> *i64 { p as *i64 }", vec![]),
+        ("fn f(n: usize) -> *u8 { n as *u8 }", vec![]),
+        ("fn f(n: i32) -> *u8 { n as *u8 }", vec![E0306]),
+        ("fn f(p: *u8) -> i32 { p as i32 }", vec![E0306]),
+        ("fn f(p: *u8) -> bool { p as bool }", vec![E0306]),
+        ("fn f(a: i32) { *a; }", vec![E0305]),
+        ("fn f() { *1; }", vec![E0305]),
+        ("fn f(a: i32) { a[0]; }", vec![E0305]),
+        ("fn f(p: *i32) { p * 2; }", vec![E0305]),
+        ("fn f(p: *i32) { !p; }", vec![E0305]),
+        ("fn f(p: *i32) { p + p; }", vec![E0300]),
+        ("fn f(p: *i32) { let mut q = p; q -= p; }", vec![E0300]),
+        ("fn f(p: *i32) { let mut q = p; q -= 1; q += 1usize; }", vec![]),
+        ("fn f(p: *i32) { 1 + p; }", vec![E0300]),
+        ("fn f(p: *i32, q: *i64) { p - q; }", vec![E0300]),
+        ("fn f(p: *i32, q: *i64) { p == q; }", vec![E0300]),
+        ("fn f(p: *i32) { if p { } }", vec![E0300]),
+        ("fn f(p: *i32, i: i32) { p[i]; }", vec![E0300]),
+        ("fn g(n: i32) { } fn f(p: *i32) { let i = 0; p[i]; g(i); }", vec![E0300]),
+        ("fn f(p: *i32) { p[1.0]; }", vec![E0300]),
+        ("fn f(p: *i32) { p[-1]; }", vec![]),
+        ("fn f(p: *i32) { p[3000000000]; }", vec![]),
+        ("fn f() { let mut p; *p = 1; p = 2; }", vec![E0304]),
+        ("fn f() { *nope = 1; nope2[1]; &nope3; }", vec![E0200, E0200, E0200]),
+        ("extern \"C\" { fn g(p: *i32) -> *const u8; }", vec![]),
+    ] {
+        assert_eq!(codes(source), want, "{source}");
+    }
+}
+
+#[test]
+fn addresses_of_temporary_values() {
+    for (source, want) in [
+        ("fn f() { let p = &(1 + 2); }", vec![E0316]),
+        ("fn f() { let p = { &(1 + 2) }; }", vec![E0316]),
+        ("fn f(c: bool, q: *const i32) { let p = if c { &1 } else { q }; }", vec![E0316]),
+        ("fn f() { let p: *const i32 = &1; }", vec![E0316]),
+        ("fn f() { let p = &1 as *const u8; }", vec![E0316]),
+        ("fn f(a: i32) { let p = &&a; }", vec![E0316]),
+        ("fn f(q: *i32) { let p = &q[1]; let r = &*q; }", vec![]),
+        ("fn f() { let n = *&(1 + 2); }", vec![]),
+        ("fn g(p: *const i32) { } fn f() { g(&(1 + 2)); }", vec![]),
+    ] {
+        assert_eq!(codes(source), want, "{source}");
+    }
+}
+
+#[test]
+fn pointer_help() {
+    for (source, want) in [
+        ("fn g(p: *i32) { } fn f() { let a = 1; g(&a); }", "write `let mut a`"),
+        ("fn g(p: *i32) { } fn f(a: i32) { g(&a); }", "copy it first: `let mut a = a;`"),
+        ("fn f(p: *const i32) -> *i32 { p }", "convert it with `p as *i32`"),
+        ("fn f(p: *i32) -> *i64 { p }", "convert it with `p as *i64`"),
+        ("fn f(p: *i32) -> i32 { p }", "write `*p` for the value it points to"),
+        ("fn g(p: *const i32) { } fn f(a: i32) { g(a); }", "take its address with `&a`"),
+        ("fn f(p: *i32, i: i32) { p[i]; }", "convert it with `i as isize`"),
+        ("fn f(n: i32) -> *u8 { n as *u8 }", "convert it to `usize` first"),
+    ] {
+        assert_eq!(help(source), want, "{source}");
+    }
+}
+
+#[test]
+fn deeply_nested_types() {
+    let stars = format!("fn f(p: {}i32) {{ let q = &p; }}", "*".repeat(100_000));
+    assert_eq!(codes(&stars), [E0105]);
+    let mut lines = String::from("fn f() { let mut x0 = 1;\n");
+    for index in 0..10_000 {
+        lines += &format!("let mut x{} = &x{index};\n", index + 1);
+    }
+    let start = std::time::Instant::now();
+    assert_eq!(codes(&(lines + "}")), [E0105]);
+    // Here each type becomes known only after the one around it was made.
+    let mut lines: String = (0..10_000).map(|index| format!("let mut x{index};\n")).collect();
+    for index in 0..9_999 {
+        lines += &format!("x{index} = &x{};\n", index + 1);
+    }
+    assert_eq!(codes(&format!("fn f() {{ {lines} x9999 = 1; let y; y = &x0; }}")), [E0105]);
+    // Only the last address is one too many.
+    let lines: String =
+        (0..1_999).map(|index| format!("let mut y{index}; let mut x{index} = &y{index};\n")).collect();
+    let equal: String = (0..1_998).map(|index| format!("y{index} = x{};\n", index + 1)).collect();
+    assert_eq!(codes(&format!("fn f() {{ {lines} {equal} y1998 = 1; }}")), []);
+    assert_eq!(codes(&format!("fn f() {{ {lines} {equal} y1998 = 1; &x0; }}")), [E0105]);
+    assert!(start.elapsed().as_secs() < 10, "took {:?}", start.elapsed());
 }

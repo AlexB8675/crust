@@ -1,9 +1,11 @@
 //! Turns HIR into MIR.
 //!
-//! `expressions` flattens the tree into steps, and `arithmetic` adds the checks that operators need.
+//! `expressions` flattens the tree into steps, `places` finds the memory that is read and written, and
+//! `arithmetic` adds the checks that operators need.
 
 mod arithmetic;
 mod expressions;
+mod places;
 
 use crust_hir as hir;
 use crust_source::{Id, IdVec, Span};
@@ -27,21 +29,30 @@ pub fn build(program: &hir::Program, typed: &Typed, options: BuildOptions) -> Pr
         let signature = typed.signatures[id].clone();
         let body = function.body.as_ref().zip(typed.bodies[id].as_ref()).map(|(body, body_types)| {
             let mut slots = IdVec::new();
-            slots.push(SlotDecl { ty: signature.ret, name: None, mutable: false });
+            slots.push(SlotDecl { ty: signature.ret, name: None, mutable: false, address_taken: false });
             for (id, local) in body.locals.iter_enumerated() {
                 slots.push(SlotDecl {
                     ty: body_types.locals[id],
                     name: Some(local.name),
                     mutable: local.mutable,
+                    address_taken: false,
                 });
+            }
+            for expr in body.exprs.iter() {
+                if let hir::ExprKind::AddressOf(place) = expr.kind
+                    && let hir::ExprKind::Local(local) = body.exprs[place].kind
+                {
+                    slots[slot_of(local)].address_taken = true;
+                }
             }
             let builder = Builder {
                 body,
                 body_types,
                 types: &typed.types,
                 options,
-                contains_assignment: contains_assignment(body),
+                may_write: may_write(body),
                 slots,
+                projections: Vec::new(),
                 blocks: IdVec::new(),
                 current: None,
                 loops: Vec::new(),
@@ -53,16 +64,21 @@ pub fn build(program: &hir::Program, typed: &Typed, options: BuildOptions) -> Pr
     Program { fns, main: program.main }
 }
 
-/// For each expression, whether it assigns to a variable. Children come before their parents in the array,
-/// so one pass is enough.
-fn contains_assignment(body: &hir::Body) -> Vec<bool> {
-    let mut contains = Vec::with_capacity(body.exprs.len());
+fn slot_of(local: hir::LocalId) -> Slot {
+    Slot::from_index(local.index() + 1)
+}
+
+/// For each expression, whether it can change memory that is used outside of it: by an assignment, or by a
+/// call that does so through a pointer. Children come before their parents in the array, so one pass is enough.
+fn may_write(body: &hir::Body) -> Vec<bool> {
+    use hir::ExprKind::*;
+    let mut writes = Vec::with_capacity(body.exprs.len());
     for expr in body.exprs.iter() {
-        let mut found = matches!(expr.kind, hir::ExprKind::Assign { .. } | hir::ExprKind::AssignOp { .. });
-        expr.kind.for_each_child(|child| found |= contains[child.index()]);
-        contains.push(found);
+        let mut found = matches!(expr.kind, Assign { .. } | AssignOp { .. } | Call { .. });
+        expr.kind.for_each_child(|child| found |= writes[child.index()]);
+        writes.push(found);
     }
-    contains
+    writes
 }
 
 /// A block that may not be finished yet.
@@ -85,8 +101,9 @@ struct Builder<'a> {
     body_types: &'a BodyTypes,
     types: &'a Types,
     options: BuildOptions,
-    contains_assignment: Vec<bool>,
+    may_write: Vec<bool>,
     slots: IdVec<Slot, SlotDecl>,
+    projections: Vec<Projection>,
     blocks: IdVec<BlockId, PendingBlock>,
     /// The block being filled, or `None` where the code can't be reached. Nothing is built there.
     current: Option<BlockId>,
@@ -96,7 +113,7 @@ struct Builder<'a> {
 impl Builder<'_> {
     fn function(mut self, param_count: usize, span: Span) -> Body {
         self.current = Some(self.new_block());
-        self.expr_into(self.return_slot(), self.body.root);
+        self.expr_into(self.return_place(), self.body.root);
         self.terminate(TerminatorKind::Return, span);
 
         let finish = |block: PendingBlock| Block {
@@ -107,20 +124,17 @@ impl Builder<'_> {
             slots: self.slots,
             param_count: param_count as u32,
             blocks: self.blocks.into_iter().map(finish).collect(),
+            projections: self.projections,
         }
     }
 
     /// Where a returned value goes, or `None` when there is nothing to return.
-    fn return_slot(&self) -> Option<Slot> {
-        (self.slots[Slot::RETURN].ty != TypeId::UNIT).then_some(Slot::RETURN)
-    }
-
-    fn slot_of(&self, local: hir::LocalId) -> Slot {
-        Slot::from_index(local.index() + 1)
+    fn return_place(&self) -> Option<Place> {
+        (self.slots[Slot::RETURN].ty != TypeId::UNIT).then_some(Slot::RETURN.into())
     }
 
     fn temporary(&mut self, ty: TypeId) -> Slot {
-        self.slots.push(SlotDecl { ty, name: None, mutable: false })
+        self.slots.push(SlotDecl { ty, name: None, mutable: false, address_taken: false })
     }
 
     fn new_block(&mut self) -> BlockId {
@@ -152,15 +166,15 @@ impl Builder<'_> {
         }
     }
 
-    fn assign(&mut self, target: Slot, value: Rvalue, span: Span) {
+    fn assign(&mut self, target: Place, value: Rvalue, span: Span) {
         self.statement(StatementKind::Assign { target, value }, span);
     }
 
     /// Stores a value in a new temporary slot.
     fn store(&mut self, value: Rvalue, ty: TypeId, span: Span) -> Operand {
         let slot = self.temporary(ty);
-        self.assign(slot, value, span);
-        Operand::Slot(slot)
+        self.assign(slot.into(), value, span);
+        Operand::Copy(slot.into())
     }
 
     /// Continues only if `cond` is false, and panics otherwise.

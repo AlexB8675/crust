@@ -2,7 +2,7 @@
 
 use llvm_sys::LLVMOpcode;
 
-use crate::llvm::{Function, Place, Session};
+use crate::llvm::{AttributePlace, Function, Session};
 
 /// The exit code of a program that panics.
 const PANIC_EXIT_CODE: i128 = 101;
@@ -16,7 +16,7 @@ pub fn declare_panic(session: &Session) -> Function {
     session.make_internal(panic);
     // Moves the code that calls it out of the way of the code that runs normally.
     for attribute in ["cold", "noreturn", "noinline"] {
-        session.add_attribute(panic, Place::Function, attribute, 0);
+        session.add_attribute(panic, AttributePlace::Function, attribute, 0);
     }
     panic
 }

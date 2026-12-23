@@ -1,0 +1,105 @@
+// exit: 0
+
+// Each check that fails gives another exit code.
+
+extern "C" {
+    fn malloc(size: usize) -> *u8;
+    fn free(memory: *u8);
+    fn exit(code: i32);
+}
+
+fn check(holds: bool, code: i32) {
+    if !holds {
+        exit(code);
+    }
+}
+
+fn swap(a: *i32, b: *i32) {
+    let old = *a;
+    *a = *b;
+    *b = old;
+}
+
+fn fill(start: *i32, count: usize) {
+    let mut i = 0usize;
+    while i < count {
+        start[i] = (i * i) as i32;
+        i += 1;
+    }
+}
+
+fn sum(start: *const i32, end: *const i32) -> i32 {
+    let mut total = 0;
+    let mut p = start;
+    while p != end {
+        total += *p;
+        p += 1;
+    }
+    total
+}
+
+fn reset(target: **i32, to: *i32) {
+    *target = to;
+    **target = 7;
+}
+
+fn larger(a: *const i32, b: *const i32) -> *const i32 {
+    if *a > *b { a } else { b }
+}
+
+fn main() {
+    let mut x = 1;
+    let mut y = 2;
+    swap(&x, &y);
+    check(x == 2 && y == 1, 1);
+
+    let memory = malloc(40) as *i32;
+    fill(memory, 10);
+    check(memory[3] == 9 && *(memory + 9) == 81, 2);
+    check(sum(memory, memory + 10) == 285, 3);
+    check(sum(memory, &memory[4]) == 14, 4);
+
+    let last = memory + 9;
+    check(last - memory == 9 && memory - last == -9, 5);
+    check(last[-1] == 64 && *(last - 2usize) == 49, 6);
+    check(memory < last && last >= memory && memory != last && last - 9 == memory, 7);
+    let mut p = last;
+    p -= 4;
+    check(*p == 25, 8);
+    *p += 1;
+    p[1] *= 2;
+    check(memory[5] == 26 && memory[6] == 72, 9);
+
+    // Pointers to pointers.
+    let mut q = &x;
+    reset(&q, &y);
+    check(q == &y && y == 7 && x == 2, 10);
+    *(larger(&x, &y) as *i32) = 0;
+    check(x == 2 && y == 0, 11);
+
+    // Through a number and back.
+    let address = memory as usize;
+    check((address + 4) as *i32 == memory + 1, 12);
+    check(address % 4 == 0, 13);
+    let bytes = memory as *u8;
+    memory[0] = 258;
+    check(bytes[0] == 2 && bytes[1] == 1 && bytes[2] == 0, 14);
+    free(memory as *u8);
+
+    // Every size, and what is not a number.
+    let mut flag = false;
+    let f = &flag;
+    *f = !*f;
+    check(flag && *f, 15);
+    let mut half = 0.5;
+    *&half *= 3.0;
+    check(half == 1.5, 16);
+    let mut small = 250u8;
+    let s = &small;
+    *s += 5;
+    check(small == 255, 17);
+
+    // A value that isn't in a variable lives until the end of the statement.
+    check(*&(x + 1) == 3, 18);
+    check(*larger(&{ x }, &{ x + 1 }) == 3, 19);
+}

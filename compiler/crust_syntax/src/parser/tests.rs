@@ -71,6 +71,12 @@ fn precedence() {
         ("(a < b) == (c < d)", "(== (< a b) (< c d))"),
         ("return a + 1", "(return (+ a 1))"),
         ("0xffu8 + 1.5f32", "(+ 255u8 1.5f32)"),
+        ("*p + -*q", "(+ (deref p) (neg (deref q)))"),
+        ("&x as *u8", "(as (address x) *u8)"),
+        ("&*p[i + 1][2]", "(address (deref (index (index p (+ i 1)) 2)))"),
+        ("a && &&b == &c", "(and a (== (address (address b)) (address c)))"),
+        ("a--*b", "(- a (neg (deref b)))"),
+        ("*f(&x)[0] = 1", "(= (deref (index (call f (address x)) 0)) 1)"),
     ] {
         assert_eq!(expr(source), want);
     }
@@ -373,4 +379,45 @@ fn increments_are_found_everywhere() {
     }
     assert_eq!(expr("a - --b"), "(- a (neg (neg b)))");
     assert_eq!(expr("a--b"), "(- a (neg b))");
+}
+
+#[test]
+fn pointer_types() {
+    assert_eq!(
+        tree("extern \"C\" { fn g(p: *u8, q: *const *const i32) -> **i32; }"),
+        "(extern \"C\" (fn g ((p *u8) (q *const *const i32)) **i32))\n"
+    );
+}
+
+#[test]
+fn references_and_mutable_pointers_get_a_hint() {
+    for (source, want) in [
+        ("fn f(p: &i32) { }", "Crust has pointers instead of references: write `*const T` or `*T`"),
+        ("fn f(p: &mut i32) { }", "Crust has pointers instead of references: write `*const T` or `*T`"),
+        (
+            "fn f(p: *mut i32) { }",
+            "write `*T`; a pointer can change what it points to unless it is `*const T`",
+        ),
+        ("fn f() { g(&mut x); }", "write `&x`; it can change `x` if that is declared with `let mut`"),
+    ] {
+        assert_eq!(codes(source), [E0100], "{source}");
+        assert_eq!(help(source), want, "{source}");
+    }
+}
+
+#[test]
+fn an_index_that_is_not_closed_is_one_error() {
+    assert_eq!(codes("fn f() { p[1; } fn g() { }"), [E0102]);
+    assert_eq!(codes("fn f() { p[1 2]; } fn g() { }"), [E0100]);
+    assert_eq!(codes("fn f() { p[]; }"), [E0100]);
+}
+
+#[test]
+fn deeply_nested_types_are_one_error() {
+    let source = |stars: usize| format!("fn f(p: {}i32) {{ }} fn g() {{ }}", "*".repeat(stars));
+    assert_eq!(codes(&source(1_990)), []);
+    assert_eq!(codes(&source(100_000)), [E0105]);
+    with_deep_stack(|| assert_eq!(functions(&source(100_000)), ["f", "g"]));
+    let cast = format!("fn f() {{ 0 as {}i32; }}", "*".repeat(100_000));
+    assert_eq!(codes(&cast), [E0105]);
 }

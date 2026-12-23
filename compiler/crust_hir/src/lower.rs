@@ -16,12 +16,13 @@ pub fn lower(
     names: &Interner,
     out: &mut Diagnostics,
 ) -> Program {
-    let mut fns = IdVec::new();
+    let (mut fns, mut types) = (IdVec::new(), IdVec::new());
     for (function, is_extern) in functions(&expanded.file) {
         let lowerer = Lowerer {
             resolutions,
             names,
             out,
+            types: &mut types,
             locals: IdVec::new(),
             exprs: IdVec::new(),
             local_ids: FxHashMap::default(),
@@ -29,7 +30,7 @@ pub fn lower(
         };
         fns.push(lowerer.function(function, is_extern));
     }
-    Program { fns, main: resolutions.main }
+    Program { fns, types, main: resolutions.main }
 }
 
 /// Lowers one function.
@@ -37,6 +38,7 @@ struct Lowerer<'a> {
     resolutions: &'a Resolutions,
     names: &'a Interner,
     out: &'a mut Diagnostics,
+    types: &'a mut IdVec<TypeRefId, TypeRef>,
     locals: IdVec<LocalId, Local>,
     exprs: IdVec<ExprId, Expr>,
     /// The local that each `let` and parameter became.
@@ -68,16 +70,19 @@ impl Lowerer<'_> {
         id
     }
 
-    fn ty(&self, ty: &TypeExpr) -> TypeRef {
+    fn ty(&mut self, ty: &TypeExpr) -> TypeRefId {
         let kind = match ty {
             // An unknown type was reported when names were resolved.
             TypeExpr::Name(name) => {
                 primitive(self.names.get(name.name)).map_or(TypeRefKind::Error, TypeRefKind::Primitive)
             }
             TypeExpr::Unit(_) => TypeRefKind::Unit,
+            TypeExpr::Pointer { mutable, to, .. } => {
+                TypeRefKind::Pointer { mutable: *mutable, to: self.ty(to) }
+            }
             TypeExpr::Error(_) => TypeRefKind::Error,
         };
-        TypeRef { kind, span: ty.span() }
+        self.types.push(TypeRef { kind, span: ty.span() })
     }
 
     fn suffix(&self, suffix: Option<Symbol>) -> Option<PrimitiveType> {
@@ -122,6 +127,11 @@ impl Lowerer<'_> {
                 args: args.iter().map(|arg| self.expr(arg)).collect(),
             },
             ast::ExprKind::Unary { op, operand } => ExprKind::Unary { op: *op, operand: self.expr(operand) },
+            ast::ExprKind::AddressOf(place) => ExprKind::AddressOf(self.expr(place)),
+            ast::ExprKind::Deref(pointer) => ExprKind::Deref(self.expr(pointer)),
+            ast::ExprKind::Index { base, index } => {
+                ExprKind::Index { base: self.expr(base), index: self.expr(index) }
+            }
             ast::ExprKind::Binary { op, left, right } => {
                 ExprKind::Binary { op: *op, left: self.expr(left), right: self.expr(right) }
             }
@@ -176,21 +186,21 @@ impl Lowerer<'_> {
 
     /// Lowers the left side of an assignment.
     fn place(&mut self, place: &ast::Expr) -> ExprId {
-        if matches!(place.kind, ast::ExprKind::Name(_) | ast::ExprKind::Error) {
-            let id = self.expr(place);
-            if matches!(self.exprs[id].kind, ExprKind::Local(_) | ExprKind::Error) {
-                return id;
+        use ast::ExprKind::*;
+        let mut id = None;
+        if matches!(place.kind, Name(_) | Deref(_) | Index { .. } | Error) {
+            let place = self.expr(place);
+            if !matches!(self.exprs[place].kind, ExprKind::Fn(_)) {
+                return place;
             }
-            self.exprs[id].kind = ExprKind::Error;
-            self.not_a_place(place.span);
-            return id;
+            self.exprs[place].kind = ExprKind::Error;
+            id = Some(place);
         }
-        self.not_a_place(place.span);
-        self.push(ExprKind::Error, place.span)
-    }
-
-    fn not_a_place(&mut self, span: Span) {
-        self.out.push(Diagnostic::error(Code::E0100, span, "only a variable can be assigned to"));
+        self.out.push(
+            Diagnostic::error(Code::E0100, place.span, "this can't be assigned to")
+                .help("only variables and what pointers point to can change"),
+        );
+        id.unwrap_or_else(|| self.push(ExprKind::Error, place.span))
     }
 
     /// `while cond { … }` becomes `loop { if cond { … } else { break; } }`.

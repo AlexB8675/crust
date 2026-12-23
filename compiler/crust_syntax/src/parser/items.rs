@@ -2,9 +2,9 @@
 
 use super::Parser;
 use super::recovery::{ends_statements, starts_item};
+use super::types::starts_type;
 use crate::ast::{Block, ExternBlock, FnItem, Item, Param, TypeExpr};
 use crate::token::TokenKind;
-use crust_source::Ident;
 
 impl Parser<'_> {
     pub(super) fn items(&mut self) -> Vec<Item> {
@@ -94,17 +94,16 @@ impl Parser<'_> {
         }
         let ends =
             |kind| matches!(kind, TokenKind::LeftBrace | TokenKind::Semicolon) || ends_statements(kind);
-        let is_type = |kind| matches!(kind, TokenKind::Ident(_) | TokenKind::LeftParen);
         if ends(self.peek().kind) {
             return None;
         }
         let expected = if is_extern { "`->` or `;`" } else { "`->` or `{`" };
         self.unexpected_with_help(expected, Some("write `->` before the type of the result"));
         let start = self.peek().span;
-        while !is_type(self.peek().kind) && !ends(self.peek().kind) {
+        while !starts_type(self.peek().kind) && !ends(self.peek().kind) {
             self.advance();
         }
-        Some(if is_type(self.peek().kind) { self.ty() } else { TypeExpr::Error(start) })
+        Some(if starts_type(self.peek().kind) { self.ty() } else { TypeExpr::Error(start) })
     }
 
     fn body(&mut self) -> Block {
@@ -145,21 +144,6 @@ impl Parser<'_> {
         self.expect(TokenKind::Colon);
         let ty = self.ty();
         name.map(|name| Param { id, name, ty })
-    }
-
-    pub(super) fn ty(&mut self) -> TypeExpr {
-        let start = self.position;
-        if self.eat(TokenKind::LeftParen) {
-            self.close(start, "`)`");
-            return TypeExpr::Unit(self.span_from(self.tokens[start].span));
-        }
-        let token = self.peek();
-        if let TokenKind::Ident(name) = token.kind {
-            self.advance();
-            return TypeExpr::Name(Ident { name, span: token.span });
-        }
-        self.unexpected("a type");
-        TypeExpr::Error(token.span)
     }
 
     /// Reads items separated by commas, up to the partner of the bracket at `open`.

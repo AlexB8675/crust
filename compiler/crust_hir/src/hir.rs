@@ -14,17 +14,24 @@ crust_source::define_id!(
     pub struct LocalId
 );
 
+crust_source::define_id!(
+    /// A type written in the source, in [`Program::types`].
+    pub struct TypeRefId
+);
+
 pub struct Program {
     pub fns: IdVec<FnId, Function>,
+    /// Every type written in the program. A type comes after those inside it.
+    pub types: IdVec<TypeRefId, TypeRef>,
     pub main: Option<FnId>,
 }
 
 pub struct Function {
     pub name: Ident,
     pub is_extern: bool,
-    pub params: Vec<(Ident, TypeRef)>,
+    pub params: Vec<(Ident, TypeRefId)>,
     /// `None` when no type is written, which means `()`.
-    pub ret: Option<TypeRef>,
+    pub ret: Option<TypeRefId>,
     /// `None` for `extern` functions.
     pub body: Option<Body>,
     pub span: Span,
@@ -41,6 +48,7 @@ pub struct TypeRef {
 pub enum TypeRefKind {
     Primitive(PrimitiveType),
     Unit,
+    Pointer { mutable: bool, to: TypeRefId },
     Error,
 }
 
@@ -55,7 +63,7 @@ pub struct Local {
     pub name: Ident,
     pub mutable: bool,
     /// `None` when no type is written.
-    pub ty: Option<TypeRef>,
+    pub ty: Option<TypeRefId>,
 }
 
 #[derive(Clone, Debug)]
@@ -86,9 +94,17 @@ pub enum ExprKind {
         left: ExprId,
         right: ExprId,
     },
+    /// `&x`
+    AddressOf(ExprId),
+    /// `*p`
+    Deref(ExprId),
+    Index {
+        base: ExprId,
+        index: ExprId,
+    },
     Cast {
         value: ExprId,
-        ty: TypeRef,
+        ty: TypeRefId,
     },
     Call {
         callee: ExprId,
@@ -128,6 +144,13 @@ pub enum ExprKind {
     Error,
 }
 
+impl Program {
+    /// The position of a type in the source.
+    pub fn type_span(&self, id: TypeRefId) -> Span {
+        self.types[id].span
+    }
+}
+
 impl Body {
     pub fn is_block(&self, id: ExprId) -> bool {
         matches!(self.exprs[id].kind, ExprKind::Block { .. })
@@ -139,12 +162,15 @@ impl ExprKind {
     pub fn for_each_child(&self, mut visit: impl FnMut(ExprId)) {
         match self {
             ExprKind::Unary { operand: only, .. }
+            | ExprKind::AddressOf(only)
+            | ExprKind::Deref(only)
             | ExprKind::Cast { value: only, .. }
             | ExprKind::Loop { body: only } => {
                 visit(*only);
             }
             // The right side of an assignment comes before the place.
             ExprKind::Binary { left: first, right: second, .. }
+            | ExprKind::Index { base: first, index: second }
             | ExprKind::Assign { value: first, place: second }
             | ExprKind::AssignOp { value: first, place: second, .. } => {
                 visit(*first);

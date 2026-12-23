@@ -140,7 +140,7 @@ fn panics_say_where_and_stay_out_of_the_way() {
 #[test]
 fn own_functions_do_not_clash_with_c() {
     let own = ir("fn exit() -> i32 { 3 } fn main() -> i32 { 1 / exit() }", Debug);
-    assert_contains(&own, &["define internal i32 @crust.exit()", "declare void @exit(i32)"]);
+    assert_contains(&own, &["define internal noundef i32 @crust.exit()", "declare void @exit(i32)"]);
     // The program may declare the functions that a panic uses, even with other types.
     let source = "extern \"C\" { fn exit(code: i64); fn _write(a: bool) -> bool; }
         fn main() -> i32 { let zero = 0; _write(true); exit(5); 1 / zero }";
@@ -160,7 +160,7 @@ fn unit_takes_no_space() {
     let source = "extern \"C\" { fn get() -> i32; }
         fn f(a: (), b: i32, c: ()) -> i32 { let d = a; d; c; b }
         fn main() -> i32 { let u = { }; f(u, get(), { f(u, 1, { }); }) }";
-    assert_contains(&ir(source, Debug), &["define internal i32 @crust.f(i32"]);
+    assert_contains(&ir(source, Debug), &["define internal noundef i32 @crust.f(i32"]);
     ir(source, Release);
 }
 
@@ -185,6 +185,87 @@ fn release_vectorizes() {
         a ^ b ^ c ^ d
     }";
     assert_contains(&ir(&format!("{get} {four_steps}"), Release), &["mul <4 x i32>"]);
+}
+
+const GET: &str = "extern \"C\" { fn get() -> *i32; fn count() -> usize; fn put(n: i32); }";
+
+#[test]
+fn pointer_loops_vectorize() {
+    let sum = "fn sum(p: *const i32, n: usize) -> i32 {
+        let mut t = 0; let mut i = 0usize;
+        while i < n { t += p[i]; i += 1; }
+        t
+    }";
+    assert_contains(
+        &ir(&format!("{GET} {sum} fn main() -> i32 {{ sum(get(), count()) }}"), Release),
+        &["<8 x i32>"],
+    );
+    let walk = "fn sum(start: *const i32, n: usize) -> i32 {
+        let mut t = 0; let mut p = start; let end = start + n;
+        while p != end { t += *p; p += 1; }
+        t
+    }";
+    assert_contains(
+        &ir(&format!("{GET} {walk} fn main() -> i32 {{ sum(get(), count()) }}"), Release),
+        &["<8 x i32>"],
+    );
+}
+
+#[test]
+fn pointer_operations() {
+    let source = format!(
+        "{GET}
+        fn f(p: *i32, q: *const i32, n: usize) -> isize {{
+            *p = p[n]; *(p - 1) = 2; if p < q {{ return q - p; }}
+            (p as usize as *i64) - (q as *i64)
+        }}
+        fn main() {{ f(get(), get(), count()); }}"
+    );
+    let ir = ir(&source, Debug);
+    assert_contains(&ir, &["getelementptr inbounds [4 x i8], ptr", "i64 -1", "icmp ult ptr"]);
+    assert_contains(&ir, &["ptrtoint ptr", "inttoptr i64", "ashr i64 %", ", 2\n", ", 3\n"]);
+}
+
+/// A pointer that is written through could also change the memory of a `*const T`, and may point to nothing if
+/// it isn't used.
+#[test]
+fn attributes_promise_only_what_the_language_does() {
+    let source = format!(
+        "{GET}
+        fn f(p: *i32, q: *const bool, n: usize, x: f32, u: ()) -> *const i32 {{ p }}
+        fn main() {{ let b = true; let u = {{ }}; f(get(), &b, count(), 1.5, u); }}"
+    );
+    let text = ir(&source, Debug);
+    assert_contains(
+        &text,
+        &[
+            "define internal noundef nonnull ptr @crust.f(ptr noundef nonnull %0, ptr noundef nonnull %1, i64 noundef %2, float noundef %3)",
+            "declare ptr @get()",
+        ],
+    );
+    for source in [source.as_str(), SUM] {
+        for word in ["dereferenceable", "readonly", "noalias", "invariant"] {
+            assert!(!ir(source, Debug).contains(word), "{word}");
+        }
+    }
+}
+
+#[test]
+fn a_const_pointer_does_not_keep_memory_from_changing() {
+    // `*p` is read again after the write through `q`, which can be the same pointer.
+    let source = format!(
+        "{GET} fn f(p: *const i32, q: *i32) -> i32 {{ let a = *p; *q = 5; a + *p }}
+        fn main() -> i32 {{ let p = get(); f(p, get()) }}"
+    );
+    let ir = ir(&source, Release);
+    assert_eq!(ir.matches("= load i32").count(), 2, "{ir}");
+}
+
+#[test]
+fn pointers_to_nothing() {
+    let source = "fn f(p: *(), q: *()) -> isize { *p = { }; *p; let u = *p; q - (p + 3) }
+        fn main() -> i32 { let mut u = { }; f(&u, &u) as i32 }";
+    assert_contains(&ir(source, Release), &["ret i32 0"]);
 }
 
 /// LLVM's own checks run on the result, so this finds operators that generate wrong types.
@@ -245,7 +326,7 @@ fn the_example_in_the_documentation_is_right() {
     let example = page.split_once("## Example").unwrap().1;
     let blocks: Vec<&str> = example.split("```").collect();
     let ir = ir(blocks[1].strip_prefix("crust\n").unwrap(), Debug);
-    let start = ir.find("define internal i32 @crust.add").unwrap();
+    let start = ir.find("define internal noundef i32 @crust.add").unwrap();
     let end = start + ir[start..].find("}\n").unwrap() + 2;
     assert_eq!(blocks[3].strip_prefix("llvm\n").unwrap(), &ir[start..end], "{ir}");
 }

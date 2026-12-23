@@ -29,6 +29,7 @@ are always written out, so each body is checked on its own.
 - An expression has the type `Never` exactly when nothing after it can run.
 - `Error` never appears without an error having been reported.
 - No type contains itself, and no type in the result contains a variable.
+- No type is nested more than 2,000 levels deep, so later stages can walk through types recursively.
 
 ## Algorithms
 
@@ -40,7 +41,8 @@ nothing decided is E0304.
 Types with parts are made equal part by part: `(?a, *?b)` and `(i32, *u8)` decide both variables. If one part
 doesn't fit, everything the attempt has changed is undone. Types can share parts, as in
 `let b = (a, a); let c = (b, b);`, so every pair is looked at only once; as a tree, such a type would double
-with each line.
+with each line. Nothing here is recursive, because `let b = &a; let c = &b;` can go on for as long as the file
+does. A type that ends up too deep is E0105, once for each function.
 
 **Overlays.** The ids of an overlay start where the shared ones end. When a function is finished, `absorb` adds
 its new types to the shared ones, in the order of the functions, and translates the ids. So the result is the
@@ -49,6 +51,9 @@ same in whatever order the functions were checked.
 **Checking** walks the body once. The type needed at a place is passed down into blocks and `if`, so an
 error points at the value inside, not at the whole block.
 
+**Numbers of values.** In `p + n` and `p[n]`, `n` is a `usize` or an `isize`. If it is still "some integer" at
+the end of the function, it becomes an `isize`. This happens before all other open numbers are decided.
+
 **Later checks.** Some rules need the final type: whether an operator works on it, whether a conversion is
 allowed, and whether a number fits. They are collected during the walk and checked at the end.
 
@@ -56,11 +61,15 @@ allowed, and whether a number fits. They are collected during the walk and check
 
 | Operators | Work on |
 |---|---|
-| `+` `-` `*` `/` `%`, and `<` `<=` `>` `>=` | numbers |
+| `*` `/` `%` | numbers |
+| `+` `-` | numbers; a pointer and a number of values |
+| `p - q` | pointers to the same type; the result is an `isize` |
+| `<` `<=` `>` `>=` | numbers, and pointers to the same type |
 | `-x` | signed numbers |
 | `&` `\|` `^` `!` | integers and `bool` |
 | `<<` `>>` | integers; the right side can be any integer type |
-| `==` `!=` | numbers and `bool` |
+| `==` `!=` | numbers, `bool`, and pointers to the same type |
+| `*p` `p[n]` | pointers |
 
 - `as` converts between number types, from `bool` to an integer, and from any type to itself.
 - A number written directly before `as` takes the new type from the start: `3000000000 as u32` is fine, and
@@ -68,7 +77,26 @@ allowed, and whether a number fits. They are collected during the walk and check
   converts an `i32` and gives 255.
 - Everything else keeps its own type and is then converted, as in Rust. In `let n = 300; n as u8`, `n` stays
   an `i32`, and in `(1 << 40) as u64`, the shift is calculated as an `i32` and is too far.
+- `as` also converts between pointers to any types, and between a pointer and a `usize`.
 - The range of a number is checked together with a `-` in front of it, so `-128i8` is fine.
+
+### Pointers
+
+`&place` gives a pointer to a place, and what kind depends on how the place is reached:
+
+| Place | `&place` |
+|---|---|
+| A variable with `mut` | `*T` |
+| A variable without it, or a parameter | `*const T` |
+| Something reached through pointers, such as `*p` or `p[i]` | like the last pointer on the way |
+| A value that isn't in a variable, such as `a + 1` | `*const T` |
+
+- **Changing something through a `*const T`** is E0315.
+- **A `*T` becomes a `*const T`** by itself wherever one is needed. Only the outermost pointer does: a `**T` is no
+  `**const T`, because someone could store a `*const T` through it and then change what that points to. If the
+  two branches of an `if` differ only in this, the result is `*const T`. `convert.rs` has these rules.
+- **Keeping the address of a temporary value** in a `let` is E0316, also through the last expression of a block or
+  a branch of an `if`. The value would be gone after the statement. Passing it to a function is fine.
 
 ## Example
 

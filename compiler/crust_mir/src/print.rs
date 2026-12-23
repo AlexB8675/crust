@@ -59,7 +59,7 @@ impl Printer<'_> {
         let mut out = String::new();
         for (id, block) in body.blocks.iter_enumerated() {
             out += &format!("\n    bb{}: {{\n", id.index());
-            for line in self.lines(block) {
+            for line in self.lines(body, block) {
                 out += &format!("        {line}\n");
             }
             out += "    }\n";
@@ -68,16 +68,23 @@ impl Printer<'_> {
     }
 
     /// The statements of a block and its terminator, one line each.
-    pub fn lines(&self, block: &Block) -> Vec<String> {
-        let mut lines: Vec<_> = block.statements.iter().map(|statement| self.statement(statement)).collect();
-        lines.push(self.terminator(&block.terminator.kind));
+    pub fn lines(&self, body: &Body, block: &Block) -> Vec<String> {
+        let statements = block.statements.iter();
+        let mut lines: Vec<_> = statements.map(|statement| self.statement(body, statement)).collect();
+        lines.push(self.terminator(body, &block.terminator.kind));
         lines
     }
 
-    fn statement(&self, statement: &Statement) -> String {
+    fn place(&self, body: &Body, place: Place) -> String {
+        body.steps(place).iter().fold(format!("_{}", place.slot.index()), |text, step| match step {
+            Projection::Deref => format!("(*{text})"),
+        })
+    }
+
+    fn statement(&self, body: &Body, statement: &Statement) -> String {
         match &statement.kind {
             StatementKind::Assign { target, value } => {
-                format!("_{} = {};", target.index(), self.rvalue(value))
+                format!("{} = {};", self.place(body, *target), self.rvalue(body, value))
             }
             StatementKind::Declare(slot) => format!("declare _{};", slot.index()),
             StatementKind::Read(slot) => format!("read _{};", slot.index()),
@@ -85,8 +92,8 @@ impl Printer<'_> {
         }
     }
 
-    fn rvalue(&self, value: &Rvalue) -> String {
-        let operand = |operand| self.operand(operand);
+    fn rvalue(&self, body: &Body, value: &Rvalue) -> String {
+        let operand = |operand| self.operand(body, operand);
         match value {
             Rvalue::Use(value) => operand(value),
             Rvalue::Unary(op, value) => format!("{}{}", op.symbol(), operand(value)),
@@ -97,12 +104,15 @@ impl Printer<'_> {
                 format!("overflows({} {} {})", operand(left), op.symbol(), operand(right))
             }
             Rvalue::Cast(value, ty) => format!("{} as {}", operand(value), self.ty(*ty)),
+            Rvalue::AddressOf(place) => format!("&{}", self.place(body, *place)),
+            Rvalue::Offset { pointer, by } => format!("offset({}, {})", operand(pointer), operand(by)),
+            Rvalue::Distance(left, right) => format!("distance({}, {})", operand(left), operand(right)),
         }
     }
 
-    fn operand(&self, operand: &Operand) -> String {
+    fn operand(&self, body: &Body, operand: &Operand) -> String {
         match operand {
-            Operand::Slot(slot) => format!("_{}", slot.index()),
+            Operand::Copy(place) => self.place(body, *place),
             Operand::Int(value, ty) => format!("{value}_{}", self.ty(*ty)),
             Operand::Float(value, ty) if *ty == TypeId::F32 => {
                 format!("{:?}_f32", *value as f32)
@@ -113,20 +123,22 @@ impl Printer<'_> {
         }
     }
 
-    fn terminator(&self, kind: &TerminatorKind) -> String {
+    fn terminator(&self, body: &Body, kind: &TerminatorKind) -> String {
+        let operand = |operand| self.operand(body, operand);
         match kind {
             TerminatorKind::Goto(next) => format!("goto -> bb{};", next.index()),
             TerminatorKind::If { cond, then, otherwise } => {
-                format!("if {} -> bb{} else bb{};", self.operand(cond), then.index(), otherwise.index())
+                format!("if {} -> bb{} else bb{};", operand(cond), then.index(), otherwise.index())
             }
             TerminatorKind::Call { callee, args, target, next } => {
-                let args: Vec<_> = args.iter().map(|arg| self.operand(arg)).collect();
+                let args: Vec<_> = args.iter().map(operand).collect();
                 let callee = self.names.get(self.program.fns[*callee].name.name);
-                format!("_{} = {callee}({}) -> bb{};", target.index(), args.join(", "), next.index())
+                let target = self.place(body, *target);
+                format!("{target} = {callee}({}) -> bb{};", args.join(", "), next.index())
             }
             TerminatorKind::Assert { cond, expected, panic, next } => {
                 let not = if *expected { "" } else { "!" };
-                format!("assert {not}{}, \"{}\" -> bb{};", self.operand(cond), panic.message(), next.index())
+                format!("assert {not}{}, \"{}\" -> bb{};", operand(cond), panic.message(), next.index())
             }
             TerminatorKind::Return => "return;".into(),
             TerminatorKind::Unreachable => "unreachable;".into(),

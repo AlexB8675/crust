@@ -3,9 +3,11 @@
 //! See `docs/compiler/typeck.md`.
 
 mod check;
+mod convert;
 mod errors;
 mod infer;
 mod overlay;
+mod pointers;
 #[cfg(test)]
 mod tests;
 mod types;
