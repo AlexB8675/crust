@@ -107,14 +107,11 @@ impl<'a> Lexer<'a> {
 
     fn token(&mut self) -> TokenKind {
         let Some(first) = self.peek() else { return TokenKind::Eof };
-        if first.is_ascii_digit() && self.after_dot {
-            // `t.0.1` has two fields, not the number 0.1.
-            let field = self.take_while(is_name_part);
-            TokenKind::Ident(self.names.intern(field))
+        // `t.0.1` has two fields, not the number 0.1.
+        if starts_name(first) || (first.is_ascii_digit() && self.after_dot) {
+            self.name()
         } else if first.is_ascii_digit() {
             self.number()
-        } else if starts_name(first) {
-            self.name()
         } else if first == '"' {
             self.string()
         } else {
@@ -456,6 +453,7 @@ mod tests {
         let lexed = lexed("naïve");
         assert_eq!(lexed.kinds, ["name `naïve`"]);
         assert_eq!(lexed.errors.len(), 1);
+        assert_eq!(codes("t.0ä"), [Code::E0001]);
     }
 
     #[test]

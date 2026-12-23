@@ -203,16 +203,38 @@ fn unknown_types_in_every_place() {
         "fn f() -> Self { }",
         "fn f() { Self::new(); }",
         "struct P { a: Self }",
+        "fn f() { Self; }",
+        "fn f() { Self(1); Self(2); }",
+        "struct P; struct Q; fn f() { P::Q::new(); }",
+        "struct P; fn f() { P::i32::new(); }",
+        "struct P; fn f() { X::P::new(); }",
+        "struct P; struct Q; fn f() { P::Q::R::new(); }",
     ] {
         assert_eq!(codes(source), [E0202], "{source}");
     }
     assert_eq!(help("struct Point; fn f(a: Pont) { }").as_deref(), Some("did you mean `Point`?"));
+    let message = |source: &str| resolved(source).errors[0].message.clone();
+    assert_eq!(message("struct P; struct Q; fn f() { P::Q::new(); }"), "there is no type `Q` in `P`");
+    assert_eq!(message("struct Q; fn f() { X::Q::new(); }"), "unknown type `X`");
 }
 
 #[test]
 fn self_exists_only_in_methods() {
     assert_eq!(codes("struct P; impl P { fn f(self) { self; } fn g(*self) { { self.f(); } } }"), []);
     assert_eq!(codes("struct P; impl P { fn f() { self; self; } }"), [E0200]);
+    assert_eq!(
+        codes(
+            "struct P; struct Q(i32); impl P { fn f() -> Self { Self } } impl Q { fn f() -> Self { Self(1) } }"
+        ),
+        []
+    );
+    for source in [
+        "impl P { fn f(&self) { self; } }",
+        "impl P { fn f(a: i32, self) { self; } }",
+        "fn f(self) { self; }",
+    ] {
+        assert_eq!(codes(&format!("struct P; {source}")), [E0100], "{source}");
+    }
     let want = "write `self`, `*self` or `*const self` as the first parameter";
     assert_eq!(help("struct P; impl P { fn f(a: i32) { self.a } }").as_deref(), Some(want));
 }
@@ -230,6 +252,10 @@ fn everything_in_a_file_shares_one_set_of_names() {
     ] {
         assert_eq!(codes(source), [E0201], "{source}");
     }
+    let message = |source: &str| resolved(source).errors[0].message.clone();
+    assert_eq!(message("fn P() { } struct P;"), "the name `P` is defined twice");
+    assert_eq!(message("struct P; struct P;"), "the struct `P` is defined twice");
+    assert_eq!(codes("struct i32; struct i32;"), [E0201, E0201], "both have the same mistake");
     let source =
         "struct P { f: i32 } struct Q; fn f() { } impl P { fn f() { } fn P() { } } impl Q { fn f() { } }";
     assert_eq!(codes(source), [], "fields and methods belong to their type");

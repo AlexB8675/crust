@@ -9,6 +9,9 @@ use crate::hir::*;
 pub fn verify(program: &Program) -> Result<(), String> {
     for (id, ty) in program.types.iter_enumerated() {
         let parts = match &ty.kind {
+            TypeRefKind::Tuple(parts) if parts.is_empty() => {
+                return Err(format!("type {} is a tuple without values", id.index()));
+            }
             TypeRefKind::Pointer { to, .. } => std::slice::from_ref(to),
             TypeRefKind::Tuple(parts) => parts,
             TypeRefKind::Adt(adt) => {
@@ -22,12 +25,21 @@ pub fn verify(program: &Program) -> Result<(), String> {
             return Err(format!("type {id} comes before type {part}, which is a part of it"));
         }
     }
+    if let Some((id, _)) = program.adts.iter_enumerated().find(|(_, adt)| adt.variants.is_empty()) {
+        return Err(format!("struct {} has no variant", id.index()));
+    }
     let variants = program.adts.iter().flat_map(|adt| &adt.variants);
     for field in variants.flat_map(|variant| &variant.fields) {
         type_exists(program, field.ty)?;
     }
     for (id, function) in program.fns.iter_enumerated() {
         let in_function = |problem| format!("function {}: {problem}", id.index());
+        if let Some(owner) = function.owner {
+            adt_exists(program, owner).map_err(in_function)?;
+        }
+        if function.has_receiver && function.params.is_empty() {
+            return Err(in_function("has no parameter for `self`".into()));
+        }
         let params = function.params.iter().map(|(_, ty)| ty);
         let locals =
             function.body.iter().flat_map(|body| body.locals.iter().filter_map(|local| local.ty.as_ref()));

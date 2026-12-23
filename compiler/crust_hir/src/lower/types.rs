@@ -1,5 +1,7 @@
 //! Lowers types and the definitions of structs.
 
+use std::collections::hash_map::Entry;
+
 use crust_resolve::{AdtId, Resolution, Resolutions, primitive, structs};
 use crust_source::{Id, IdVec, Ident, Interner, Symbol};
 use crust_syntax::ast::{File, NodeId, StructItem, TypeExpr};
@@ -69,12 +71,12 @@ impl Adts {
         let mut fields = Vec::with_capacity(item.fields.len());
         for field in &item.fields {
             let ty = types.ty(&field.ty);
-            if let Some(name) = field.name
-                && self.fields.insert((id, name.name), fields.len() as u32).is_some()
-            {
-                // A second field with the same name was reported when names were resolved.
-                self.fields.insert((id, name.name), fields.len() as u32 - 1);
-                continue;
+            if let Some(name) = field.name {
+                match self.fields.entry((id, name.name)) {
+                    Entry::Vacant(entry) => _ = entry.insert(fields.len() as u32),
+                    // A second field with the same name was reported when names were resolved.
+                    Entry::Occupied(_) => continue,
+                }
             }
             fields.push(Field { name: field.name, ty });
         }

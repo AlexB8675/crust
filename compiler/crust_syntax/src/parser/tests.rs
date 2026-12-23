@@ -507,6 +507,11 @@ fn broken_structs_and_literals_are_one_error() {
         "struct P { x: f64; y: f64 } fn g() { }",
         "struct P { x: f64 y: f64 } fn g() { }",
         "struct P { type: f64 } fn g() { }",
+        "struct P { pub type: f64 } fn g() { }",
+        "struct P { pub } fn g() { }",
+        "struct P { pub, x: f64 } fn g() { }",
+        "struct P { pub: f64 } fn g() { }",
+        "struct P { x: (f64, +) } fn g() { }",
         "struct P<T> { x: T } fn g() { }",
         "struct { x: f64 } fn g() { }",
         "struct P(x: f64); fn g() { }",
@@ -530,6 +535,12 @@ fn broken_structs_and_literals_are_one_error() {
     assert_eq!(codes("struct P { x: f64 fn g() { }"), [E0102]);
     assert_eq!(codes("struct P(f64)\nfn g() { }"), [E0101]);
     assert_eq!(codes("struct P\nfn g() { }"), [E0101]);
+}
+
+#[test]
+fn a_literal_can_have_any_number_of_short_fields() {
+    let fields: Vec<_> = (0..3_000).map(|index| format!("f{index}")).collect();
+    assert_eq!(codes(&format!("fn f() {{ P {{ {} }}; }}", fields.join(", "))), []);
 }
 
 #[test]

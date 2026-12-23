@@ -397,7 +397,10 @@ impl Parser<'_> {
         };
         let value = match self.eat(TokenKind::Colon) {
             true => self.expression(),
-            false => self.expr(ExprKind::Path(Path { prefix: Vec::new(), name }), name.span),
+            false => {
+                let path = Path { prefix: Vec::new(), name };
+                self.nested(|parser| parser.expr(ExprKind::Path(path), name.span))
+            }
         };
         FieldValue { name, value }
     }

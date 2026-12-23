@@ -147,12 +147,15 @@ impl Parser<'_> {
         Some(StructItem { is_pub, name, shape, fields, is_broken, span: self.span_from(start) })
     }
 
-    /// Reads a field, or returns `None` when its name is a keyword.
+    /// Reads a field, or returns `None` when it has no name, or a keyword as its name.
     fn field(&mut self) -> Option<FieldItem> {
         let is_pub = self.eat(TokenKind::Pub);
         let name = self.name("a field name");
-        if name.is_none() {
-            self.advance();
+        match self.peek().kind {
+            _ if name.is_some() => {}
+            TokenKind::Colon => {}
+            kind if starts_field(kind) => _ = self.advance(),
+            _ => return None,
         }
         self.expect(TokenKind::Colon);
         let ty = self.ty();

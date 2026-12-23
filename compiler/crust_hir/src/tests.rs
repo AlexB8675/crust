@@ -397,6 +397,8 @@ fn struct_literals_need_every_field_once() {
 
 #[test]
 fn a_field_defined_twice_is_one_error() {
+    let source = "struct P { x: i32, y: f64, x: bool, z: i32 } fn f() { P { x: 1, y: 2.0, z: 3 }; }";
+    assert_eq!(codes(source), [E0201]);
     let source = "struct P { x: i32, x: i32 } fn f(p: *P) { P { x: 1 }; }";
     assert_eq!(codes(source), [E0201]);
 }
@@ -409,4 +411,40 @@ fn a_literal_with_very_many_fields_is_fast() {
     let start = std::time::Instant::now();
     assert_eq!(codes(&source), []);
     assert!(start.elapsed().as_secs() < 5, "took {:?}", start.elapsed());
+}
+
+#[test]
+fn self_is_a_value_too() {
+    let text = hir(
+        "struct M; struct N(i32); impl M { fn f() -> Self { Self } } impl N { fn f() -> Self { Self(1) } }",
+    );
+    assert!(text.contains("M\n}"), "{text}");
+    assert!(text.contains("N(1)\n}"), "{text}");
+}
+
+#[test]
+fn the_verifier_rejects_broken_items() {
+    let source = "struct P { x: i32 } impl P { fn f(self) { } }";
+    type Change = fn(&mut Program);
+    let broken: [(Change, &str); 4] = [
+        (|program| program.adts.iter_mut().for_each(|adt| adt.variants.clear()), "struct 0 has no variant"),
+        (|program| function(program).params.clear(), "has no parameter for `self`"),
+        (|program| function(program).owner = Some(AdtId::from_index(9)), "uses struct 9"),
+        (
+            |program| {
+                let span = function(program).span;
+                program.types.push(TypeRef { kind: TypeRefKind::Tuple(Vec::new()), span });
+            },
+            "is a tuple without values",
+        ),
+    ];
+    fn function(program: &mut Program) -> &mut Function {
+        program.fns.iter_mut().next().unwrap()
+    }
+    for (change, want) in broken {
+        let mut program = lowered(source).program;
+        change(&mut program);
+        let error = verify(&program).unwrap_err();
+        assert!(error.contains(want), "{error}");
+    }
 }

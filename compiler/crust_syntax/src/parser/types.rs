@@ -32,9 +32,11 @@ impl Parser<'_> {
             TokenKind::Ident(name) => self.type_name(Ident { name, span: token.span }),
             TokenKind::SelfType => self.type_name(Ident { name: Symbol::SELF_TYPE, span: token.span }),
             TokenKind::LeftParen => {
+                let errors_before = self.recovery.count;
                 let mut types = self.list(start, "a type", starts_type, Self::ty);
                 let span = self.span_from(token.span);
                 match types.len() {
+                    _ if self.recovery.count > errors_before => TypeExpr::Error(span),
                     0 => TypeExpr::Unit(span),
                     1 if !self.ended_with_comma() => types.remove(0),
                     _ => TypeExpr::Tuple(types, span),

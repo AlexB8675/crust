@@ -646,6 +646,9 @@ fn broken_types_and_functions_cause_no_more_errors() {
         ("struct P { } impl P { fn f(self, a i32) { } } fn g(p: P) { p.f(); P::f(1); }", vec![E0100]),
         ("struct P { } impl P { fn f(self) { } fn f() { } } fn g(p: P) { p.f(1); P::f(); }", vec![E0201]),
         ("impl nope { fn f(self) -> Self { self.x; self.f(); Self::f(); self } }", vec![E0202]),
+        ("struct P { } fn f() { P::i32::new(); }", vec![E0202]),
+        ("struct i32; fn f() { let x: i32 = i32; }", vec![E0201]),
+        ("fn f() { let x: (i32, +) = (1, 2); }", vec![E0100]),
     ] {
         assert_eq!(codes(source), want, "{source}");
     }

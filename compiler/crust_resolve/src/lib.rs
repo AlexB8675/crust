@@ -142,6 +142,8 @@ impl Resolver<'_> {
                 if primitive(self.names.get(item.name.name)).is_some() {
                     let message = format!("`{}` is a built-in type", self.names.get(item.name.name));
                     self.out.push(Diagnostic::error(Code::E0201, item.name.span, message));
+                    self.items.entry(item.name.name).or_insert((item.name, Resolution::Error));
+                    return;
                 }
                 self.define("struct", item.name, Resolution::Adt(id), item.is_broken);
             }
@@ -157,10 +159,11 @@ impl Resolver<'_> {
 
     /// Makes the name of an item known. One that is broken or defined twice is an error wherever it is used.
     fn define(&mut self, what: &str, name: Ident, resolution: Resolution, is_broken: bool) {
-        if let Some((first, resolution)) = self.items.get_mut(&name.name) {
-            *resolution = Resolution::Error;
+        if let Some((first, known)) = self.items.get_mut(&name.name) {
+            let is_same_kind = std::mem::discriminant(known) == std::mem::discriminant(&resolution);
+            *known = Resolution::Error;
             let first = first.span;
-            self.defined_twice(what, name, first);
+            self.defined_twice(if is_same_kind { what } else { "name" }, name, first);
             return;
         }
         let resolution = if is_broken { Resolution::Error } else { resolution };
@@ -230,6 +233,9 @@ impl Resolver<'_> {
         let scope = self.scopes.enter();
         if let Some(receiver) = function.receiver {
             self.scopes.define(Ident { name: Symbol::SELF_VALUE, span: receiver.span }, receiver.id);
+        } else if function.signature_is_broken {
+            // It may have a `self` that can't be there, which is reported.
+            self.reported.insert(Symbol::SELF_VALUE);
         }
         let mut seen = FxHashMap::default();
         for param in &function.params {
@@ -318,8 +324,17 @@ impl Resolver<'_> {
         if let Some((_, resolution)) = self.items.get(&ident.name) {
             return *resolution;
         }
+        if ident.name == Symbol::SELF_TYPE
+            && let Some(ty) = self.self_type
+        {
+            return ty;
+        }
         let is_new = !is_called || self.reported_calls.insert(ident.name);
         if !is_new || !self.reported.insert(ident.name) {
+            return Resolution::Error;
+        }
+        if ident.name == Symbol::SELF_TYPE {
+            self.unknown_type(ident);
             return Resolution::Error;
         }
         if ident.name == Symbol::SELF_VALUE {
@@ -342,9 +357,14 @@ impl Resolver<'_> {
                 self.result.names.insert(id, resolution);
             }
             [ty] => self.type_name(id, ty),
-            // A type has nothing in it that has something in it.
-            [_, second, ..] => {
-                self.unknown(Code::E0202, "type", second, None);
+            // No type has another type in it.
+            [first, second, ..] => {
+                self.type_name(id, first);
+                if self.result.names.get(&id) != Some(&Resolution::Error) {
+                    let (first, inner) = (self.names.get(first.name), self.names.get(second.name));
+                    let message = format!("there is no type `{inner}` in `{first}`");
+                    self.out.push(Diagnostic::error(Code::E0202, second.span, message));
+                }
                 self.result.names.insert(id, Resolution::Error);
             }
         }

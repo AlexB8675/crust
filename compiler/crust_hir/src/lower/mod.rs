@@ -221,8 +221,11 @@ impl Lowerer<'_, '_> {
     }
 
     fn path(&mut self, node: NodeId, path: &ast::Path, span: Span) -> ExprKind {
-        if let Some(ty) = path.prefix.last() {
-            return ExprKind::TypeMember { ty: self.types.named(node, *ty), name: path.name };
+        match path.prefix[..] {
+            [] => {}
+            [ty] => return ExprKind::TypeMember { ty: self.types.named(node, ty), name: path.name },
+            // No type has another type in it, which was reported when names were resolved.
+            _ => return ExprKind::Error,
         }
         match self.resolutions.names[&node] {
             Resolution::Local(local) => ExprKind::Local(self.local_ids[&local]),
