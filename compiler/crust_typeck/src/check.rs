@@ -30,6 +30,9 @@ pub struct BodyTypes {
     pub members: FxHashMap<ExprId, Member>,
     /// What happens to the left side of a `.`, where that is anything at all.
     pub adjustments: FxHashMap<ExprId, Adjustment>,
+    /// The expressions that give a pointer to an array, which then becomes a slice by itself. Here is the type
+    /// of the pointer, and in `exprs` that of the slice.
+    pub array_pointers: FxHashMap<ExprId, TypeId>,
 }
 
 impl BodyTypes {
@@ -41,7 +44,8 @@ impl BodyTypes {
     /// Replaces the ids of an overlay with those of the `Types` that took it in.
     fn translate(mut self, remap: &Remap) -> Self {
         let addresses = self.adjustments.values_mut().filter_map(|adjustment| adjustment.address.as_mut());
-        let all = self.exprs.iter_mut().chain(self.locals.iter_mut()).chain(addresses);
+        let pointers = self.array_pointers.values_mut();
+        let all = self.exprs.iter_mut().chain(self.locals.iter_mut()).chain(addresses).chain(pointers);
         all.for_each(|ty| *ty = remap.id(*ty));
         self
     }
@@ -101,7 +105,7 @@ fn check_types_for_c(
             Type::Int(_) | Type::Float(_) | Type::Bool | Type::Unit | Type::Pointer { .. } | Type::Error
         );
         if !fits {
-            out.push(not_for_c(&types.name(ty, names), program.type_span(written)));
+            out.push(not_for_c(&types.name(ty, names), types.get(ty), program.type_span(written)));
         }
     }
 }
@@ -169,6 +173,7 @@ impl Needs {
         match (self, ty) {
             (_, Type::Error | Type::Never) => true,
             (Needs::Equality | Needs::IntegerOrBool, Type::Bool) => true,
+            (Needs::Equality, Type::Str) | (Needs::Equality | Needs::Order, Type::Char) => true,
             (Needs::Equality | Needs::Order | Needs::Pointer, Type::Pointer { .. }) => true,
             (Needs::SignedNumber, Type::Int(ty)) => ty.signed(),
             (needs, Type::Int(_)) => !matches!(needs, Needs::Pointer),
@@ -227,6 +232,9 @@ pub(crate) struct Checker<'a> {
     locals: IdVec<LocalId, TypeId>,
     pub members_used: FxHashMap<ExprId, Member>,
     pub adjustments: FxHashMap<ExprId, Adjustment>,
+    pub array_pointers: FxHashMap<ExprId, TypeId>,
+    /// Arrays without values, when nothing said what they could hold.
+    pub empty_arrays: Vec<ExprId>,
     later: Vec<Later>,
     /// Numbers of values to move a pointer by, whose type wasn't known when they were checked.
     pub counts: Vec<(ExprId, TypeId)>,
@@ -274,6 +282,8 @@ impl<'a> Checker<'a> {
             locals,
             members_used: FxHashMap::default(),
             adjustments: FxHashMap::default(),
+            array_pointers: FxHashMap::default(),
+            empty_arrays: Vec::new(),
             later: Vec::new(),
             counts: Vec::new(),
             has_deep_type: false,
@@ -286,6 +296,7 @@ impl<'a> Checker<'a> {
         self.expr(self.body.root, Some(self.ret));
         self.check_kept_addresses(self.body.root);
         self.decide_counts();
+        self.find_unknown_arrays();
         self.find_unknown_locals();
         for later in std::mem::take(&mut self.later) {
             self.check_later(later);
@@ -296,8 +307,11 @@ impl<'a> Checker<'a> {
         for (id, local) in self.body.locals.iter_enumerated() {
             self.locals[id] = self.finish(self.locals[id], local.name.span).unwrap_or(TypeId::ERROR);
         }
-        let Self { exprs, locals, members_used: members, adjustments, .. } = self;
-        (BodyTypes { exprs, locals, members, adjustments }, self.infer.types.finish())
+        for ty in self.array_pointers.values_mut() {
+            *ty = self.infer.finish(*ty).unwrap_or(TypeId::ERROR);
+        }
+        let Self { exprs, locals, members_used: members, adjustments, array_pointers, .. } = self;
+        (BodyTypes { exprs, locals, members, adjustments, array_pointers }, self.infer.types.finish())
     }
 
     /// The final type of the expression or variable at `at`. Reports the first one that is too deep.
@@ -339,7 +353,12 @@ impl<'a> Checker<'a> {
                 let is_allowed = match (self.infer.types.get(from), self.infer.types.get(to)) {
                     (Type::Error | Type::Never, _) | (_, Type::Error) => true,
                     _ if from == to => true,
-                    (Type::Bool, to) => matches!(to, Type::Int(_)),
+                    (Type::Bool | Type::Char, to) => matches!(to, Type::Int(_)),
+                    (Type::Int(IntType::U8), Type::Char) => true,
+                    (Type::Slice { of: from, .. }, Type::Slice { of: to, .. }) => from == to,
+                    (Type::Pointer { to: array, .. }, Type::Slice { of: to, .. }) => {
+                        matches!(self.infer.types.get(array), Type::Array { of, .. } if of == to)
+                    }
                     (Type::Pointer { .. }, Type::Pointer { .. } | Type::Int(IntType::Usize))
                     | (Type::Int(IntType::Usize), Type::Pointer { .. }) => true,
                     (from, to) => from.is_number() && to.is_number(),
@@ -386,6 +405,20 @@ impl<'a> Checker<'a> {
                 let found = self.tuple(id, values, expected);
                 self.fit(id, found, expected)
             }
+            ExprKind::Array(values) => {
+                let element = self.expected_element(expected);
+                let found = self.array(id, values, element);
+                self.fit(id, found, expected)
+            }
+            ExprKind::Repeat { value, len } => {
+                let element = self.expected_element(expected);
+                let found = self.repeat(id, *value, *len, element);
+                self.fit(id, found, expected)
+            }
+            ExprKind::AddressOf(place) => {
+                let found = self.address_of(id, *place, expected);
+                self.fit(id, found, expected)
+            }
             kind => {
                 let found = self.kind(id, kind);
                 self.fit(id, found, expected)
@@ -406,6 +439,9 @@ impl<'a> Checker<'a> {
                 suffix.map_or_else(|| self.infer.fresh(Kind::Float), |suffix| suffix.into())
             }
             ExprKind::Bool(_) => TypeId::BOOL,
+            ExprKind::Char(_) => TypeId::CHAR,
+            ExprKind::Str(_) => TypeId::STR,
+            ExprKind::CStr(_) => self.infer.types.intern(Type::Pointer { to: TypeId::U8, mutable: false }),
             ExprKind::Local(local) => self.locals[*local],
             ExprKind::Fn(function) => {
                 self.function_as_value(id, *function);
@@ -425,14 +461,9 @@ impl<'a> Checker<'a> {
                 let ty = self.operands(*op, *left, *right, false);
                 if op.is_comparison() { TypeId::BOOL } else { ty }
             }
-            ExprKind::AddressOf(place) => self.address_of(id, *place),
-            ExprKind::Deref(pointer) => self.target("*", *pointer),
-            ExprKind::Index { base, index } => {
-                let ty = self.target("[]", *base);
-                let count = self.expr(*index, None);
-                self.count(*index, count);
-                ty
-            }
+            ExprKind::Deref(pointer) => self.target(*pointer),
+            ExprKind::Index { base, index } => self.index(*base, *index),
+            ExprKind::Slice { base, from, to } => self.slice(id, *base, *from, *to),
             ExprKind::Cast { value, ty } => {
                 let to = written_type(self.program, *ty, &mut self.infer.types);
                 self.cast(*value, to)
@@ -467,11 +498,14 @@ impl<'a> Checker<'a> {
                 }
                 self.diverge()
             }
-            ExprKind::Break | ExprKind::Continue => self.diverge(),
+            ExprKind::Break | ExprKind::Continue | ExprKind::Panic(_) => self.diverge(),
             ExprKind::Error => TypeId::ERROR,
-            ExprKind::Block { .. } | ExprKind::If { .. } | ExprKind::Tuple(_) => {
-                unreachable!("handled by `expr`")
-            }
+            ExprKind::Block { .. }
+            | ExprKind::If { .. }
+            | ExprKind::Tuple(_)
+            | ExprKind::Array(_)
+            | ExprKind::Repeat { .. }
+            | ExprKind::AddressOf(_) => unreachable!("handled by `expr`"),
         }
     }
 
@@ -556,6 +590,10 @@ impl<'a> Checker<'a> {
     /// The type found for an expression that has been checked.
     pub fn type_of(&self, id: ExprId) -> TypeId {
         self.exprs[id]
+    }
+
+    pub fn set_type(&mut self, id: ExprId, ty: TypeId) {
+        self.exprs[id] = ty;
     }
 
     pub fn local_type(&self, id: LocalId) -> TypeId {
@@ -676,6 +714,7 @@ impl<'a> Checker<'a> {
             (ExprKind::Int { .. }, Look::Open(Kind::Int), Type::Pointer { .. }) => {
                 (!is_negated).then_some(TypeId::USIZE)
             }
+            (ExprKind::Int { .. }, Look::Open(Kind::Int), Type::Char) => (!is_negated).then_some(TypeId::U8),
             (ExprKind::Float { .. }, Look::Open(Kind::Float), Type::Float(_)) => Some(to),
             // Anything else keeps its own type. Taking the new one would change how it is calculated, and the
             // types of the variables in it.
@@ -683,6 +722,13 @@ impl<'a> Checker<'a> {
         };
         if let Some(target) = target {
             self.infer.unify(from, target);
+        }
+        // The same goes for the numbers in `&[1, 2] as *const [u8]`.
+        if let Type::Slice { of: needed, .. } = self.infer.types.get(to)
+            && let Some((array, _)) = self.pointer(from)
+            && let Look::Known(Type::Array { of, .. }) = self.infer.look(array)
+        {
+            self.infer.unify(of, needed);
         }
         self.later.push(Later::Cast { value, from, to });
         to
@@ -723,10 +769,10 @@ impl<'a> Checker<'a> {
             });
             self.expr(arg, expected);
         }
-        // The parser puts an error at the end if it couldn't read all arguments.
-        let is_broken = args.last().is_some_and(|&arg| matches!(self.body.exprs[arg].kind, ExprKind::Error));
-        if !count_fits && !is_broken {
-            self.wrong_argument_count(id, function, written.len(), args.len());
+        if !count_fits && !is_incomplete(self.body, args) {
+            let called = &self.program.fns[function];
+            let name = self.program.function_name(called, self.names);
+            self.wrong_argument_count(id, &name, Some(called.name.span), written.len(), args.len());
         }
         signature.ret
     }
@@ -737,6 +783,11 @@ impl<'a> Checker<'a> {
             self.expr(arg, None);
         }
     }
+}
+
+/// Whether the parser couldn't read all arguments. It puts an error at the end then.
+pub(crate) fn is_incomplete(body: &hir::Body, args: &[ExprId]) -> bool {
+    args.last().is_some_and(|&arg| matches!(body.exprs[arg].kind, ExprKind::Error))
 }
 
 /// The smallest type a number that is too large for `i32` could have.

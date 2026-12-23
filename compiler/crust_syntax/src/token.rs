@@ -18,8 +18,11 @@ macro_rules! token_kinds {
             Int { value: u128, suffix: Option<Symbol> },
             /// The text has its underscores removed.
             Float { text: Symbol, suffix: Option<Symbol> },
-            /// Text between double quotes, without the quotes.
+            Char(char),
+            /// Text between double quotes, without the quotes and with its escapes replaced.
             Str(Symbol),
+            /// The same for `c"text"`, without the zero byte at its end.
+            CStr(Symbol),
             $($name,)*
             /// Something the lexer already reported.
             Error,
@@ -49,7 +52,8 @@ macro_rules! token_kinds {
                 match self {
                     TokenKind::Ident(name) => format!("name `{}`", names.get(*name)),
                     TokenKind::Int { .. } | TokenKind::Float { .. } => "a number".into(),
-                    TokenKind::Str(_) => "text".into(),
+                    TokenKind::Char(_) => "a character".into(),
+                    TokenKind::Str(_) | TokenKind::CStr(_) => "text".into(),
                     $(TokenKind::$name => concat!("`", $text, "`").into(),)*
                     TokenKind::Error => "an invalid token".into(),
                     TokenKind::Eof => "end of file".into(),
@@ -67,7 +71,7 @@ token_kinds! {
     Where "where" While "while" Underscore "_"
 
     LeftParen "(" RightParen ")" LeftBrace "{" RightBrace "}" LeftBracket "[" RightBracket "]"
-    Comma "," Semicolon ";" Colon ":" ColonColon "::" Arrow "->" Dot "." Hash "#" Question "?"
+    Comma "," Semicolon ";" Colon ":" ColonColon "::" Arrow "->" Dot "." DotDot ".." DotDotEqual "..=" Hash "#" Question "?"
 
     Plus "+" Minus "-" Star "*" Slash "/" Percent "%"
     And "&" Or "|" Caret "^" Not "!" ShiftLeft "<<" ShiftRight ">>" AndAnd "&&" OrOr "||"

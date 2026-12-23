@@ -278,7 +278,8 @@ fn pointers_to_nothing() {
 fn every_operator_works_on_every_type() {
     let mut source = String::new();
     let mut calls = String::new();
-    for from in PrimitiveType::ALL {
+    let has_operators = |ty: &&PrimitiveType| !matches!(ty, PrimitiveType::Char | PrimitiveType::Str);
+    for from in PrimitiveType::ALL.iter().filter(has_operators) {
         let name = from.name();
         source += &format!("extern \"C\" {{ fn get_{name}() -> {name}; fn put_{name}(value: {name}); }}\n");
         source += &format!("fn test_{name}(a: {name}, b: {name}, n: u8) {{\n");
@@ -303,7 +304,7 @@ fn every_operator_works_on_every_type() {
         if from.is_float() || name.starts_with('i') {
             source += &format!("    put_{name}(-a);\n");
         }
-        for to in PrimitiveType::ALL {
+        for to in PrimitiveType::ALL.iter().filter(has_operators) {
             let is_bool = |ty: &PrimitiveType| *ty == PrimitiveType::Bool;
             if from == to || (!is_bool(to) && !(is_bool(from) && to.is_float())) {
                 source += &format!("    put_{0}(a as {0});\n", to.name());
@@ -311,6 +312,12 @@ fn every_operator_works_on_every_type() {
         }
         source += "}\n";
     }
+    source += "fn test_char(a: char, b: char, n: u8) {
+            put_i32(n as char as i32); put_u8(a as u8); put_i16(a as i16); put_u32(a as u32); put_i64(a as i64);
+            put_bool(a == b); put_bool(a != b); put_bool(a < b); put_bool(a >= b);
+        }
+        fn test_str(a: str, b: str) { put_bool(a == b); put_bool(a != b); }\n";
+    calls += "test_char(get_u8() as char, get_u8() as char, get_u8()); test_str(\"a\", \"b\");\n";
     source += &format!("fn main() {{\n{calls}}}\n");
     ir(&source, Release);
     let ir = ir(&source, Debug);
@@ -320,7 +327,7 @@ fn every_operator_works_on_every_type() {
     );
     assert_contains(
         &ir,
-        &["fcmp une double", "icmp slt i32", "icmp ult i32", "fptrunc double", "uitofp i64"],
+        &["fcmp une double", "icmp slt i32", "icmp ult i32", "icmp uge i32", "fptrunc double", "uitofp i64"],
     );
     assert_contains(&ir, &["llvm.fptoui.sat.i8.f32", "zext i32", "sext i32", "fneg float"]);
 }
@@ -431,4 +438,153 @@ fn structs_cost_nothing_when_optimized() {
             line.from.sum() + line.to.sum() + 6
         }";
     assert_contains(&ir(source, Release), &["ret i32 41"]);
+}
+
+/// The code of one function, up to its closing brace.
+fn function<'a>(ir: &'a str, name: &str) -> &'a str {
+    let mut functions = ir.split("\ndefine ").filter_map(|text| text.split("\n}").next());
+    let head = format!("@crust.{name}(");
+    let is_wanted = |text: &&str| text.lines().next().unwrap().contains(&head);
+    functions.find(is_wanted).unwrap_or_else(|| panic!("no `{name}` in:\n{ir}"))
+}
+
+#[test]
+fn slices_are_two_values() {
+    let source = format!(
+        "{C} extern \"C\" {{ fn random() -> i32; }}
+        fn total(s: *const [i32]) -> i32 {{
+            let mut t = 0; let mut i = 0;
+            while i < s.len() {{ t += s[i]; i += 1; }}
+            t
+        }}
+        fn half(s: *[i32]) -> *[i32] {{ &s[..s.len() / 2] }}
+        fn main() -> i32 {{
+            let mut a = [0; 1000]; let mut i = 0;
+            while i < a.len() {{ a[i] = random(); i += 1; }}
+            total(half(&a))
+        }}"
+    );
+    assert_contains(
+        &ir(&source, Debug),
+        &[
+            "define internal noundef i32 @crust.total(ptr noundef nonnull %0, i64 noundef %1)",
+            "define internal noundef { ptr, i64 } @crust.half(ptr noundef nonnull %0, i64 noundef %1)",
+            "alloca [4000 x i8], align 4",
+        ],
+    );
+    assert_contains(&ir(&source, Release), &["<8 x i32>"]);
+}
+
+#[test]
+fn a_loop_to_the_length_has_no_bounds_check() {
+    let source = |body: &str| {
+        format!(
+            "{C} extern \"C\" {{ fn values(n: *usize) -> *f64; }}
+            fn total(s: *const [f64], a: [f64; 9]) -> f64 {{ let mut t = 0.0; let mut i = 0; {body} t }}
+            fn main() {{
+                let mut n = 0; let p = values(&n);
+                put(total(&p[0..n], [get(); 9]));
+            }}"
+        )
+    };
+    for body in [
+        "while i < s.len() { t += s[i]; i += 1; }",
+        "while i < a.len() { t += a[i]; i += 1; }",
+        "while i < 9 { t += a[i]; i += 1; }",
+        "let r = &s[..]; while i < r.len() { t += r[i]; i += 1; }",
+    ] {
+        let release = ir(&source(body), Release);
+        assert!(!release.contains("crust_rt.panic"), "{body}:\n{release}");
+    }
+    let too_far = ir(&source("while i <= s.len() { t += s[i]; i += 1; }"), Release);
+    assert!(too_far.contains("void @crust_rt.panic_numbers("), "{too_far}");
+}
+
+#[test]
+fn huge_variables_do_not_crash() {
+    let source = "fn f(i: usize) -> u8 {
+            let mut a = [1u8; 1500000000]; let mut b = [2u8; 1500000000]; let mut c = [3u8; 1500000000];
+            a[i] = 4; b[i] = 5; c[i] = 6;
+            a[i / 2] + b[i / 2] + c[i / 2]
+        }
+        fn main() -> i32 { f(7) as i32 }";
+    for profile in [Debug, Release] {
+        let compiled = compile(source, profile);
+        let path = std::env::temp_dir().join(format!("crust-huge-{}-{profile:?}.obj", std::process::id()));
+        emit_object(&compiled.input(), &options(profile), &path).unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn every_value_gets_enough_memory() {
+    // The array is empty, but the tuple is aligned for it.
+    let source = "fn f(t: ([u64; 0], u8)) -> u8 { let copy = t; let p = &copy; (*p).1 }
+        fn main() -> i32 { f(([], 7)) as i32 }";
+    let debug = ir(source, Debug);
+    assert_contains(function(&debug, "f"), &["alloca [8 x i8], align 8"]);
+    assert_contains(&ir(source, Release), &["ret i32 7"]);
+}
+
+#[test]
+fn arrays_without_content() {
+    for body in [
+        "let a: [i32; 0] = []; a[i];",
+        "let a = [(); 5]; a[i];",
+        "let a: [(i32, i32); 0] = []; a[i].1;",
+        "let mut t = ([0i64; 0], ()); t.0[i] = 1;",
+        "let a = [(); 3]; let p = &a; p[i]; &p[i..];",
+        "let a = [(); 3]; let s: *const [()] = &a; s[i]; &s[i..]; s.as_ptr();",
+    ] {
+        for profile in [Debug, Release] {
+            ir(&format!("fn f(i: usize) {{ {body} }} fn main() {{ f(1); }}"), profile);
+        }
+    }
+}
+
+#[test]
+fn arrays_of_equal_bytes_are_filled_at_once() {
+    let count = |value: &str| {
+        let source =
+            format!("{C} fn f(b: u8, n: i32) {{ let a = [{value}; 100]; &a; }} fn main() {{ f(1, 2); }}");
+        ir(&source, Debug).matches("call void @llvm.memset").count()
+    };
+    for value in ["0", "0.0", "-1", "7u8", "b", "true", "b == 3", "0x0101i16", "'\\0'"] {
+        assert_eq!(count(value), 1, "{value}");
+    }
+    for value in ["1", "-0.0", "n", "'a'", "0.5", "(1, 2)", "\"a\"", "&n"] {
+        assert_eq!(count(value), 0, "{value}");
+    }
+}
+
+#[test]
+fn text_is_constant() {
+    let source = "extern \"C\" { fn puts(text: *const u8) -> i32; }
+        fn f() -> str { \"é\\n\" }
+        fn main() -> i32 { puts(c\"hi\"); if f() == \"no\" { panic!(\"never {}\") } f().len() as i32 }";
+    let source = source.replace(" {}", "");
+    assert_contains(
+        &ir(&source, Debug),
+        &[
+            "private unnamed_addr constant [3 x i8] c\"\\C3\\A9\\0A\", align 1",
+            "private unnamed_addr constant [3 x i8] c\"hi\\00\", align 1",
+            "c\"panic at test.crust:3:58: never\\0A\"",
+            "call i1 @crust_rt.text_equal(ptr",
+        ],
+    );
+    let release = ir(&source, Release);
+    assert_contains(&release, &["ret i32 3"]);
+    assert!(!release.contains("never"), "the two texts are known:\n{release}");
+}
+
+#[test]
+fn an_address_in_an_array_that_may_not_exist() {
+    let source = format!(
+        "{C} fn address(p: *[f64; 9], i: usize) -> *f64 {{ &p[i] }}
+        fn read(p: *[f64; 9], i: usize) -> f64 {{ p[i] }}
+        fn main() {{ let mut a = [get(); 9]; seen(address(&a, 2)); put(read(&a, 3)); }}"
+    );
+    let debug = ir(&source, Debug);
+    assert_contains(function(&debug, "address"), &["getelementptr [8 x i8], ptr"]);
+    assert_contains(function(&debug, "read"), &["getelementptr inbounds [8 x i8], ptr"]);
 }

@@ -16,6 +16,45 @@ pub enum Member {
     /// The index of a field, in the order of the source.
     Field(u32),
     Function(FnId),
+    Builtin(Builtin),
+}
+
+/// A function that the language gives to arrays, slices or text.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Builtin {
+    /// `len()`: the number of values, or of the bytes in a text.
+    Len,
+    /// `as_ptr()`: a pointer to the first value or byte.
+    AsPtr,
+    /// `as_bytes()`: a text as a slice.
+    AsBytes,
+    /// `get_unchecked(index)`: a pointer to a value, without a check that it exists.
+    GetUnchecked,
+}
+
+impl Builtin {
+    /// Those that a type has.
+    pub(crate) fn of(ty: Type) -> impl Iterator<Item = Self> {
+        let all: &[Self] = match ty {
+            Type::Array { .. } | Type::Slice { .. } => &[Self::Len, Self::AsPtr, Self::GetUnchecked],
+            Type::Str => &[Self::Len, Self::AsPtr, Self::AsBytes],
+            _ => &[],
+        };
+        all.iter().copied()
+    }
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Len => "len",
+            Self::AsPtr => "as_ptr",
+            Self::AsBytes => "as_bytes",
+            Self::GetUnchecked => "get_unchecked",
+        }
+    }
+
+    pub(crate) fn param_count(self) -> usize {
+        usize::from(self == Self::GetUnchecked)
+    }
 }
 
 /// What happens to a value before its field or method is used.
@@ -147,6 +186,9 @@ impl Checker<'_> {
                 return ty;
             }
         };
+        if let Some(builtin) = self.find_builtin(owner.ty, name.name) {
+            return self.builtin_call(id, (base, owner.ty, owner.derefs), (builtin, name), args);
+        }
         let function = match self.find_function(owner.ty, name.name) {
             FoundFunction::Usable(function) if self.program.fns[function].has_receiver => function,
             found => {
@@ -207,7 +249,7 @@ impl Checker<'_> {
         }
     }
 
-    fn adjust(&mut self, base: ExprId, adjustment: Adjustment) {
+    pub fn adjust(&mut self, base: ExprId, adjustment: Adjustment) {
         if adjustment != Adjustment::default() {
             self.adjustments.insert(base, adjustment);
         }
@@ -247,8 +289,8 @@ impl Checker<'_> {
         let label = |name: &str| format!("`{name}` changes this");
         let label = label(self.names.get(method.name));
         match self.access_through(base, derefs) {
-            Access::Pointer { pointer, to, mutable: false } => {
-                self.changed_through_const(base, label, pointer, to);
+            Access::Pointer { pointer, last, mutable: false } => {
+                self.changed_through_const(base, label, pointer, last);
             }
             Access::Variable(local) if !self.body.locals[local].mutable => {
                 self.change_of_immutable(base, label, local);

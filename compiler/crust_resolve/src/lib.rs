@@ -261,7 +261,11 @@ impl Resolver<'_> {
         match ty {
             TypeExpr::Name { id, name } => self.type_name(*id, *name),
             TypeExpr::Tuple(types, _) => types.iter().for_each(|ty| self.ty(ty)),
-            TypeExpr::Pointer { to, .. } => self.ty(to),
+            TypeExpr::Pointer { to: part, .. } | TypeExpr::Slice { of: part, .. } => self.ty(part),
+            TypeExpr::Array { of, len, .. } => {
+                self.ty(of);
+                self.expr(len);
+            }
             TypeExpr::Unit(_) | TypeExpr::Error(_) => {}
         }
     }
@@ -299,6 +303,7 @@ impl Resolver<'_> {
             "int" => Some("i32"),
             "float" => Some("f32"),
             "double" => Some("f64"),
+            "String" | "string" => Some("str"),
             _ => {
                 let names = self.names;
                 let structs = self.result.adts.iter().map(|ident| names.get(ident.name));
@@ -418,7 +423,10 @@ impl Resolver<'_> {
                 self.literal_type(expr.id, path);
                 self.exprs(fields.iter().map(|field| &field.value));
             }
-            ExprKind::Tuple(values) => self.exprs(values),
+            ExprKind::Tuple(values) | ExprKind::Array(values) => self.exprs(values),
+            ExprKind::Range { from, to, .. } => {
+                self.exprs([from, to].into_iter().flatten().map(|end| &**end))
+            }
             ExprKind::Unary { operand: only, .. }
             | ExprKind::AddressOf(only)
             | ExprKind::Deref(only)
@@ -427,6 +435,7 @@ impl Resolver<'_> {
             | ExprKind::And(a, b)
             | ExprKind::Or(a, b)
             | ExprKind::Index { base: a, index: b }
+            | ExprKind::Repeat { value: a, len: b }
             | ExprKind::Assign { place: a, value: b }
             | ExprKind::AssignOp { place: a, value: b, .. } => self.exprs([&**a, b]),
             ExprKind::Cast { value, ty } => {
@@ -447,8 +456,12 @@ impl Resolver<'_> {
             ExprKind::Int { .. }
             | ExprKind::Float { .. }
             | ExprKind::Bool(_)
+            | ExprKind::Char(_)
+            | ExprKind::Str(_)
+            | ExprKind::CStr(_)
             | ExprKind::Break
             | ExprKind::Continue
+            | ExprKind::Panic(_)
             | ExprKind::Error => {}
         }
     }

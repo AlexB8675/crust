@@ -614,3 +614,317 @@ fn code_after_a_return_takes_no_addresses() {
     let body = built.program.fns.iter().last().unwrap().body.as_ref().unwrap();
     assert!(!body.slots[Slot::RETURN].address_taken);
 }
+
+/// The lines of all blocks, without the names of the blocks and the last `return`.
+fn all_steps(source: &str) -> Vec<String> {
+    let text = blocks(source, RELEASE);
+    let lines = text.lines().map(str::trim).filter(|line| !line.is_empty() && *line != "}");
+    lines.filter(|line| !line.ends_with(": {") && *line != "return;").map(String::from).collect()
+}
+
+#[test]
+fn a_value_in_an_array_is_checked_and_used_in_place() {
+    for (function, want) in [
+        ("fn f(a: [i32; 3]) -> i32 { a[2] }", &["_0 = _1[2];"][..]),
+        (
+            "fn f(a: [i32; 3], i: usize) -> i32 { a[i] }",
+            &[
+                "_3 = _2 < 3_usize;",
+                "assert _3, \"index _2 is out of bounds for length 3_usize\" -> bb1;",
+                "_0 = _1[_2];",
+            ],
+        ),
+        (
+            "fn f(a: [i32; 3]) -> i32 { a[3] }",
+            &[
+                "_2 = 3_usize;",
+                "_3 = _2 < 3_usize;",
+                "assert _3, \"index _2 is out of bounds for length 3_usize\" -> bb1;",
+                "_0 = _1[_2];",
+            ],
+        ),
+        ("fn f(p: *[i32; 3]) { p[1] = 5; }", &["(*_1)[1] = 5_i32;"]),
+        ("fn f(p: *([i32; 3], u8)) { p.0[1] += 5; }", &["(*_1).0[1] = (*_1).0[1] + 5_i32;"]),
+        ("fn f(a: [[i32; 3]; 2]) -> i32 { a[1][0] }", &["_0 = _1[1][0];"]),
+        (
+            "fn f(s: *const [i32], i: usize) -> i32 { s[i] }",
+            &[
+                "_3 = len(_1);",
+                "_4 = _2 < _3;",
+                "assert _4, \"index _2 is out of bounds for length _3\" -> bb1;",
+                "_5 = pointer(_1);",
+                "_6 = offset(_5, _2);",
+                "_0 = (*_6);",
+            ],
+        ),
+    ] {
+        assert_eq!(all_steps(function), want, "{function}");
+    }
+}
+
+#[test]
+fn an_index_is_read_before_later_changes() {
+    for (body, want) in [
+        (
+            "let mut i = n; a[i] + { i = 100; 0 }",
+            &["_5 = _4;", "_6 = _5 < 3_usize;", "_4 = 100_usize;", "_1[_5]"][..],
+        ),
+        // The pointer that leads to the array is read before the index is worked out.
+        ("let mut p = &a; p[{ p = q; n }]", &["_4 = &_1;", "_5 = _4;", "_4 = _3;", "(*_5)[_2]"]),
+        ("let mut t = (&a, 1); t.0[{ t.0 = q; n }]", &["_5 = _4.0;", "_4.0 = _3;", "(*_5)[_2]"]),
+        ("let mut s = &a[..]; s[{ s = &q[..]; n }]", &["_6 = _4;", "len(_6)", "pointer(_6)"]),
+        ("let mut b = a; b[{ b = [0; 3]; n }]", &["_4 = _1;", "_4 = [0_i32; 3];", "_4[_2]"]),
+    ] {
+        let source = format!("fn f(a: [i32; 3], n: usize, q: *[i32; 3]) -> i32 {{ {body} }}");
+        assert_in_order(&all_steps(&source).join("\n"), want);
+    }
+}
+
+#[test]
+fn new_arrays_are_built_in_place() {
+    for (body, want) in [
+        ("let a = [n, 2];", &["_2[0] = _1;", "_2[1] = 2_i32;"][..]),
+        ("let a = [(n, 1)];", &["_2[0].0 = _1;", "_2[0].1 = 1_i32;"]),
+        ("let a = [n; 100];", &["_2 = [_1; 100];"]),
+        ("let a = [[0u8; 4]; 2];", &["_3 = [0_u8; 4];", "_2 = [_3; 2];"]),
+        // The old values are needed until the new array is complete.
+        (
+            "let mut a = [n, 2]; a = [a[1], a[0]];",
+            &["_2[0] = _1;", "_2[1] = 2_i32;", "_3[0] = _2[1];", "_3[1] = _2[0];", "_2 = _3;"],
+        ),
+        ("let mut a = [n, 2]; a = [a[1]; 2];", &["_3 = [_2[1]; 2];", "_2 = _3;"]),
+    ] {
+        assert_in_order(&all_steps(&format!("fn f(n: i32) {{ {body} }}")).join("\n"), want);
+    }
+}
+
+#[test]
+fn parts_of_slices_are_checked() {
+    for (function, want) in [
+        (
+            "fn f(a: *[i32; 3]) -> *[i32] { &a[1..] }",
+            &["_2 = _1 as *i32;", "_3 = offset(_2, 1_usize);", "_0 = slice(_3, 2_usize);"][..],
+        ),
+        (
+            "fn f(s: *[i32], a: usize, b: usize) -> *[i32] { &s[a..b] }",
+            &[
+                "_4 = len(_1);",
+                "_5 = _2 <= _3;",
+                "assert _5, \"range start _2 is after its end _3\" -> bb1;",
+                "_6 = _3 <= _4;",
+                "assert _6, \"range end _3 is out of bounds for length _4\" -> bb2;",
+                "_7 = pointer(_1);",
+                "_8 = offset(_7, _2);",
+                "_9 = _3 - _2;",
+                "_0 = slice(_8, _9);",
+            ],
+        ),
+        (
+            "fn f(s: *[i32], a: usize) -> *[i32] { &s[a..] }",
+            &[
+                "_3 = len(_1);",
+                "_4 = _2 <= _3;",
+                "assert _4, \"range start _2 is after its end _3\" -> bb1;",
+                "_5 = pointer(_1);",
+                "_6 = offset(_5, _2);",
+                "_7 = _3 - _2;",
+                "_0 = slice(_6, _7);",
+            ],
+        ),
+        // Nobody knows how many values a pointer leads to.
+        ("fn f(p: *i32, n: usize) -> *[i32] { &p[0..n] }", &["_0 = slice(_1, _2);"]),
+        (
+            "fn f(t: str, a: usize) -> str { &t[a..] }",
+            &[
+                "_3 = len(_1);",
+                "_4 = _2 <= _3;",
+                "assert _4, \"range start _2 is after its end _3\" -> bb1;",
+                "_5 = is_char_start(_1, _2);",
+                "assert _5, \"byte _2 is inside a character of a text with _3 bytes\" -> bb2;",
+                "_6 = pointer(_1);",
+                "_7 = offset(_6, _2);",
+                "_8 = _3 - _2;",
+                "_0 = slice(_7, _8);",
+            ],
+        ),
+        ("fn f(t: str) -> str { &t[..] }", &["_2 = len(_1);", "_3 = pointer(_1);", "_0 = slice(_3, _2);"]),
+    ] {
+        assert_eq!(all_steps(function), want, "{function}");
+    }
+}
+
+#[test]
+fn a_pointer_to_an_array_becomes_a_slice() {
+    let start =
+        "fn g(s: *const [i32]) { } fn get() -> *[i32; 2] { panic!(\"no\") } struct S { p: *[i32; 2] }";
+    for (body, want) in [
+        ("g(p);", &["_4 = slice(_1, 2_usize);", "g(_4)"][..]),
+        (
+            "g(&[4, 5]);",
+            &["_5[0] = 4_i32;", "_5[1] = 5_i32;", "_4 = &_5;", "_6 = slice(_4, 2_usize);", "g(_6)"],
+        ),
+        ("g(get());", &["_4 = get()", "_5 = slice(_4, 2_usize);", "g(_5)"]),
+        ("g(s.p);", &["_4 = slice(_2.0, 2_usize);"]),
+        ("let t: *[i32] = p;", &["_4 = slice(_1, 2_usize);"]),
+        ("let t = p as *[i32];", &["_4 = slice(_1, 2_usize);"]),
+        (
+            "let t: *[i32] = if b { p } else { s.p };",
+            &["_4 = slice(_1, 2_usize);", "_4 = slice(_2.0, 2_usize);"],
+        ),
+        ("let t: (*const [i32], u8) = (p, 1);", &["_4.0 = slice(_1, 2_usize);"]),
+    ] {
+        let source = format!("{start} fn f(p: *[i32; 2], s: S, b: bool) {{ {body} }}");
+        assert_in_order(&all_steps(&source).join("\n"), want);
+    }
+}
+
+#[test]
+fn functions_of_arrays_slices_and_text() {
+    for (function, want) in [
+        ("fn f(a: [i32; 3]) -> usize { a.len() }", &["_0 = 3_usize;"][..]),
+        ("fn f(p: *[i32; 3]) -> usize { p.len() }", &["_0 = 3_usize;"]),
+        ("fn f(s: *[i32]) -> usize { s.len() }", &["_0 = len(_1);"]),
+        ("fn f(s: str) -> usize { s.len() }", &["_0 = len(_1);"]),
+        ("fn f(a: [i32; 3]) -> *const i32 { a.as_ptr() }", &["_2 = &_1;", "_0 = _2;"]),
+        ("fn f(p: *[i32; 3]) -> *i32 { p.as_ptr() }", &["_2 = _1 as *i32;", "_0 = _2;"]),
+        ("fn f(s: str) -> *const u8 { s.as_ptr() }", &["_2 = pointer(_1);", "_0 = _2;"]),
+        ("fn f(s: str) -> *const [u8] { s.as_bytes() }", &["_0 = _1 as *const [u8];"]),
+        (
+            "fn f(s: *[i32], i: usize) -> *i32 { s.get_unchecked(i) }",
+            &["_3 = pointer(_1);", "_0 = offset(_3, _2);"],
+        ),
+    ] {
+        assert_eq!(all_steps(function), want, "{function}");
+    }
+}
+
+#[test]
+fn characters_and_text() {
+    for (function, want) in [
+        ("fn f() -> char { '\\n' }", "_0 = '\\n';"),
+        ("fn f() -> str { \"a\\\"b\" }", "_0 = \"a\\\"b\";"),
+        ("fn f() -> *const u8 { c\"hi\" }", "_0 = c\"hi\";"),
+        ("fn f(c: char) -> u32 { c as u32 }", "_0 = _1 as u32;"),
+        ("fn f(b: u8) -> char { b as char }", "_0 = _1 as char;"),
+        ("fn f(a: char, b: char) -> bool { a < b }", "_0 = _1 < _2;"),
+        ("fn f(a: str, b: str) -> bool { a == b }", "_0 = text_equal(_1, _2);"),
+        ("fn f(a: str, b: str) -> bool { a != b }", "_0 = !_3;"),
+        ("fn f() { panic!(\"no \\\"way\\\"\"); }", "panic \"no \\\"way\\\"\";"),
+    ] {
+        assert_eq!(all_steps(function).last().unwrap(), want, "{function}");
+    }
+    assert_eq!(all_steps("fn f() -> i32 { panic!(\"no\"); 1 }"), ["panic \"no\";"]);
+}
+
+#[test]
+fn which_uses_take_the_address_of_an_array() {
+    for (body, want) in [
+        ("&a;", true),
+        ("&a[1];", true),
+        ("&a[1..];", true),
+        ("a.as_ptr();", true),
+        ("a.get_unchecked(1);", true),
+        ("&t.0[0][1];", true),
+        ("&t.0[0][..];", true),
+        ("a[1];", false),
+        ("a.len();", false),
+        ("a[a.len() - 1] = a[0];", false),
+        ("p[1] = 1; &p[1]; &p[..]; p.as_ptr();", false),
+        ("&s[1]; &s[..]; s.as_ptr();", false),
+    ] {
+        let built = built(
+            &format!(
+                "fn f(p: *[i32; 2], s: *[i32]) {{ let mut a = [1, 2]; let mut t = ([a], 1); while true {{ {body} }} }}"
+            ),
+            RELEASE,
+        );
+        let slots = &built.program.fns[FnId::from_index(0)].body.as_ref().unwrap().slots;
+        let taken = slots.iter().any(|slot| slot.name.is_some() && slot.address_taken);
+        assert_eq!(taken, want, "{body}");
+    }
+}
+
+#[test]
+fn arrays_need_a_value_before_they_are_used() {
+    for (body, count) in [
+        ("let mut a: [i32; 2]; a[0] = 1;", 1),
+        ("let a: [i32; 2]; a[0];", 1),
+        ("let a: [i32; 2]; &a[..];", 1),
+        ("let a: [i32; 2]; a.as_ptr();", 1),
+        ("let a: [i32; 2]; a = [1, 2]; a[0];", 0),
+        ("let s: *[i32]; s[0];", 1),
+        ("let i: usize; [1, 2][i];", 1),
+    ] {
+        assert_eq!(check_errors(&format!("fn f() {{ {body} }}")).len(), count, "{body}");
+    }
+}
+
+#[test]
+fn parts_of_what_never_finishes() {
+    for body in [
+        "[1, return, 2];",
+        "[return; 3];",
+        "a[return];",
+        "s[return];",
+        "p[return];",
+        "s[{ return; 0 }] = 1;",
+        "&a[return..];",
+        "&s[0..return];",
+        "&t[return..1];",
+        "a.get_unchecked(return);",
+        "(return as *[i32])[0];",
+        "(return as *[i32]).len();",
+        "&(return as *[i32; 2])[..];",
+        "t == return;",
+        "take(return as *[i32; 2]);",
+        "a = [return; 2];",
+        "panic!(\"no\");",
+    ] {
+        let start = "fn take(s: *[i32]) { } fn f(p: *i32, s: *[i32], t: str) { let mut a = [1, 2];";
+        built(&format!("{start} {body} }}"), DEBUG);
+    }
+}
+
+#[test]
+fn the_verifier_knows_arrays_and_slices() {
+    let source = "fn f(a: [i32; 2], s: *[i32], i: usize) -> i32 { let t = [a[1]; 3]; s[i] }";
+    let problem = |change: fn(&mut Body)| {
+        let mut built = built(source, RELEASE);
+        change(built.program.fns[FnId::from_index(0)].body.as_mut().unwrap());
+        verify(&built.program, &built.typed.types).unwrap_err()
+    };
+    let step = |step: Projection| {
+        let mut built = built(source, RELEASE);
+        built.program.fns[FnId::from_index(0)].body.as_mut().unwrap().projections[0] = step;
+        verify(&built.program, &built.typed.types).unwrap_err()
+    };
+    for (error, want) in [
+        (step(Projection::Element(2)), "takes the step Element(2)"),
+        (step(Projection::Index(Slot::from_index(1))), "Array"),
+        (step(Projection::Index(Slot::from_index(99))), "_99 doesn't exist"),
+        (problem(|body| set_value(body, Rvalue::Len(Operand::Copy(Slot::from_index(1).into())))), "Array"),
+        (problem(|body| set_value(body, Rvalue::Repeat(Operand::Int(0, TypeId::I32), 2))), "Int(I32)"),
+        (
+            problem(|body| {
+                let slice = Operand::Copy(Slot::from_index(2).into());
+                set_value(body, Rvalue::TextEqual(slice, slice));
+            }),
+            "Slice",
+        ),
+        (
+            problem(|body| {
+                let (index, len) = (Operand::Bool(true), Operand::Int(1, TypeId::USIZE));
+                let kind = TerminatorKind::Assert {
+                    cond: index,
+                    expected: true,
+                    panic: PanicKind::Index { index, len },
+                    next: BlockId::ENTRY,
+                };
+                set_terminator(body, kind);
+            }),
+            "Bool",
+        ),
+    ] {
+        assert!(error.contains(want), "{error}");
+    }
+}

@@ -5,15 +5,17 @@ use crust_hir::Shape;
 use crust_resolve::FnId;
 use crust_source::{Ident, Span};
 
+use super::arrays::instead_in_c;
 use crate::check::Checker;
 use crate::infer::Look;
-use crate::members::FoundFunction;
+use crate::members::{Builtin, FoundFunction};
 use crate::types::{Type, TypeId, TypeStore};
 
 impl Checker<'_> {
     pub fn no_such_field(&mut self, ty: TypeId, name: Ident) {
         let shown = self.names.get(name.name);
         let help = match self.find_function(ty, name.name) {
+            _ if self.find_builtin(ty, name.name).is_some() => Some(format!("call it with `{shown}()`")),
             FoundFunction::Usable(function) if self.program.fns[function].has_receiver => {
                 Some(format!("call it with `{shown}()`"))
             }
@@ -67,9 +69,23 @@ impl Checker<'_> {
 
     fn similar_member(&mut self, ty: TypeId, name: Ident, only_functions: bool) -> Option<String> {
         let (names, members) = (self.names, self.members);
-        let Look::Known(Type::Adt(adt)) = self.infer.look(ty) else { return None };
-        let known = members.names(adt, only_functions).map(|name| names.get(name));
-        self.suggester.closest(names.get(name.name), known).map(|meant| format!("did you mean `{meant}`?"))
+        let written = names.get(name.name);
+        let meant = match self.infer.look(ty) {
+            Look::Known(Type::Adt(adt)) => {
+                let known = members.names(adt, only_functions).map(|name| names.get(name));
+                self.suggester.closest(written, known)
+            }
+            Look::Known(ty) => {
+                let closest = self.suggester.closest(written, Builtin::of(ty).map(Builtin::name));
+                let all: Vec<_> = Builtin::of(ty).map(|known| format!("`{}()`", known.name())).collect();
+                if let (None, [others @ .., last]) = (closest, &all[..]) {
+                    return Some(format!("it has {} and {last}", others.join(", ")));
+                }
+                closest
+            }
+            Look::Open(_) => None,
+        };
+        meant.map(|meant| format!("did you mean `{meant}`?"))
     }
 }
 
@@ -83,7 +99,7 @@ fn numbered_fields(count: usize) -> Option<String> {
 }
 
 /// Reports a type that C has no equivalent for.
-pub fn not_for_c(name: &str, at: Span) -> Diagnostic {
+pub fn not_for_c(name: &str, ty: Type, at: Span) -> Diagnostic {
     Diagnostic::error(Code::E0318, at, format!("a C function can't take or return `{name}`"))
-        .help("use numbers, `bool` or pointers")
+        .help(instead_in_c(ty))
 }

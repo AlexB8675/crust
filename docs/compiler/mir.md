@@ -14,11 +14,12 @@ what code generation reads.
 | `Slot` | The memory for one value. `_0` is the return value, then come the parameters, the variables and the temporaries. |
 | `Block` | Statements that run in order, and a terminator. `bb0` is where the function starts. |
 | `Place` | Memory that can be read, written or pointed to: a slot, or what some steps lead to from there. The steps of all places are in one list in the `Body`, so a `Place` is small and can be copied. |
-| `Projection` | One of these steps. `Deref` goes to what a pointer points to, and `Field` to a field of a struct or tuple. |
+| `Projection` | One of these steps. `Deref` goes to what a pointer points to, `Field` to a field of a struct or tuple, `Element` to a value of an array with a known number, and `Index` to the one whose number is in a slot. |
 | `Statement` | `Assign` stores an `Rvalue` in a place. `Declare`, `Read` and `Change` mark what the source does to a variable, for the checks below. |
 | `Operand` | The value in a place, or a constant. |
 | `Rvalue` | One computation on operands. It never fails and has no effects. |
-| `Terminator` | What happens at the end of a block: jump, choose, call, check, or return. |
+| `Terminator` | What happens at the end of a block: jump, choose, call, check, return, or panic. |
+| `PanicKind` | Why a check failed. Some messages have numbers in them, which are operands. |
 
 ## Invariants
 
@@ -26,18 +27,20 @@ what code generation reads.
 
 - Every slot, block and function that is mentioned exists.
 - `_0` and the parameters have the types in the signature.
-- Every step of a place fits the type it starts from: only pointers are followed, and only fields that exist.
+- Every step of a place fits the type it starts from: only pointers are followed, and only to fields and values that
+  exist. An `Index` is a `usize`.
 - The result of a call goes to a slot or a part of one, never through a pointer.
 - A temporary slot that is an argument as a whole is read nowhere else. The function that is called may use that
   memory as its own.
 - A stored value has the type of its place, except that a `*T` may be stored as a `*const T` and the other way
-  round. Both sides of an operator have the same type, shift
-  amounts included.
+  round, which also goes for slices. The address of an array is also one of its first value. Both sides of an
+  operator have the same type, shift amounts included.
 - Constants fit their type.
 - `if` and `assert` use a `bool`, and calls pass the right arguments.
 
 Integer operators in an `Rvalue` always wrap. Where the language wants a panic, an `assert` comes first.
-Dividing by zero and shifting too far have no result at all, so a check always comes before them.
+Dividing by zero, shifting too far, and using a value that an array or a slice doesn't have have no result at all, so a
+check always comes before them.
 
 ## Building
 
@@ -82,6 +85,29 @@ variable is taken anywhere: the function could read the variable while it writes
 
 Changing one field needs a value in all of them: `let mut p: P; p.x = 1;` is E0303.
 
+### Arrays, slices and text
+
+| Source | MIR |
+|---|---|
+| `a[2]` | the place `_1[2]`, without a check if the array has that many values |
+| `a[i]` | a check that `_2 < 3`, then the place `_1[_2]` |
+| `s[i]`, with a slice `s` | a check that `_2 < len(_1)`, `_5 = pointer(_1)`, `_6 = offset(_5, _2)`, then the place `(*_6)` |
+| `&s[a..b]` | checks that `a <= b` and `b <= len(_1)`, then `slice(offset(pointer(_1), a), b - a)` |
+| `&p[a..b]`, with a pointer `p` | only the first of these checks |
+| `&t[a..b]`, with a text `t` | also `is_char_start` for both ends |
+| `[1, 2]` | `_1[0] = 1`, `_1[1] = 2` |
+| `[x; 100]` | `_1 = [_2; 100]` |
+| `t == u` on text | `text_equal(_1, _2)` |
+| `read(&a)`, where a slice is needed | `_2 = &_1`, `_3 = slice(_2, 3)`, `read(_3)` |
+| `panic!("no")` | `panic "no"`, and nothing after it |
+
+An array is built in place like a struct, with the same exception for a variable that already exists. `a[i] = x`
+needs a value in all of `a`, because nobody knows which ones have one.
+
+The index is worked out after what leads to the array, and before the value is read. A later part of the
+expression can change neither: in `a[i] + { i = 9; 0 }`, the old `i` counts, and in `p[{ p = q; 1 }]` the old `p`. So
+an index that is in a variable that can change is copied first, and so is the last pointer on the way.
+
 ### Checks
 
 | Operation | Debug build | Release build |
@@ -90,6 +116,9 @@ Changing one field needs a value in all of them: `let mut p: P; p.x = 1;` is E03
 | `-x` on integers | panics for the smallest value | wraps |
 | `<<` `>>` | panics if the amount is not below the width | uses the low bits of the amount |
 | `/` `%` on integers | panics for 0, and for the smallest value by -1 | the same |
+| `a[i]` on arrays and slices | panics if there is no such value | the same |
+| `&a[m..n]` | panics if `m > n`, or if `n` is larger than the length | the same |
+| `&t[m..n]` on text | also panics if an end is inside a character | the same |
 
 Checks that a constant makes unnecessary are left out: `n / 2` has none.
 

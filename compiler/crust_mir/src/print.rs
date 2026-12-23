@@ -79,6 +79,8 @@ impl Printer<'_> {
         body.steps(place).iter().fold(format!("_{}", place.slot.index()), |text, step| match step {
             Projection::Deref => format!("(*{text})"),
             Projection::Field(index) => format!("{text}.{index}"),
+            Projection::Element(index) => format!("{text}[{index}]"),
+            Projection::Index(slot) => format!("{text}[_{}]", slot.index()),
         })
     }
 
@@ -108,6 +110,12 @@ impl Printer<'_> {
             Rvalue::AddressOf(place) => format!("&{}", self.place(body, *place)),
             Rvalue::Offset { pointer, by } => format!("offset({}, {})", operand(pointer), operand(by)),
             Rvalue::Distance(left, right) => format!("distance({}, {})", operand(left), operand(right)),
+            Rvalue::Slice { pointer, len } => format!("slice({}, {})", operand(pointer), operand(len)),
+            Rvalue::Len(slice) => format!("len({})", operand(slice)),
+            Rvalue::Pointer(slice) => format!("pointer({})", operand(slice)),
+            Rvalue::Repeat(value, len) => format!("[{}; {len}]", operand(value)),
+            Rvalue::TextEqual(left, right) => format!("text_equal({}, {})", operand(left), operand(right)),
+            Rvalue::IsCharStart { text, at } => format!("is_char_start({}, {})", operand(text), operand(at)),
         }
     }
 
@@ -120,12 +128,15 @@ impl Printer<'_> {
             }
             Operand::Float(value, ty) => format!("{value:?}_{}", self.ty(*ty)),
             Operand::Bool(value) => value.to_string(),
+            Operand::Char(value) => format!("{value:?}"),
+            Operand::Str(text) => format!("{:?}", self.names.get(*text)),
+            Operand::CStr(text, _) => format!("c{:?}", self.names.get(*text)),
             Operand::Unit => "()".into(),
         }
     }
 
     fn terminator(&self, body: &Body, kind: &TerminatorKind) -> String {
-        let operand = |operand| self.operand(body, operand);
+        let operand = |operand: &Operand| self.operand(body, operand);
         match kind {
             TerminatorKind::Goto(next) => format!("goto -> bb{};", next.index()),
             TerminatorKind::If { cond, then, otherwise } => {
@@ -139,8 +150,15 @@ impl Printer<'_> {
             }
             TerminatorKind::Assert { cond, expected, panic, next } => {
                 let not = if *expected { "" } else { "!" };
-                format!("assert {not}{}, \"{}\" -> bb{};", operand(cond), panic.message(), next.index())
+                let message = match panic.message() {
+                    PanicMessage::Text(text) => text.into(),
+                    PanicMessage::Numbers([start, middle, end], [first, second]) => {
+                        format!("{start}{}{middle}{}{end}", operand(&first), operand(&second))
+                    }
+                };
+                format!("assert {not}{}, \"{message}\" -> bb{};", operand(cond), next.index())
             }
+            TerminatorKind::Panic(text) => format!("panic {:?};", self.names.get(*text)),
             TerminatorKind::Return => "return;".into(),
             TerminatorKind::Unreachable => "unreachable;".into(),
         }

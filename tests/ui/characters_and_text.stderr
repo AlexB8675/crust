@@ -1,0 +1,222 @@
+error[E0004]: a character literal can't be empty
+ --> characters_and_text.crust:4:13
+  |
+4 |     let a = '';
+  |             ^^
+  |
+  = help: write empty text as `""`
+
+error[E0004]: a character literal holds one character, but this has 2
+ --> characters_and_text.crust:5:13
+  |
+5 |     let b = 'ab';
+  |             ^^^^
+  |
+  = help: write text in double quotes
+
+error[E0004]: unknown escape `\q`
+ --> characters_and_text.crust:6:14
+  |
+6 |     let c = '\q';
+  |              ^^
+  |
+  = help: write `\\` for a backslash
+
+error[E0004]: `\xff` is too large
+ --> characters_and_text.crust:7:14
+  |
+7 |     let d = '\xff';
+  |              ^^^^
+  |
+  = help: `\x` goes up to `\x7f`; write `\u{ff}`
+
+error[E0004]: `\u{d800}` isn't a character
+ --> characters_and_text.crust:8:14
+  |
+8 |     let e = '\u{d800}';
+  |              ^^^^^^^^
+  |
+  = help: characters go up to `\u{10ffff}`, without `d800` to `dfff`
+
+error[E0004]: `\u{110000}` isn't a character
+ --> characters_and_text.crust:9:14
+  |
+9 |     let f = '\u{110000}';
+  |              ^^^^^^^^^^
+  |
+  = help: characters go up to `\u{10ffff}`, without `d800` to `dfff`
+
+error[E0004]: `\u` needs a hexadecimal number in braces
+  --> characters_and_text.crust:10:14
+   |
+10 |     let g = '\u41';
+   |              ^^
+   |
+   = help: write it as in `\u{e9}`
+
+error[E0004]: a character literal holds one character, but this has 2
+  --> characters_and_text.crust:11:13
+   |
+11 |     let h = 'e\u{301}';
+   |             ^^^^^^^^^^
+   |
+   = help: write text in double quotes
+
+error[E0004]: unknown escape `\q`
+  --> characters_and_text.crust:12:15
+   |
+12 |     let i = "a\qb\xff";
+   |               ^^
+   |
+   = help: write `\\` for a backslash
+
+error[E0004]: `\xff` is too large
+  --> characters_and_text.crust:12:18
+   |
+12 |     let i = "a\qb\xff";
+   |                  ^^^^
+   |
+   = help: `\x` goes up to `\x7f`; write `\u{ff}`
+
+error[E0004]: text for C can't contain a zero
+  --> characters_and_text.crust:13:13
+   |
+13 |     let j = c"a\0b";
+   |             ^^^^^^^
+   |
+   = help: C would take it for the end of the text
+
+error[E0004]: `\u` needs a hexadecimal number in braces
+  --> characters_and_text.crust:14:14
+   |
+14 |     let k = "\u{}";
+   |              ^^^^
+   |
+   = help: write it as in `\u{e9}`
+
+error[E0305]: `[]` doesn't work on `str`
+  --> characters_and_text.crust:18:5
+   |
+18 |     s[0];
+   |     ^ this is `str`
+   |
+   = help: write `s.as_bytes()[0]` for a byte of the text
+
+error[E0305]: `[]` doesn't work on `str`
+  --> characters_and_text.crust:19:5
+   |
+19 |     s[0] = 65;
+   |     ^ this is `str`
+   |
+   = help: write `s.as_bytes()[0]` for a byte of the text
+
+error[E0305]: `+` doesn't work on `str`
+  --> characters_and_text.crust:20:5
+   |
+20 |     s + "b";
+   |     ^ this is `str`
+   |
+   = help: `+` works on numbers and pointers
+
+error[E0305]: `<` doesn't work on `str`
+  --> characters_and_text.crust:21:5
+   |
+21 |     s < "b";
+   |     ^ this is `str`
+   |
+   = help: `<` works on numbers, characters and pointers
+
+error[E0300]: expected `str`, found `char`
+  --> characters_and_text.crust:22:10
+   |
+22 |     s == 'b';
+   |     - this is `str`
+   |          ^^^ this is `char`
+   |
+   = help: write `"b"` for a text
+
+error[E0311]: `str` has no method `length`
+  --> characters_and_text.crust:23:7
+   |
+23 |     s.length();
+   |       ^^^^^^
+   |
+   = help: it has `len()`, `as_ptr()` and `as_bytes()`
+
+error[E0311]: `str` has no method `chars`
+  --> characters_and_text.crust:24:7
+   |
+24 |     s.chars();
+   |       ^^^^^
+   |
+   = help: it has `len()`, `as_ptr()` and `as_bytes()`
+
+error[E0301]: `len` takes 0 arguments, but 1 was given
+  --> characters_and_text.crust:25:5
+   |
+25 |     s.len(1);
+   |     ^^^^^^^^
+
+error[E0202]: unknown type `String`
+  --> characters_and_text.crust:26:12
+   |
+26 |     let t: String = s;
+   |            ^^^^^^ not found
+   |
+   = help: did you mean `str`?
+
+error[E0300]: expected `str`, found `*const u8`
+  --> characters_and_text.crust:27:18
+   |
+27 |     let u: str = c"for C";
+   |            --- expected `str` because of this
+   |                  ^^^^^^^^ this is `*const u8`
+
+error[E0300]: expected `*const u8`, found `str`
+  --> characters_and_text.crust:28:24
+   |
+28 |     let v: *const u8 = "for Crust";
+   |            --------- expected `*const u8` because of this
+   |                        ^^^^^^^^^^^ this is `str`
+   |
+   = help: write `c"for Crust"` for text that C can read
+
+error[E0305]: `+` doesn't work on `char`
+  --> characters_and_text.crust:29:13
+   |
+29 |     let w = 'a' + 1;
+   |             ^^^ this is `char`
+   |
+   = help: `+` works on numbers and pointers
+
+error[E0306]: `u32` can't be converted to `char`
+  --> characters_and_text.crust:30:13
+   |
+30 |     let x = 97u32 as char;
+   |             ^^^^^ this is `u32`
+   |
+   = help: only a `u8` can become a `char`, so convert it to that first
+
+error[E0306]: `char` can't be converted to `f64`
+  --> characters_and_text.crust:31:13
+   |
+31 |     let y = 'a' as f64;
+   |             ^^^ this is `char`
+
+error[E0002]: a text must end on the line where it starts
+  --> characters_and_text.crust:35:13
+   |
+35 |     let t = "this text goes on
+   |             ^^^^^^^^^^^^^^^^^^
+   |
+   = help: end the line with a `\` to go on in the next one, and write `\n` for a line break
+
+error[E0002]: this text is never closed
+  --> characters_and_text.crust:37:13
+   |
+37 |     let u = "the last one never ends;
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: add `"` at the end
+
+28 errors

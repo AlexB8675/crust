@@ -412,12 +412,21 @@ impl Session {
         unsafe { LLVMBuildMemMove(self.builder, to.0, align, from.0, align, size.0) };
     }
 
-    /// Moves a pointer by `count` values of `size` bytes, without leaving the memory it points into.
-    pub fn offset(&self, pointer: Value, size: u64, count: Value) -> Value {
+    /// Sets `size` bytes to the same value.
+    pub fn fill(&self, memory: Value, byte: Value, size: u64, align: u64) {
+        let size = self.int(self.int_type(64), size.into(), false);
+        // SAFETY: all values belong to this session, and `align` is a power of two.
+        unsafe { LLVMBuildMemSet(self.builder, memory.0, byte.0, size.0, align as u32) };
+    }
+
+    /// Moves a pointer by `count` values of `size` bytes. `exists` promises that it doesn't leave the memory it
+    /// points into.
+    pub fn offset(&self, pointer: Value, size: u64, count: Value, exists: bool) -> Value {
+        let flags = if exists { LLVMGEPFlagInBounds } else { 0 };
         // SAFETY: both values belong to this session, and LLVM only reads the list of the one index.
         Value(unsafe {
-            let bytes = self.bytes_type(size).0;
-            LLVMBuildInBoundsGEP2(self.builder, bytes, pointer.0, [count.0].as_mut_ptr(), 1, NO_NAME)
+            let (bytes, index) = (self.bytes_type(size).0, [count.0].as_mut_ptr());
+            LLVMBuildGEPWithNoWrapFlags(self.builder, bytes, pointer.0, index, 1, NO_NAME, flags)
         })
     }
 

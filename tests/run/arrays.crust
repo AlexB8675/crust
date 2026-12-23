@@ -1,0 +1,92 @@
+// stdout: 6 21 0 5 1000 40 7 3 9 2 1 12 0 77 8 3 4 |
+
+extern "C" {
+    fn putchar(c: i32) -> i32;
+}
+
+/// Prints a number and a space.
+fn show(n: i32) {
+    if n >= 10 { digits(n / 10); }
+    putchar(48 + n % 10);
+    putchar(32);
+}
+
+fn digits(n: i32) {
+    if n >= 10 { digits(n / 10); }
+    putchar(48 + n % 10);
+}
+
+struct Grid { cells: [[i32; 3]; 2], width: usize }
+
+struct Pair(i32, i32);
+
+fn sum(a: [i32; 3]) -> i32 { a[0] + a[1] + a[2] }
+
+fn doubled(of: [i32; 3]) -> [i32; 3] {
+    let mut a = of;
+    let mut i = 0;
+    while i < a.len() { a[i] *= 2; i += 1; }
+    a
+}
+
+fn swap(a: *[i32; 3], i: usize, j: usize) {
+    let old = a[i];
+    a[i] = a[j];
+    a[j] = old;
+}
+
+/// Gives an index that the compiler can't know.
+fn at(i: usize) -> usize { i }
+
+fn main() {
+    let mut a = [1, 2, 3];
+    show(sum(a));
+
+    let grid = Grid { cells: [a, [4, 5, 6]], width: 3 };
+    let mut total = 0;
+    let mut i = 0;
+    while i < grid.cells.len() * grid.width {
+        total += grid.cells[i / 3][i % 3];
+        i += 1;
+    }
+    show(total);
+
+    let mut many = [0; 1000];
+    show(many[at(999)]);
+    many[at(500)] = 5;
+    show(many[at(500)]);
+    show(many.len() as i32);
+
+    // A copy doesn't change with the original.
+    let b = a;
+    a[at(0)] = 40;
+    show(a[0] * b[0]);
+
+    a = [a[2], a[1], b[at(1)] + 5];
+    show(a[2]);
+    show(a[0]);
+    swap(&a, at(0), at(2));
+    show(a[0] + a[1]);
+
+    let none: [i32; 0] = [];
+    show(doubled([1, 1, 1])[at(1)]);
+    show((none.len() == 0) as i32);
+
+    let pairs = [Pair(1, 2), Pair(3, 4), Pair(5, 6)];
+    show(pairs[at(1)].1 * pairs[0].0 + pairs[at(2)].1 + 2);
+    let same = [Pair(0, 9); 4];
+    show(same[at(3)].0);
+    let mut nested = [[7; 5]; 6];
+    nested[at(2)][at(3)] = 70;
+    show(nested[2][3] + nested[at(3)][3]);
+
+    // The old index counts, although it changes later in the same expression.
+    let mut k = at(1);
+    let c = [5, 7, 9];
+    show(c[k] + { k = 2; 1 });
+    let flags = [true; 3];
+    show(flags[at(0)] as i32 + flags[at(2)] as i32 + 1);
+    let small = [255u8; 7];
+    show((small[at(6)] / 60) as i32);
+    putchar(124);
+}

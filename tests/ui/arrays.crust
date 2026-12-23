@@ -1,0 +1,63 @@
+// Arrays and slices that don't fit.
+
+struct Point { x: i32, y: i32 }
+
+fn length() -> usize { 3 }
+
+fn change(s: *[i32]) { s[0] = 1; }
+
+fn read(s: *const [i32]) { s[0] = 1; }
+
+fn lengths(n: usize) {
+    let a: [i32; n];
+    let b = [0; length()];
+    let c: [i32; -1];
+    let d: [i32; 2.0];
+    let e: [i32];
+    let f: [u8; 3000000000];
+}
+
+fn values() {
+    let a = [1, true, 3];
+    let b = [];
+    let c: [i32; 3] = [1, 2];
+    let d: [i32; 2] = [1, 2.5];
+    let e: [i32; 3] = 0;
+    let f = [Point { x: 1, y: 2 }, (1, 2)];
+}
+
+fn indexes(a: [i32; 3], i: i32, p: *i32, q: Point) {
+    a[i];
+    a[true];
+    a[0][1];
+    q[0];
+    i[0];
+    a[1..2];
+    &a[1..=2];
+    &p[1..];
+    &i[..];
+    let r = 1..2;
+    a[0] = 1;
+    a == a;
+    a.len;
+    a.size();
+    a.push(4);
+    a.get_unchecked();
+}
+
+fn slices(a: [i32; 3], s: *const [i32]) {
+    change(&a);
+    change(s);
+    read(&a);
+    read(a);
+    read(&[1u8, 2]);
+    let p: *const [i32] = &[1, 2, 3][1..];
+    let mut m = a;
+    change(&m);
+    change(&m[1..]);
+    s[0] = 1;
+    s as *[i32];
+    let t: *i32 = s;
+}
+
+fn main() { }

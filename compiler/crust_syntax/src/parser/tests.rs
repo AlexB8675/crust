@@ -560,3 +560,95 @@ fn deeply_nested_tuple_types_are_one_error() {
     assert_eq!(codes(&source(1_990)), []);
     assert_eq!(codes(&source(100_000)), [E0105]);
 }
+
+#[test]
+fn arrays_text_and_ranges() {
+    for (source, want) in [
+        ("[1, a + 2,]", "(array 1 (+ a 2))"),
+        ("[]", "(array)"),
+        ("[[0; 2]; n][i][0]", "(index (index (repeat (repeat 0 2) n) i) 0)"),
+        ("'a' as u32", "(as 'a' u32)"),
+        (r#""a\n\"" == s"#, r#"(== "a\n\"" s)"#),
+        (r#"puts(c"x")"#, r#"(call puts c"x")"#),
+        ("&a[1..n + 1]", "(address (index a (.. 1 (+ n 1))))"),
+        (
+            "f(&a[..], &a[..2], &a[i..])",
+            "(call f (address (index a (.. _ _))) (address (index a (.. _ 2))) (address (index a (.. i _))))",
+        ),
+        ("a..=b || c", "(..= a (or b c))"),
+        ("p as *const [u8]", "(as p *const [u8])"),
+        (r#"panic!("no")"#, r#"(panic "no")"#),
+        (r#"panic!["no",]"#, r#"(panic "no")"#),
+        (r#"a != b && !(c)"#, "(and (!= a b) (not c))"),
+    ] {
+        assert_eq!(expr(source), want, "{source}");
+    }
+    assert_eq!(
+        tree("fn f(a: [i32; 3], b: *[u8], c: *const [[*char; 2]], d: (str, [(); 0])) { }"),
+        "(fn f ((a [i32; 3]) (b *[u8]) (c *const [[*char; 2]]) (d (str [(); 0]))) (block))\n"
+    );
+    assert_eq!(tree("struct S([u8; 2 * 2]);"), "(struct S ([u8; (* 2 2)]))\n");
+}
+
+/// The `{` after a range in a condition starts the block.
+#[test]
+fn a_range_ends_before_a_block() {
+    assert_eq!(expr("if a[i..] { }"), "(if (index a (.. i _)) (block))");
+    assert_eq!(expr("while x.. { }"), "(while (.. x _) (block))");
+}
+
+#[test]
+fn mistakes_in_arrays_and_macros_are_one_error() {
+    let slice = "write `*const […]` or `*[…]` for a slice, or `[…; 3]` for an array with 3 values";
+    let values = "this can only be fixed text for now; values need formatted printing, which comes later";
+    let text = "write the message, as in `panic!(\"no space left\")`";
+    for (source, code, want) in [
+        ("fn f(a: [i32]) { }", E0100, slice),
+        ("fn f() { let a: [i32] = [1, 2]; }", E0100, slice),
+        ("fn f() { [1 2]; }", E0100, ""),
+        ("fn f() { [1; 2, 3]; }", E0100, ""),
+        ("fn f() { [1; ]; }", E0100, ""),
+        ("fn f(a: [i32; ]) { }", E0100, ""),
+        ("fn f() { let a = [1, 2; }", E0102, ""),
+        ("fn f() { a..=; }", E0100, ""),
+        ("fn f() { panic!(); }", E0100, text),
+        ("fn f() { panic!(x); }", E0100, text),
+        ("fn f() { panic!(\"{}\", 1); }", E0100, values),
+        ("fn f() { panic!(\"a\", 1); }", E0100, values),
+        ("fn f() { panic!(\"a\" b); }", E0100, ""),
+        ("fn f() { print!(\"{} § \", 1 2 ( ) ; ); }", E0204, "`panic!` is the only macro so far"),
+        ("fn f() { let x = vec![1, 2, 3] + 1; }", E0204, "`panic!` is the only macro so far"),
+        ("fn f() { a! { fn x() } }", E0204, "`panic!` is the only macro so far"),
+    ] {
+        let errors = parsed(source).errors;
+        assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+        assert_eq!((errors[0].code, errors[0].help.as_deref().unwrap_or_default()), (code, want), "{source}");
+    }
+    assert_eq!(functions("fn f() { print!(1 } fn g() { }"), ["f", "g"]);
+}
+
+/// The length of an array can be in a signature, outside of any function body.
+#[test]
+fn a_length_that_is_nested_too_deeply_is_one_error() {
+    let deep = format!("{}1{}", "(-".repeat(9_000), ")".repeat(9_000));
+    for source in [
+        format!("fn g() {{ 1; }} fn f(a: [i32; {deep}]) {{ x; }} fn h() {{ }}"),
+        format!("fn g() {{ let a: [i32; {deep}] = 1; }} fn f() {{ }} fn h() {{ }}"),
+        format!("fn g() {{ }} fn f(a: [i32; {}) {{ }} fn h() {{ }}", "(-".repeat(9_000)),
+    ] {
+        with_deep_stack(|| {
+            let errors = parsed(&source).errors;
+            assert_eq!(
+                errors.len(),
+                1,
+                "{:?}",
+                errors.iter().map(|error| &error.message).collect::<Vec<_>>()
+            );
+            assert_eq!(errors[0].code, E0105);
+        });
+    }
+    assert_eq!(
+        with_deep_stack(|| functions(&format!("fn f(a: [i32; {deep}]) {{ }} fn h() {{ }}"))),
+        ["f", "h"]
+    );
+}

@@ -123,6 +123,18 @@ pub enum TypeExpr {
         to: Box<TypeExpr>,
         span: Span,
     },
+    /// `*[T]`, or `*const [T]` if it isn't mutable.
+    Slice {
+        mutable: bool,
+        of: Box<TypeExpr>,
+        span: Span,
+    },
+    /// `[T; 3]`
+    Array {
+        of: Box<TypeExpr>,
+        len: Box<Expr>,
+        span: Span,
+    },
     Error(Span),
 }
 
@@ -133,6 +145,8 @@ impl TypeExpr {
             TypeExpr::Unit(span)
             | TypeExpr::Tuple(_, span)
             | TypeExpr::Pointer { span, .. }
+            | TypeExpr::Slice { span, .. }
+            | TypeExpr::Array { span, .. }
             | TypeExpr::Error(span) => *span,
         }
     }
@@ -185,9 +199,26 @@ pub enum ExprKind {
         suffix: Option<Symbol>,
     },
     Bool(bool),
+    Char(char),
+    Str(Symbol),
+    /// `c"text"`, without the zero byte at its end.
+    CStr(Symbol),
     Path(Path),
     /// `(a, b)`. Without values, this is `()`.
     Tuple(Vec<Expr>),
+    /// `[a, b]`
+    Array(Vec<Expr>),
+    /// `[value; len]`
+    Repeat {
+        value: Box<Expr>,
+        len: Box<Expr>,
+    },
+    /// `from..to`, or `from..=to` if it includes its end.
+    Range {
+        from: Option<Box<Expr>>,
+        to: Option<Box<Expr>>,
+        inclusive: bool,
+    },
     /// `P { x: 1 }`
     StructLiteral {
         path: Path,
@@ -252,6 +283,8 @@ pub enum ExprKind {
     Return(Option<Box<Expr>>),
     Break,
     Continue,
+    /// `panic!("text")`
+    Panic(Symbol),
     Error,
 }
 

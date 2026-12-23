@@ -1,0 +1,87 @@
+error[E0204]: there is no macro `print!`
+ --> macros.crust:4:5
+  |
+4 |     print!("a");
+  |     ^^^^^
+  |
+  = help: `panic!` is the only macro so far
+
+error[E0204]: there is no macro `println!`
+ --> macros.crust:5:5
+  |
+5 |     println!("{}", n);
+  |     ^^^^^^^
+  |
+  = help: `panic!` is the only macro so far
+
+error[E0204]: there is no macro `vec!`
+ --> macros.crust:6:13
+  |
+6 |     let v = vec![1, 2, 3];
+  |             ^^^
+  |
+  = help: `panic!` is the only macro so far
+
+error[E0204]: there is no macro `assert!`
+ --> macros.crust:7:5
+  |
+7 |     assert!(n > 0, "not positive");
+  |     ^^^^^^
+  |
+  = help: `panic!` is the only macro so far
+
+error[E0204]: there is no macro `panick!`
+ --> macros.crust:8:5
+  |
+8 |     panick!("typo");
+  |     ^^^^^^
+  |
+  = help: `panic!` is the only macro so far
+
+error[E0100]: `panic!` can't show values yet
+ --> macros.crust:9:12
+  |
+9 |     panic!("{}", n);
+  |            ^^^^
+  |
+  = help: this can only be fixed text for now; values need formatted printing, which comes later
+
+error[E0100]: `panic!` can't show values yet
+  --> macros.crust:10:12
+   |
+10 |     panic!("n is {n}");
+   |            ^^^^^^^^^^
+   |
+   = help: this can only be fixed text for now; values need formatted printing, which comes later
+
+error[E0100]: expected a text, found name `n`
+  --> macros.crust:11:12
+   |
+11 |     panic!(n);
+   |            ^
+   |
+   = help: write the message, as in `panic!("no space left")`
+
+error[E0100]: expected a text, found `)`
+  --> macros.crust:12:12
+   |
+12 |     panic!();
+   |            ^
+   |
+   = help: write the message, as in `panic!("no space left")`
+
+error[E0100]: `panic!` can't show values yet
+  --> macros.crust:13:12
+   |
+13 |     panic!("a", "b");
+   |            ^^^
+   |
+   = help: this can only be fixed text for now; values need formatted printing, which comes later
+
+error[E0200]: unknown name `panic`
+  --> macros.crust:14:5
+   |
+14 |     panic("a function");
+   |     ^^^^^ not found
+
+11 errors

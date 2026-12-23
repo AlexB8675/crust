@@ -1,0 +1,15 @@
+// exit: 101
+// stdout: before
+// stderr: panic.crust:10:52: the "end" is reached
+
+extern "C" {
+    fn puts(text: *const u8) -> i32;
+}
+
+/// `panic!` never finishes, so it fits any type.
+fn positive(n: i32) -> i32 { if n > 0 { n } else { panic!("the \"end\" is reached") } }
+
+fn main() -> i32 {
+    puts(c"before");
+    positive(3) + positive(-1)
+}

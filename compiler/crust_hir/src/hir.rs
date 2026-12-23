@@ -1,7 +1,7 @@
 //! The data structures of the HIR.
 
 use crust_resolve::{AdtId, FnId, PrimitiveType};
-use crust_source::{IdVec, Ident, Span};
+use crust_source::{IdVec, Ident, Span, Symbol};
 pub use crust_syntax::ast::{BinaryOp, Shape, UnaryOp};
 
 crust_source::define_id!(
@@ -83,6 +83,15 @@ pub enum TypeRefKind {
         mutable: bool,
         to: TypeRefId,
     },
+    /// `*[T]`, or `*const [T]`
+    Slice {
+        mutable: bool,
+        of: TypeRefId,
+    },
+    Array {
+        of: TypeRefId,
+        len: u64,
+    },
     Error,
 }
 
@@ -117,6 +126,10 @@ pub enum ExprKind {
         suffix: Option<PrimitiveType>,
     },
     Bool(bool),
+    Char(char),
+    Str(Symbol),
+    /// Text for C, without the zero byte at its end.
+    CStr(Symbol),
     Local(LocalId),
     Fn(FnId),
     /// `P::new`. Type checking finds out what it is.
@@ -133,6 +146,12 @@ pub enum ExprKind {
     },
     /// Without values, this is `()`.
     Tuple(Vec<ExprId>),
+    Array(Vec<ExprId>),
+    /// An array with the same value `len` times.
+    Repeat {
+        value: ExprId,
+        len: u64,
+    },
     Field {
         base: ExprId,
         name: Ident,
@@ -158,6 +177,13 @@ pub enum ExprKind {
     Index {
         base: ExprId,
         index: ExprId,
+    },
+    /// `&base[from..to]`: a pointer to some of the values in an array, a slice or behind a pointer, or a part of a
+    /// text. Without its ends, it starts at the first value and goes on to the last.
+    Slice {
+        base: ExprId,
+        from: Option<ExprId>,
+        to: Option<ExprId>,
     },
     Cast {
         value: ExprId,
@@ -197,6 +223,8 @@ pub enum ExprKind {
         stmts: Vec<ExprId>,
         tail: Option<ExprId>,
     },
+    /// Ends the program with a message.
+    Panic(Symbol),
     /// Stands for something that has already been reported.
     Error,
 }
@@ -229,8 +257,13 @@ impl ExprKind {
             | ExprKind::Deref(only)
             | ExprKind::Field { base: only, .. }
             | ExprKind::Cast { value: only, .. }
+            | ExprKind::Repeat { value: only, .. }
             | ExprKind::Loop { body: only } => {
                 visit(*only);
+            }
+            ExprKind::Slice { base, from, to } => {
+                visit(*base);
+                from.iter().chain(to).copied().for_each(visit);
             }
             // The right side of an assignment comes before the place.
             ExprKind::Binary { left: first, right: second, .. }
@@ -253,16 +286,20 @@ impl ExprKind {
                 optional.iter().copied().for_each(visit);
             }
             ExprKind::Construct { fields, .. } => fields.iter().for_each(|(_, value)| visit(*value)),
-            ExprKind::Tuple(values) => values.iter().copied().for_each(visit),
+            ExprKind::Tuple(values) | ExprKind::Array(values) => values.iter().copied().for_each(visit),
             ExprKind::Block { stmts, tail } => stmts.iter().chain(tail).copied().for_each(visit),
             ExprKind::Int { .. }
             | ExprKind::Float { .. }
             | ExprKind::Bool(_)
+            | ExprKind::Char(_)
+            | ExprKind::Str(_)
+            | ExprKind::CStr(_)
             | ExprKind::Local(_)
             | ExprKind::Fn(_)
             | ExprKind::TypeMember { .. }
             | ExprKind::Break
             | ExprKind::Continue
+            | ExprKind::Panic(_)
             | ExprKind::Error => {}
         }
     }

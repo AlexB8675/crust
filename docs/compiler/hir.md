@@ -33,12 +33,16 @@ Statements are expressions too: a `let` is `ExprKind::Let`, and a `;` moves an e
 | `P { x }` | `P { x: x }` |
 | `Self` | the struct of the `impl` block |
 | `*const self` | a parameter called `self` with the type `*const Self` |
+| `&a[1..3]` | `Slice`, with the array and both ends. A missing end stays missing. |
+| `[0; 1000]` | `Repeat`, with the length as a number |
 
 It also reports mistakes that need no types:
 
 - `break` or `continue` outside the body of a loop (E0203). A `break` in the condition of a `while` belongs to
   no loop.
 - Assigning to something other than a place (E0100). A place is a variable, `*p`, `p[i]` or `a.b`.
+- A range anywhere but in `&a[1..3]` (E0100). `a[1..3]` alone would be several values without a fixed size.
+- An array length that isn't a whole number, written out (E0310).
 - A struct literal with a field that is missing or given twice (E0314) or that doesn't exist (E0311), and a
   tuple struct with the wrong number of values (E0301).
 

@@ -6,7 +6,7 @@
 use std::fmt::Write;
 
 use crust_resolve::{AdtId, PrimitiveType};
-use crust_source::{Id, Interner};
+use crust_source::{Id, Interner, Symbol};
 use rustc_hash::FxHashMap;
 
 use crate::hir::*;
@@ -101,6 +101,10 @@ impl Program {
             TypeRefKind::Pointer { mutable, to } => {
                 format!("*{}{}", if *mutable { "" } else { "const " }, self.type_name(*to, names))
             }
+            TypeRefKind::Slice { mutable, of } => {
+                format!("*{}[{}]", if *mutable { "" } else { "const " }, self.type_name(*of, names))
+            }
+            TypeRefKind::Array { of, len } => format!("[{}; {len}]", self.type_name(*of, names)),
             TypeRefKind::Error => "error".into(),
         }
     }
@@ -151,6 +155,9 @@ impl Printer<'_> {
             }
             ExprKind::Float { value, suffix } => self.number(format_args!("{:?}", value.as_f64), *suffix),
             ExprKind::Bool(value) => self.text(if *value { "true" } else { "false" }),
+            ExprKind::Char(value) => self.text(&format!("{value:?}")),
+            ExprKind::Str(text) => self.quoted("", *text),
+            ExprKind::CStr(text) => self.quoted("c", *text),
             ExprKind::Local(id) => self.local(*id),
             ExprKind::Fn(id) => {
                 let name = self.program.function_name(&self.program.fns[*id], self.names);
@@ -168,6 +175,16 @@ impl Printer<'_> {
                     self.out.pop();
                     self.text(",)");
                 }
+            }
+            ExprKind::Array(values) => {
+                self.text("[");
+                self.separated(values.iter().copied());
+                self.text("]");
+            }
+            ExprKind::Repeat { value, len } => {
+                self.text("[");
+                self.expr(*value, 0);
+                self.text(&format!("; {len}]"));
             }
             ExprKind::Field { base, name } => {
                 self.expr(*base, CALL);
@@ -196,6 +213,15 @@ impl Printer<'_> {
                 self.expr(*base, CALL);
                 self.text("[");
                 self.expr(*index, 0);
+                self.text("]");
+            }
+            ExprKind::Slice { base, from, to } => {
+                self.text("&");
+                self.expr(*base, CALL);
+                self.text("[");
+                from.iter().for_each(|from| self.expr(*from, 1));
+                self.text("..");
+                to.iter().for_each(|to| self.expr(*to, 1));
                 self.text("]");
             }
             ExprKind::Binary { op, left, right } => {
@@ -261,6 +287,11 @@ impl Printer<'_> {
                 self.expr(*value, 0);
             }
             ExprKind::Block { stmts, tail } => self.block(stmts, *tail),
+            ExprKind::Panic(text) => {
+                self.text("panic!(");
+                self.quoted("", *text);
+                self.text(")");
+            }
             ExprKind::Error => self.text("error"),
         }
     }
@@ -272,11 +303,21 @@ impl Printer<'_> {
     /// Prints values in parentheses.
     fn list(&mut self, values: impl Iterator<Item = ExprId>) {
         self.text("(");
+        self.separated(values);
+        self.text(")");
+    }
+
+    fn separated(&mut self, values: impl Iterator<Item = ExprId>) {
         for (index, value) in values.enumerate() {
             self.text(if index == 0 { "" } else { ", " });
             self.expr(value, 0);
         }
-        self.text(")");
+    }
+
+    /// Prints text in quotes, with escapes.
+    fn quoted(&mut self, prefix: &str, text: Symbol) {
+        let text = self.names.get(text);
+        write!(self.out, "{prefix}{text:?}").expect("writing to a string can't fail");
     }
 
     fn construct(&mut self, adt: AdtId, variant: u32, fields: &[(u32, ExprId)]) {
@@ -358,7 +399,9 @@ fn precedence(kind: &ExprKind) -> u8 {
         | ExprKind::Block { .. } => 0,
         ExprKind::Binary { op, .. } => op.precedence(),
         ExprKind::Cast { .. } => CAST,
-        ExprKind::Unary { .. } | ExprKind::AddressOf(_) | ExprKind::Deref(_) => UNARY,
+        ExprKind::Unary { .. } | ExprKind::AddressOf(_) | ExprKind::Slice { .. } | ExprKind::Deref(_) => {
+            UNARY
+        }
         ExprKind::Call { .. }
         | ExprKind::MethodCall { .. }
         | ExprKind::Field { .. }
@@ -366,13 +409,19 @@ fn precedence(kind: &ExprKind) -> u8 {
         ExprKind::Int { .. }
         | ExprKind::Float { .. }
         | ExprKind::Bool(_)
+        | ExprKind::Char(_)
+        | ExprKind::Str(_)
+        | ExprKind::CStr(_)
         | ExprKind::Local(_)
         | ExprKind::Fn(_)
         | ExprKind::TypeMember { .. }
         | ExprKind::Construct { .. }
         | ExprKind::Tuple(_)
+        | ExprKind::Array(_)
+        | ExprKind::Repeat { .. }
         | ExprKind::Break
         | ExprKind::Continue
+        | ExprKind::Panic(_)
         | ExprKind::Error => ATOM,
     }
 }

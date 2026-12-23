@@ -4,15 +4,17 @@ use crust_hir::{BinaryOp, ExprId, ExprKind, LocalId};
 
 use crate::check::{Because, Checker, Expected, Needs};
 use crate::infer::{Kind, Look};
+use crate::members::{Builtin, Member};
 use crate::types::{IntType, MAX_TYPE_DEPTH, Type, TypeId, TypeStore};
 
 /// How an expression gets to the memory it stands for.
 pub(crate) enum Access {
     Variable(LocalId),
-    /// Through `pointer`, or through the last of several pointers that start there. It points to a `to`.
+    /// Through the pointer or slice `pointer`, or through the last of several that start there, whose type is
+    /// `last`.
     Pointer {
         pointer: ExprId,
-        to: TypeId,
+        last: TypeId,
         mutable: bool,
     },
     /// It is a calculated value, which only lives until its statement ends.
@@ -23,9 +25,8 @@ impl Checker<'_> {
     pub fn access(&mut self, place: ExprId) -> Access {
         match self.body.exprs[place].kind {
             ExprKind::Local(local) => Access::Variable(local),
-            ExprKind::Deref(pointer) | ExprKind::Index { base: pointer, .. } => {
-                self.access_through(pointer, 1)
-            }
+            ExprKind::Deref(pointer) => self.access_through(pointer, 1),
+            ExprKind::Index { base, .. } => self.access_to_values(base),
             ExprKind::Field { base, .. } => {
                 let derefs = self.adjustments.get(&base).map_or(0, |adjustment| adjustment.derefs);
                 self.access_through(base, derefs)
@@ -39,13 +40,33 @@ impl Checker<'_> {
         if derefs == 0 {
             return self.access(base);
         }
-        let mut last = (self.type_of(base), true);
-        for _ in 0..derefs {
-            // After an error the type isn't a pointer, and nothing more should be reported.
-            last = self.pointer(last.0).unwrap_or((TypeId::ERROR, true));
+        let mut last = self.type_of(base);
+        for _ in 1..derefs {
+            last = self.pointer(last).map_or(TypeId::ERROR, |(to, _)| to);
         }
-        let (to, mutable) = last;
-        Access::Pointer { pointer: base, to, mutable }
+        let mutable = match self.infer.look(last) {
+            Look::Known(Type::Pointer { mutable, .. } | Type::Slice { mutable, .. }) => mutable,
+            // This is an error, and nothing more should be reported.
+            _ => true,
+        };
+        Access::Pointer { pointer: base, last, mutable }
+    }
+
+    /// How to get to the values that `base[…]` stands for.
+    pub fn access_to_values(&mut self, base: ExprId) -> Access {
+        match self.infer.look(self.type_of(base)) {
+            Look::Known(Type::Array { .. }) => self.access(base),
+            _ => self.access_through(base, 1),
+        }
+    }
+
+    /// Whether an address that is taken there can be used for changes.
+    pub fn is_mutable(&self, access: Access) -> bool {
+        match access {
+            Access::Variable(local) => self.body.locals[local].mutable,
+            Access::Pointer { mutable, .. } => mutable,
+            Access::Temporary => false,
+        }
     }
 
     /// Reports a place that is assigned to but can't change. Whole variables are left to a later stage, which
@@ -56,8 +77,8 @@ impl Checker<'_> {
         }
         let is_variable = matches!(self.body.exprs[place].kind, ExprKind::Local(_));
         match self.access(place) {
-            Access::Pointer { pointer, to, mutable: false } => {
-                self.changed_through_const(place, "changed here".into(), pointer, to);
+            Access::Pointer { pointer, last, mutable: false } => {
+                self.changed_through_const(place, "changed here".into(), pointer, last);
             }
             Access::Variable(local) if !is_variable && !self.body.locals[local].mutable => {
                 self.change_of_immutable(place, "changed here".into(), local);
@@ -67,18 +88,15 @@ impl Checker<'_> {
         }
     }
 
-    pub fn address_of(&mut self, id: ExprId, place: ExprId) -> TypeId {
-        let to = self.expr(place, None);
+    pub fn address_of(&mut self, id: ExprId, place: ExprId, expected: Option<Expected>) -> TypeId {
+        let to = self.addressed(place, expected);
         // With the known type instead of a variable, its depth is known too.
         let to = self.infer.shallow(to);
         if to == TypeId::NEVER || to == TypeId::ERROR {
             return to;
         }
-        let mutable = match self.access(place) {
-            Access::Variable(local) => self.body.locals[local].mutable,
-            Access::Pointer { mutable, .. } => mutable,
-            Access::Temporary => false,
-        };
+        let access = self.access(place);
+        let mutable = self.is_mutable(access);
         self.nested_type(id, Type::Pointer { to, mutable })
     }
 
@@ -96,13 +114,17 @@ impl Checker<'_> {
     /// a `let`, an assignment or a `return` keeps, or a part of it.
     pub fn check_kept_addresses(&mut self, id: ExprId) {
         match self.body.exprs[id].kind {
-            ExprKind::AddressOf(place) => {
-                let is_known = !matches!(self.type_of(id), TypeId::ERROR | TypeId::NEVER);
-                if is_known && matches!(self.access(place), Access::Temporary) {
-                    self.address_of_temporary(id);
-                }
+            ExprKind::AddressOf(place) => self.check_kept_address(id, place),
+            ExprKind::Slice { base, .. } => self.check_kept_values(id, base),
+            ExprKind::MethodCall { base, .. }
+                if let Some(Member::Builtin(Builtin::AsPtr | Builtin::GetUnchecked)) =
+                    self.members_used.get(&id) =>
+            {
+                self.check_kept_values(id, base);
             }
-            ExprKind::Block { tail: Some(value), .. } | ExprKind::Cast { value, .. } => {
+            ExprKind::Block { tail: Some(value), .. }
+            | ExprKind::Cast { value, .. }
+            | ExprKind::Repeat { value, .. } => {
                 self.check_kept_addresses(value);
             }
             // The distance between two pointers isn't an address.
@@ -115,7 +137,9 @@ impl Checker<'_> {
                 self.check_kept_addresses(then);
                 self.check_kept_addresses(otherwise);
             }
-            ExprKind::Tuple(ref values) => values.iter().for_each(|value| self.check_kept_addresses(*value)),
+            ExprKind::Tuple(ref values) | ExprKind::Array(ref values) => {
+                values.iter().for_each(|value| self.check_kept_addresses(*value));
+            }
             ExprKind::Construct { ref fields, .. } => {
                 fields.iter().for_each(|(_, value)| self.check_kept_addresses(*value));
             }
@@ -123,8 +147,25 @@ impl Checker<'_> {
         }
     }
 
-    /// Finds what `pointer` points to, for `*pointer` and `pointer[…]`.
-    pub fn target(&mut self, op: &'static str, pointer: ExprId) -> TypeId {
+    /// Checks an expression that gives the address of `place`.
+    fn check_kept_address(&mut self, id: ExprId, place: ExprId) {
+        let is_known = !matches!(self.type_of(id), TypeId::ERROR | TypeId::NEVER);
+        if is_known && matches!(self.access(place), Access::Temporary) {
+            self.address_of_temporary(id);
+        }
+    }
+
+    /// Checks an expression that gives the address of the values in `base`.
+    fn check_kept_values(&mut self, id: ExprId, base: ExprId) {
+        match self.infer.look(self.type_of(base)) {
+            Look::Known(Type::Array { .. }) => self.check_kept_address(id, base),
+            // The address comes from this pointer or slice.
+            _ => self.check_kept_addresses(base),
+        }
+    }
+
+    /// Finds what `pointer` points to, for `*pointer`.
+    pub fn target(&mut self, pointer: ExprId) -> TypeId {
         let ty = self.expr(pointer, None);
         match self.infer.look(ty) {
             Look::Known(Type::Pointer { to, .. }) => to,
@@ -135,7 +176,7 @@ impl Checker<'_> {
                 TypeId::ERROR
             }
             _ => {
-                self.wrong_operand(op, Needs::Pointer, ty, pointer);
+                self.wrong_operand("*", Needs::Pointer, ty, pointer);
                 TypeId::ERROR
             }
         }

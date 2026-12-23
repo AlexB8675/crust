@@ -4,7 +4,7 @@
 
 use crust_hir::{BinaryOp, UnaryOp};
 use crust_mir::{
-    BlockId, Body, Operand, PanicKind, Rvalue, Slot, Statement, StatementKind, Terminator, TerminatorKind,
+    BlockId, Body, Operand, PanicMessage, Rvalue, Slot, Statement, StatementKind, Terminator, TerminatorKind,
 };
 use crust_resolve::FnId;
 use crust_source::{Id, IdVec, Span};
@@ -14,6 +14,7 @@ use llvm_sys::{LLVMIntPredicate, LLVMOpcode, LLVMRealPredicate};
 use crate::Module;
 use crate::llvm::{Block, Function, Session, Value};
 use crate::memory::{Loaded, allocate, scalar_type};
+use crate::runtime::RuntimeFunction;
 
 /// Writes the body of a function that has been declared.
 pub fn define(module: &mut Module, id: FnId, body: &Body) {
@@ -29,7 +30,8 @@ pub fn define(module: &mut Module, id: FnId, body: &Body) {
         let has_memory = match layout.value {
             // The caller provides the memory for the return value and the parameters.
             ValueKind::Memory => slot.index() > body.param_count as usize,
-            ValueKind::Nothing => decl.address_taken,
+            // An empty array can still be indexed. The check before that ends the program.
+            ValueKind::Nothing => decl.address_taken || !matches!(decl.ty, TypeId::UNIT | TypeId::NEVER),
             ValueKind::Scalar(_) | ValueKind::Pair(..) => true,
         };
         has_memory.then(|| allocate(session, layout))
@@ -108,8 +110,28 @@ impl FunctionGenerator<'_, '_> {
             }
             Operand::Float(value, ty) => self.session.float(self.llvm_type(*ty), *value),
             Operand::Bool(value) => self.session.int(self.session.int_type(1), i128::from(*value), false),
+            Operand::Char(value) => {
+                self.session.int(self.session.int_type(32), u32::from(*value).into(), false)
+            }
+            Operand::Str(text) => {
+                let text = self.module.input.names.get(*text);
+                return Loaded::Two(self.session.text(text), self.length(text.len()));
+            }
+            Operand::CStr(text, _) => self.session.text(&format!("{}\0", self.module.input.names.get(*text))),
         };
         Loaded::One(constant)
+    }
+
+    fn length(&self, length: usize) -> Value {
+        self.session.int(self.session.int_type(64), length as i128, false)
+    }
+
+    /// The pointer and the length of a slice or a text.
+    fn slice(&self, operand: &Operand) -> (Value, Value) {
+        match self.operand(operand) {
+            Loaded::Two(pointer, length) => (pointer, length),
+            _ => unreachable!("a slice has two parts"),
+        }
     }
 
     /// The value of an operand that is known to be a number, a `bool` or a pointer.
@@ -120,14 +142,20 @@ impl FunctionGenerator<'_, '_> {
         }
     }
 
-    fn statement(&self, statement: &Statement) {
-        if let StatementKind::Assign { target, value } = &statement.kind {
-            let value = self.rvalue(value);
-            self.store(*target, value);
+    fn statement(&mut self, statement: &Statement) {
+        match &statement.kind {
+            StatementKind::Assign { target, value: Rvalue::Repeat(value, len) } => {
+                self.fill(*target, value, *len);
+            }
+            StatementKind::Assign { target, value } => {
+                let value = self.rvalue(value);
+                self.store(*target, value);
+            }
+            StatementKind::Declare(_) | StatementKind::Read(_) | StatementKind::Change(_) => {}
         }
     }
 
-    fn rvalue(&self, value: &Rvalue) -> Loaded {
+    fn rvalue(&mut self, value: &Rvalue) -> Loaded {
         Loaded::One(match value {
             Rvalue::Use(operand) => return self.operand(operand),
             Rvalue::Unary(op, operand) => {
@@ -140,12 +168,28 @@ impl FunctionGenerator<'_, '_> {
             }
             Rvalue::Binary(op, left, right) => self.binary(*op, left, right),
             Rvalue::Overflows(op, left, right) => self.overflows(*op, left, right),
+            // A text is stored like the slice of its bytes.
+            Rvalue::Cast(operand, to) if matches!(self.layout(*to).value, ValueKind::Pair(..)) => {
+                return self.operand(operand);
+            }
             Rvalue::Cast(operand, to) => self.cast(operand, *to),
             Rvalue::AddressOf(place) => {
                 self.address(*place, false).expect("a slot whose address is taken has one")
             }
             Rvalue::Offset { pointer, by } => self.offset(pointer, by),
             Rvalue::Distance(left, right) => self.distance(left, right),
+            Rvalue::Slice { pointer, len } => return Loaded::Two(self.scalar(pointer), self.scalar(len)),
+            Rvalue::Len(slice) => self.slice(slice).1,
+            Rvalue::Pointer(slice) => self.slice(slice).0,
+            Rvalue::Repeat(..) => unreachable!("arrays are written straight to their place"),
+            Rvalue::TextEqual(left, right) => {
+                let ((left, left_length), (right, right_length)) = (self.slice(left), self.slice(right));
+                self.call_runtime(RuntimeFunction::TextEqual, &[left, left_length, right, right_length])
+            }
+            Rvalue::IsCharStart { text, at } => {
+                let ((text, length), at) = (self.slice(text), self.scalar(at));
+                self.call_runtime(RuntimeFunction::IsCharStart, &[text, length, at])
+            }
         })
     }
 
@@ -220,6 +264,7 @@ impl FunctionGenerator<'_, '_> {
         let bits = |ty| match ty {
             Type::Int(ty) => ty.bits(),
             Type::Float(ty) => ty.bits(),
+            Type::Char => 32,
             _ => 1,
         };
         let opcode = match (Kind::of(from), Kind::of(to)) {
@@ -260,21 +305,43 @@ impl FunctionGenerator<'_, '_> {
                 let (if_true, if_false) = if *expected { (next, failed) } else { (failed, next) };
                 self.session.branch(cond, if_true, if_false);
                 self.session.continue_in(failed);
-                self.panic(*panic, terminator.span);
+                self.panic(panic.message(), terminator.span);
             }
             TerminatorKind::Return => self.return_result(),
+            TerminatorKind::Panic(message) => {
+                let message = self.module.input.names.get(*message);
+                self.panic(PanicMessage::Text(message), terminator.span);
+            }
             TerminatorKind::Unreachable => self.session.unreachable(),
         }
     }
 
+    fn call_runtime(&mut self, function: RuntimeFunction, args: &[Value]) -> Value {
+        self.session.call(self.module.runtime.get(self.session, function), args)
+    }
+
     /// Ends the program with a message that says where it happened.
-    fn panic(&mut self, panic: PanicKind, span: Span) {
+    fn panic(&mut self, message: PanicMessage, span: Span) {
         let sources = self.module.input.sources;
         let (path, at) = (sources.display_path(span.file), sources.location(span.file, span.start));
-        let text = format!("panic at {path}:{}:{}: {}\n", at.line, at.column, panic.message());
-        let length = self.session.int(self.session.int_type(64), text.len() as i128, false);
-        let function = self.module.panic();
-        self.session.call(function, &[self.session.text(&text), length]);
+        let start = format!("panic at {path}:{}:{}: ", at.line, at.column);
+        match message {
+            PanicMessage::Text(message) => {
+                let text = format!("{start}{message}\n");
+                let args = [self.session.text(&text), self.length(text.len())];
+                self.call_runtime(RuntimeFunction::Panic, &args);
+            }
+            PanicMessage::Numbers([first, second, third], [first_number, second_number]) => {
+                let parts = [start + first, second.into(), format!("{third}\n")];
+                let [first, second, third] = parts.each_ref().map(|part| self.length(part.len()));
+                let (first_number, second_number) = (self.scalar(&first_number), self.scalar(&second_number));
+                let text = self.session.text(&parts.concat());
+                self.call_runtime(
+                    RuntimeFunction::PanicNumbers,
+                    &[text, first, first_number, second, second_number, third],
+                );
+            }
+        }
         self.session.unreachable();
     }
 }

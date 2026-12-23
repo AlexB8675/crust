@@ -27,6 +27,8 @@ error[E0202]: unknown type `string`
   |
 2 |     let x: string = 1;
   |            ^^^^^^ not found
+  |
+  = help: did you mean `str`?
 
 error[E0202]: unknown type `i23`
  --> unknown_types.crust:3:10

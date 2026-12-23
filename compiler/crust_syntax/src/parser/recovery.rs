@@ -211,7 +211,7 @@ fn match_brackets(tokens: &[Token]) -> Vec<Option<usize>> {
     partners
 }
 
-fn is_opening(kind: TokenKind) -> bool {
+pub(super) fn is_opening(kind: TokenKind) -> bool {
     matches!(kind, TokenKind::LeftParen | TokenKind::LeftBrace | TokenKind::LeftBracket)
 }
 

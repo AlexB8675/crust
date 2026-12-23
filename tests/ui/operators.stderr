@@ -44,7 +44,7 @@ error[E0305]: `<` doesn't work on `bool`
 8 |     yes < false;
   |     ^^^ this is `bool`
   |
-  = help: `<` works on numbers and pointers
+  = help: `<` works on numbers, characters and pointers
 
 error[E0305]: `<<` doesn't work on `f64`
  --> operators.crust:9:5

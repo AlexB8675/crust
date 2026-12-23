@@ -12,7 +12,9 @@ pub fn verify(program: &Program) -> Result<(), String> {
             TypeRefKind::Tuple(parts) if parts.is_empty() => {
                 return Err(format!("type {} is a tuple without values", id.index()));
             }
-            TypeRefKind::Pointer { to, .. } => std::slice::from_ref(to),
+            TypeRefKind::Pointer { to: part, .. }
+            | TypeRefKind::Slice { of: part, .. }
+            | TypeRefKind::Array { of: part, .. } => std::slice::from_ref(part),
             TypeRefKind::Tuple(parts) => parts,
             TypeRefKind::Adt(adt) => {
                 adt_exists(program, *adt)?;

@@ -13,7 +13,7 @@ uses LLVM.
 | `function.rs` | The body of one function. |
 | `calls.rs` | How functions get their arguments and return their results. |
 | `memory.rs` | Reading and writing places, and addresses. |
-| `runtime.rs` | `crust_rt.panic`, and the C function `main` where the program starts. |
+| `runtime.rs` | The functions `crust_rt.…`, and the C function `main` where the program starts. What depends on the operating system is only here. |
 | `llvm.rs` | A small layer over LLVM's C interface. It is the only file with `unsafe` code. |
 | `build.rs` | Finds LLVM: in `CRUST_LLVM_DIR`, or else through the `PATH` folder that holds `LLVM-C.dll`. |
 
@@ -22,10 +22,15 @@ uses LLVM.
 | MIR | LLVM |
 |---|---|
 | Slot | An `alloca` at the start of the function. LLVM turns them into registers. A struct or tuple is just a number of bytes there, such as `[24 x i8]`. |
-| `_1.2` | The address of `_1` and the distance from the layout. |
+| `_1.2`, `_1[2]` | The address of `_1` and the distance from the layout. |
+| `_1[_2]` | `getelementptr`, which counts in bytes times the size of a value. |
+| `str`, slices | Two values: a `ptr` and an `i64`. |
+| `"text"`, `c"text"` | The address of a constant, and the length. Only the second ends with a zero byte. |
+| `[x; n]` | `llvm.memset` if all bytes are the same, as in `[0; 1000]`. Otherwise a loop. |
+| `text_equal(a, b)` | `crust_rt.text_equal`, which compares the lengths and then calls C's `memcmp`. |
 | Block | A block with the same name. A block `start` before them reserves the slots. |
 | `bool` | `i1` while it is computed, one byte in memory. |
-| `()`, empty structs | Nothing. They are not passed to functions, and have a slot only if their address is taken. |
+| `()`, empty structs | Nothing. They are not passed to functions. |
 | `offset(p, n)` | `getelementptr inbounds`, which counts in bytes times the size of a value. |
 | `distance(p, q)` | The difference of the two addresses, divided by the size of a value. |
 | Pointers to `usize` and back | `ptrtoint` and `inttoptr`. |
@@ -57,9 +62,20 @@ names.
 **C functions** follow the Windows x64 rules. For the types of this milestone, only `bool` needs care: it is
 passed as a whole byte that is 0 or 1.
 
-**Panics.** `crust_rt.panic` writes the message to the standard error stream and calls C's `exit(101)`, which
-also prints whatever the program still had buffered. It is marked `cold` and `noinline`, so LLVM moves the
-calls out of the way of the normal path. It is left out when nothing can panic.
+**The runtime.** Each of its functions is only in programs that need it.
+
+| Function | What it does |
+|---|---|
+| `crust_rt.panic(text, length)` | Writes the message to the standard error stream and calls C's `exit(101)`, which also prints whatever the program still had buffered. |
+| `crust_rt.panic_numbers(text, length, number, length, number, length)` | The same with two numbers in the message, as in `index 5 is out of bounds for length 3`. The text has the three parts around them. |
+| `crust_rt.text_equal(text, length, text, length)` | Whether two texts have the same bytes. |
+| `crust_rt.is_char_start(text, length, at)` | Whether a character starts at this byte, or the text ends there. |
+
+The two that end the program are marked `cold` and `noinline`, so LLVM moves the calls out of the way of the normal
+path.
+
+**Bounds checks** compare unsigned numbers. In a loop such as `while i < s.len() { … s[i] … }` LLVM sees that they
+always hold, removes them, and then vectorizes the loop.
 
 **Promises to LLVM.** Parameters and results of Crust functions are marked `noundef`, since they always have a
 value, and pointers also `nonnull`. Pointers to the memory of an argument or a result are also `noalias`,

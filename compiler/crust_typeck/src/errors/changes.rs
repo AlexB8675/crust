@@ -5,7 +5,7 @@ use crust_hir::{ExprId, ExprKind, LocalId};
 use crust_source::{Id, Ident, Interner, Span, Symbol};
 
 use crate::check::Checker;
-use crate::types::TypeId;
+use crate::types::{Type, TypeId, TypeStore};
 
 /// Reports a change of a variable without `mut`. The check for initialization uses this too.
 pub fn change_of_immutable(
@@ -67,12 +67,20 @@ impl Checker<'_> {
         self.out.push(change_of_immutable(message, self.span(at), label, variable, kind, self.names));
     }
 
-    /// Reports a change of a value of type `to` that is reached through `pointer`.
-    pub fn changed_through_const(&mut self, at: ExprId, label: String, pointer: ExprId, to: TypeId) {
-        let (ty, to) = (self.name_of(self.type_of(pointer)), self.name_of(to));
+    /// Reports a change through `pointer`, or through the last of several pointers that start there, whose type
+    /// is `last`.
+    pub fn changed_through_const(&mut self, at: ExprId, label: String, pointer: ExprId, last: TypeId) {
+        let last = self.infer.shallow(last);
+        let needed = match self.infer.types.get(last) {
+            Type::Pointer { to, .. } => Type::Pointer { to, mutable: true },
+            Type::Slice { of, .. } => Type::Slice { of, mutable: true },
+            other => other,
+        };
+        let needed = self.infer.types.intern(needed);
+        let (ty, needed) = (self.name_of(self.type_of(pointer)), self.name_of(needed));
         let message = "this can't be changed through a `*const` pointer";
         let mut diagnostic = Diagnostic::error(Code::E0315, self.span(at), message).label(label);
-        diagnostic.help = Some(format!("only a `*{to}` can change what it points to"));
+        diagnostic.help = Some(format!("only a `{needed}` can change what it points to"));
         if let ExprKind::Local(local) = self.body.exprs[pointer].kind {
             let name = self.body.locals[local].name;
             diagnostic = diagnostic.also(name.span, format!("`{}` is `{ty}`", self.names.get(name.name)));

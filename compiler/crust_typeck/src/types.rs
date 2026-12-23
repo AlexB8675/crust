@@ -186,6 +186,8 @@ impl From<PrimitiveType> for TypeId {
             PrimitiveType::F32 => TypeId::F32,
             PrimitiveType::F64 => TypeId::F64,
             PrimitiveType::Bool => TypeId::BOOL,
+            PrimitiveType::Char => TypeId::CHAR,
+            PrimitiveType::Str => TypeId::STR,
         }
     }
 }
@@ -200,6 +202,10 @@ pub(crate) fn written_type(program: &Program, id: TypeRefId, types: &mut impl Ty
         TypeRefKind::Pointer { mutable, to } => {
             Type::Pointer { to: written_type(program, *to, types), mutable: *mutable }
         }
+        TypeRefKind::Slice { mutable, of } => {
+            Type::Slice { of: written_type(program, *of, types), mutable: *mutable }
+        }
+        TypeRefKind::Array { of, len } => Type::Array { of: written_type(program, *of, types), len: *len },
         TypeRefKind::Tuple(parts) => {
             let parts: Vec<_> = parts.iter().map(|part| written_type(program, *part, types)).collect();
             Type::Tuple(types.intern_list(&parts))
@@ -338,7 +344,16 @@ pub(crate) struct Table {
     pub list_ids: FxHashMap<Box<[TypeId]>, ListId>,
 }
 
-/// Every type of the program, stored once each.
+/// The type of a pointer to the first value of a slice, or to the first byte of a text.
+fn start_of(slice: Type) -> Option<Type> {
+    match slice {
+        Type::Slice { of, mutable } => Some(Type::Pointer { to: of, mutable }),
+        Type::Str => Some(Type::Pointer { to: TypeId::U8, mutable: false }),
+        _ => None,
+    }
+}
+
+/// Every type of the program, stored once each. With each slice, there is also the pointer to its first value.
 pub struct Types {
     pub(crate) table: Table,
     pub(crate) adts: IdVec<AdtId, Adt>,
@@ -347,9 +362,12 @@ pub struct Types {
 impl Default for Types {
     fn default() -> Self {
         let mut types = Self { table: Table::default(), adts: IdVec::new() };
-        for ty in KNOWN {
-            types.intern(*ty);
+        // Those that belong to others come after all that have a fixed id.
+        for (index, ty) in KNOWN.iter().enumerate() {
+            types.add(*ty);
+            debug_assert_eq!(types.table.types.len(), index + 1);
         }
+        types.intern(start_of(Type::Str).expect("a text has one"));
         types
     }
 }
@@ -373,9 +391,24 @@ impl Types {
         self.table.type_ids[&Type::Adt(id)]
     }
 
+    /// The type of a pointer to the first value of a slice, or to the first byte of a text.
+    pub fn pointer_in(&self, slice: TypeId) -> TypeId {
+        let pointer = start_of(self.get(slice)).expect("only slices and text have one");
+        self.table.type_ids[&pointer]
+    }
+
     /// The type as it is written in the source.
     pub fn name(&self, id: TypeId, names: &Interner) -> String {
         type_name(self, id, &|id| id, names)
+    }
+
+    fn add(&mut self, ty: Type) -> TypeId {
+        let depth = self.new_depth(ty);
+        let id = TypeId::from_index(self.table.types.len());
+        self.table.types.push(ty);
+        self.table.depths.push(depth);
+        self.table.type_ids.insert(ty, id);
+        id
     }
 
     /// Takes in the types that an overlay has added. Types with variables in them are left behind.
@@ -394,11 +427,10 @@ impl TypeStore for Types {
         if let Some(id) = self.table.type_ids.get(&ty) {
             return *id;
         }
-        let depth = self.new_depth(ty);
-        let id = TypeId::from_index(self.table.types.len());
-        self.table.types.push(ty);
-        self.table.depths.push(depth);
-        self.table.type_ids.insert(ty, id);
+        let id = self.add(ty);
+        if let Some(pointer) = start_of(ty) {
+            self.intern(pointer);
+        }
         id
     }
 
@@ -446,6 +478,17 @@ mod tests {
         assert_eq!(types.intern(Type::Pointer { to: TypeId::U8, mutable: true }), to_u8);
         assert_ne!(types.intern(Type::Pointer { to: TypeId::U8, mutable: false }), to_u8);
         assert_eq!(types.intern_list(&[TypeId::U8, to_u8]), types.intern_list(&[TypeId::U8, to_u8]));
+    }
+
+    #[test]
+    fn every_slice_has_the_type_of_a_pointer_to_its_start() {
+        let mut types = Types::default();
+        for (of, mutable) in [(TypeId::I32, true), (TypeId::I32, false), (TypeId::STR, true)] {
+            let slice = types.intern(Type::Slice { of, mutable });
+            assert_eq!(types.get(types.pointer_in(slice)), Type::Pointer { to: of, mutable });
+        }
+        let in_text = types.pointer_in(TypeId::STR);
+        assert_eq!(types.get(in_text), Type::Pointer { to: TypeId::U8, mutable: false });
     }
 
     #[test]

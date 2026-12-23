@@ -1,0 +1,54 @@
+// stdout: hello
+// stdout: crust
+// stdout: 6 1 0 0 1 1 1 2 104 é😀 6 1 0 |
+
+extern "C" {
+    fn putchar(c: i32) -> i32;
+    fn puts(text: *const u8) -> i32;
+}
+
+fn print(text: str) {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() { putchar(bytes[i] as i32); i += 1; }
+}
+
+/// Prints a number and a space.
+fn show(n: i32) {
+    if n >= 10 { digits(n / 10); }
+    putchar(48 + n % 10);
+    putchar(32);
+}
+
+fn digits(n: i32) {
+    if n >= 10 { digits(n / 10); }
+    putchar(48 + n % 10);
+}
+
+fn word(formal: bool) -> str { if formal { "good day" } else { "hi" } }
+
+fn is_digit(c: char) -> bool { c >= '0' && c <= '9' }
+
+fn main() {
+    puts(c"hello");
+    print("crust\n");
+
+    let mixed = "é😀";
+    show(mixed.len() as i32);
+    show(("ab" == "ab") as i32);
+    show(("ab" == "abc") as i32);
+    show((&"xaby"[1..3] != "ab") as i32);
+    show(("" == &mixed[6..]) as i32);
+    show((&mixed[..2] == "é") as i32);
+    show((&mixed[2..] == "\u{1F600}") as i32);
+    show(word(false).len() as i32);
+    show('h' as i32);
+
+    print(mixed);
+    putchar(32);
+    show("a\
+          b\tc\"\\".len() as i32);
+    show(is_digit('7') as i32);
+    show(is_digit(65u8 as char) as i32);
+    putchar(124);
+}

@@ -1,8 +1,12 @@
 //! Flattens expressions into steps.
+//!
+//! `expr_into`, `operand` and `rvalue` run an expression and differ in where its value goes. Where a slice is needed
+//! and the expression gives a pointer to an array, they turn it into one. What the expression gives by itself comes
+//! from `own_value_into`, `own_operand` and `own_rvalue`.
 
 use crust_hir::{BinaryOp, ExprId, ExprKind, FloatValue, UnaryOp};
 use crust_source::{Id, Span};
-use crust_typeck::{Member, Type, TypeId};
+use crust_typeck::{Builtin, Member, Type, TypeId};
 
 use super::{Builder, LoopBlocks, slot_of};
 use crate::mir::*;
@@ -12,14 +16,39 @@ impl Builder<'_> {
         self.body.exprs[id].span
     }
 
+    /// The type of the value that an expression gives. If that is a pointer to an array that becomes a slice, this
+    /// is the type of the pointer.
     pub(super) fn type_of(&self, id: ExprId) -> TypeId {
-        self.body_types.exprs[id]
+        self.body_types.array_pointers.get(&id).copied().unwrap_or(self.body_types.exprs[id])
+    }
+
+    /// Whether an expression gives a pointer to an array, but is used as a slice.
+    fn becomes_slice(&self, id: ExprId) -> bool {
+        self.body_types.array_pointers.contains_key(&id)
+    }
+
+    /// The function that the language gives to a type, if `call` calls one.
+    fn called_builtin(&self, call: ExprId) -> Option<Builtin> {
+        match self.body_types.members.get(&call) {
+            Some(Member::Builtin(builtin)) => Some(*builtin),
+            _ => None,
+        }
     }
 
     /// Runs an expression and writes its value straight to `target`. Without a target, the value is dropped.
     ///
     /// The target must not go through a pointer, since the expression could change where that leads.
     pub(super) fn expr_into(&mut self, target: Option<Place>, id: ExprId) {
+        match target {
+            Some(target) if self.becomes_slice(id) => {
+                let slice = self.rvalue(id);
+                self.assign(target, slice, self.span(id));
+            }
+            _ => self.own_value_into(target, id),
+        }
+    }
+
+    fn own_value_into(&mut self, target: Option<Place>, id: ExprId) {
         if self.current.is_none() {
             return;
         }
@@ -53,13 +82,27 @@ impl Builder<'_> {
                 self.enter(exit);
             }
             ExprKind::Call { callee, args } => self.call_into(target, id, *callee, Vec::new(), args),
-            ExprKind::MethodCall { base, args, .. } => {
+            ExprKind::MethodCall { base, args, .. } if self.called_builtin(id).is_none() => {
                 let may_write = args.iter().any(|arg| self.may_write[arg.index()]);
                 let receiver = self.receiver(*base, may_write);
                 self.call_into(target, id, id, vec![receiver], args);
             }
-            ExprKind::Construct { fields, .. } => self.parts_into(target, fields.iter().copied()),
-            ExprKind::Tuple(values) => self.parts_into(target, (0..).zip(values.iter().copied())),
+            ExprKind::Construct { fields, .. } => {
+                let fields = fields.iter().map(|(index, value)| (Projection::Field(*index), *value));
+                self.parts_into(target, fields);
+            }
+            ExprKind::Tuple(values) => {
+                self.parts_into(target, (0..).map(Projection::Field).zip(values.iter().copied()));
+            }
+            ExprKind::Array(values) => {
+                self.parts_into(target, (0..).map(Projection::Element).zip(values.iter().copied()));
+            }
+            ExprKind::Repeat { value, len } => {
+                let value = self.operand(*value);
+                if let Some(target) = target {
+                    self.assign(target, Rvalue::Repeat(value, *len), span);
+                }
+            }
             ExprKind::Let { local, init } => {
                 let slot = slot_of(*local);
                 match init {
@@ -85,18 +128,24 @@ impl Builder<'_> {
                 }
                 self.terminate(TerminatorKind::Return, span);
             }
+            ExprKind::Panic(message) => self.terminate(TerminatorKind::Panic(*message), span),
             ExprKind::Int { .. }
             | ExprKind::Float { .. }
             | ExprKind::Bool(_)
+            | ExprKind::Char(_)
+            | ExprKind::Str(_)
+            | ExprKind::CStr(_)
             | ExprKind::Local(_)
             | ExprKind::Unary { .. }
             | ExprKind::Binary { .. }
             | ExprKind::AddressOf(_)
             | ExprKind::Deref(_)
             | ExprKind::Index { .. }
+            | ExprKind::Slice { .. }
             | ExprKind::Field { .. }
+            | ExprKind::MethodCall { .. }
             | ExprKind::Cast { .. } => {
-                let value = self.rvalue(id);
+                let value = self.own_rvalue(id);
                 if let Some(target) = target {
                     self.assign(target, value, span);
                 }
@@ -135,11 +184,13 @@ impl Builder<'_> {
     /// Whether `expr_into` would change a variable while the old value is still needed: when it builds a new
     /// value part by part, or when a function writes a large result that it could also reach through a pointer.
     fn writes_too_early(&self, value: ExprId, variable: Slot) -> bool {
-        if !matches!(self.types.get(self.type_of(value)), Type::Adt(_) | Type::Tuple(_)) {
+        let ty = self.types.get(self.type_of(value));
+        if !matches!(ty, Type::Adt(_) | Type::Tuple(_) | Type::Array { .. }) {
             return false;
         }
         match &self.body.exprs[value].kind {
-            ExprKind::Construct { .. } | ExprKind::Tuple(_) => true,
+            ExprKind::Construct { .. } | ExprKind::Tuple(_) | ExprKind::Array(_) => true,
+            ExprKind::Repeat { value, .. } => self.constant(*value).is_none(),
             ExprKind::Call { .. } | ExprKind::MethodCall { .. } => self.slots[variable].address_taken,
             ExprKind::Block { tail: Some(tail), .. } => self.writes_too_early(*tail, variable),
             ExprKind::If { then, otherwise: Some(otherwise), .. } => {
@@ -149,10 +200,10 @@ impl Builder<'_> {
         }
     }
 
-    /// Runs the parts of a new struct or tuple in the order of the source, and writes each one to its place.
-    fn parts_into(&mut self, target: Option<Place>, parts: impl Iterator<Item = (u32, ExprId)>) {
-        for (index, value) in parts {
-            let target = target.map(|target| self.project(target, Projection::Field(index)));
+    /// Runs the parts of a new struct, tuple or array in the order of the source, and writes each one to its place.
+    fn parts_into(&mut self, target: Option<Place>, parts: impl Iterator<Item = (Projection, ExprId)>) {
+        for (step, value) in parts {
+            let target = target.map(|target| self.project(target, step));
             self.expr_into(target, value);
         }
     }
@@ -239,6 +290,14 @@ impl Builder<'_> {
     ///
     /// Where the code can't be reached, the result is meaningless and must not be stored.
     pub(super) fn operand(&mut self, id: ExprId) -> Operand {
+        if self.becomes_slice(id) {
+            let slice = self.rvalue(id);
+            return self.store(slice, self.body_types.exprs[id], self.span(id));
+        }
+        self.own_operand(id)
+    }
+
+    fn own_operand(&mut self, id: ExprId) -> Operand {
         let (body, ty) = (self.body, self.type_of(id));
         if let Some(constant) = self.constant(id) {
             return constant;
@@ -263,7 +322,7 @@ impl Builder<'_> {
             }
             _ => {
                 let place = self.temporary(ty).into();
-                self.expr_into(Some(place), id);
+                self.own_value_into(Some(place), id);
                 Operand::Copy(place)
             }
         }
@@ -291,6 +350,9 @@ impl Builder<'_> {
         let ty = self.type_of(id);
         match self.body.exprs[id].kind {
             ExprKind::Bool(value) => Some(Operand::Bool(value)),
+            ExprKind::Char(value) => Some(Operand::Char(value)),
+            ExprKind::Str(text) => Some(Operand::Str(text)),
+            ExprKind::CStr(text) => Some(Operand::CStr(text, ty)),
             ExprKind::Int { value, .. } => Some(Operand::Int(value as i128, ty)),
             ExprKind::Float { value, .. } => Some(Operand::Float(self.float(value, ty), ty)),
             ExprKind::Unary { op: UnaryOp::Neg, operand } => match self.body.exprs[operand].kind {
@@ -308,6 +370,14 @@ impl Builder<'_> {
 
     /// Runs the operands of an operator and returns the computation that is left.
     fn rvalue(&mut self, id: ExprId) -> Rvalue {
+        if self.becomes_slice(id) {
+            let pointer = self.own_operand(id);
+            return self.whole_array(pointer, self.type_of(id));
+        }
+        self.own_rvalue(id)
+    }
+
+    fn own_rvalue(&mut self, id: ExprId) -> Rvalue {
         let (body, span) = (self.body, self.span(id));
         if let Some(constant) = self.constant(id) {
             return Rvalue::Use(constant);
@@ -332,9 +402,20 @@ impl Builder<'_> {
             ExprKind::Cast { value, .. } => {
                 let (from, to) = (self.type_of(*value), self.type_of(id));
                 let value = self.operand(*value);
-                if from == to { Rvalue::Use(value) } else { Rvalue::Cast(value, to) }
+                match (self.types.get(from), self.types.get(to)) {
+                    _ if from == to => Rvalue::Use(value),
+                    (Type::Pointer { .. }, Type::Slice { .. }) => self.whole_array(value, from),
+                    _ => Rvalue::Cast(value, to),
+                }
             }
-            _ => Rvalue::Use(self.operand(id)),
+            // Nothing is built after something that never finishes, so any value will do.
+            ExprKind::Slice { base, from, to } => {
+                self.slice(id, *base, *from, *to).unwrap_or(Rvalue::Use(Operand::Unit))
+            }
+            ExprKind::MethodCall { base, args, .. } if let Some(builtin) = self.called_builtin(id) => {
+                self.builtin(id, builtin, *base, args).unwrap_or(Rvalue::Use(Operand::Unit))
+            }
+            _ => Rvalue::Use(self.own_operand(id)),
         }
     }
 
@@ -345,6 +426,13 @@ impl Builder<'_> {
         }
         match self.types.get(self.operand_type(left)) {
             Type::Pointer { .. } => self.pointer_arithmetic(op, left, right, span),
+            Type::Str => {
+                let equal = Rvalue::TextEqual(left, right);
+                match op {
+                    BinaryOp::Ne => Rvalue::Unary(UnaryOp::Not, self.store(equal, TypeId::BOOL, span)),
+                    _ => equal,
+                }
+            }
             _ => self.arithmetic(op, left, right, span),
         }
     }
@@ -353,9 +441,7 @@ impl Builder<'_> {
     pub(super) fn operand_type(&self, operand: Operand) -> TypeId {
         match operand {
             Operand::Copy(place) => self.place_type(place),
-            Operand::Int(_, ty) | Operand::Float(_, ty) => ty,
-            Operand::Bool(_) => TypeId::BOOL,
-            Operand::Unit => TypeId::UNIT,
+            constant => constant.constant_type(),
         }
     }
 }

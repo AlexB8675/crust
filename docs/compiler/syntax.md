@@ -5,15 +5,20 @@
 Turns text into a syntax tree. The lexer splits the text into tokens, and the parser arranges them into a
 tree that mirrors the source. Names and types mean nothing yet.
 
+## Files
+
+`lexer/` splits the text: `mod.rs` has the names and symbols, `numbers.rs` the numbers, and `text.rs` characters and
+text. `parser/` builds the tree, with one file each for items, expressions, types and recovery.
+
 ## Data structures
 
 | Type | What it is |
 |---|---|
-| `Token`, `TokenKind` | One word or symbol, where it is, and whether it starts a line. |
+| `Token`, `TokenKind` | One word or symbol, where it is, and whether it starts a line. Text is stored without its escapes. |
 | `PrimitiveType` | The built-in types. The lexer uses it to check number suffixes. |
 | `ast::File` | The items of a file: functions, structs, `impl` and `extern` blocks, and `Error` where one couldn't be read. |
 | `ast::Expr` | An expression with a `NodeId`, a kind and a span. |
-| `ast::TypeExpr` | A type as it is written, such as `*const i32` or `(Point, bool)`. |
+| `ast::TypeExpr` | A type as it is written, such as `*const i32`, `[i32; 3]` or `(Point, bool)`. `*[T]` is one type, a slice, and not a pointer to something. |
 | `ast::Path` | A name, with the type in front if there is one, as in `Point::new`. |
 | `ast::Receiver` | The `self`, `*self` or `*const self` at the start of a method's parameters. |
 | `NodeId` | A number for every expression, `let` and parameter, unique in its file. Name resolution uses it as a key. |
@@ -26,6 +31,7 @@ tree that mirrors the source. Names and types mean nothing yet.
 - No tree is higher than `MAX_DEPTH` (2,000). Later stages can therefore walk it recursively, as long as
   they run inside `with_deep_stack`.
 - After a `.`, the lexer reads digits as a name, so `t.0.1` is two fields and not the number `0.1`.
+- A text or a character that isn't valid is reported once, and what follows it is read normally.
 - A function whose parameters or return type have a syntax error is marked `signature_is_broken`, because
   its parameter list may be incomplete.
 
@@ -33,6 +39,19 @@ tree that mirrors the source. Names and types mean nothing yet.
 
 **Lexing** is one pass over the text. Keywords and symbols are matched as whole strings, longest first.
 Words that later versions need, such as `trait`, are keywords already, so that programs don't break then.
+
+**Text** ends on the line where it starts, so that a forgotten quote doesn't turn the rest of the file into text. A `\`
+at the end of a line goes on in the next one, without the spaces at its start. When the closing quote is missing, the
+brackets and punctuation at the end of the line are read as code. Only if nothing there looks like code, and the
+next quotes in the file are odd in number, was a text over several lines meant. Then all of it is skipped.
+
+| Literal | Type | |
+|---|---|---|
+| `'é'` | `char` | one character |
+| `"a\n"` | `str` | UTF-8, without a zero byte at the end |
+| `c"a"` | `*const u8` | for C: with a zero byte at the end, and none inside |
+
+The escapes are `\n`, `\r`, `\t`, `\0`, `\\`, `\'`, `\"`, `\x41` up to `\x7f`, and `\u{1f600}`.
 
 **Parsing** is recursive descent for items and statements, and precedence climbing for operators. It never
 goes back over tokens it has read, so a correct file takes time proportional to its length.
@@ -60,6 +79,7 @@ From tightest to loosest. Operators in one row group from left to right, except 
 | `==` `!=` `<` `<=` `>` `>=` | can't be chained |
 | `&&` | |
 | `\|\|` | |
+| `..` `..=` | can't be chained; only `..` has a meaning so far, in `&a[1..3]` |
 | `=` `+=` `-=` … | group from right to left |
 
 ### Struct literals in conditions
@@ -67,6 +87,11 @@ From tightest to loosest. Operators in one row group from left to right, except 
 In `if a == P { … }`, the `{` could start a struct literal or the block of the `if`. It always starts the block,
 unless what follows can only be a field, as in `{ x: 1`. Then the literal is read as a whole, and a single error
 asks for parentheses around it.
+
+### Macros
+
+`panic!("message")` is the only macro so far. The message is fixed text. Any other name before a `!` with brackets is
+E0204, and everything in the brackets is skipped, since nobody knows what it means.
 
 ### Recovery
 

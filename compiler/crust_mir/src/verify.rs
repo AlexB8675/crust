@@ -29,6 +29,9 @@ enum Found {
     Type(TypeId),
     /// A pointer to this type.
     PointerTo(TypeId),
+    /// A slice of these values, or a text if they are bytes.
+    SliceOf(TypeId),
+    ArrayOf(TypeId, u64),
 }
 
 /// Fails with a message unless a rule holds.
@@ -72,6 +75,11 @@ impl Verifier<'_> {
         let pointer_in = |target: Place| {
             target.path.follows_pointer(&self.body.projections).then_some(Operand::Copy(target))
         };
+        for step in &self.body.projections {
+            if let Projection::Index(slot) = step {
+                count(&Operand::Copy((*slot).into()));
+            }
+        }
         for block in self.body.blocks.iter() {
             for statement in &block.statements {
                 if let StatementKind::Assign { target, value } = &statement.kind {
@@ -106,21 +114,49 @@ impl Verifier<'_> {
                 }
                 StatementKind::Assign { target, value } => {
                     let target = self.place(*target)?;
-                    match self.rvalue(value)? {
-                        Found::Type(value) => self.same(value, target)?,
-                        Found::PointerTo(to) => self.same(to, self.pointed_to(target)?)?,
-                    }
+                    let found = self.rvalue(value)?;
+                    self.fits(found, target)?;
                 }
             }
         }
         self.terminator(&block.terminator.kind)
     }
 
-    /// Whether pointers can change what they point to makes no difference here: a `*T` is also a `*const T`.
+    /// Whether a computed value has the type of its target.
+    fn fits(&self, found: Found, target: TypeId) -> Result<(), String> {
+        let wanted = self.types.get(target);
+        match (found, wanted) {
+            (Found::Type(value), _) => self.same(value, target),
+            (Found::PointerTo(to), Type::Pointer { to: wanted, .. }) => self.leads_to(to, wanted),
+            (Found::SliceOf(of), Type::Slice { of: wanted, .. }) => self.leads_to(of, wanted),
+            (Found::SliceOf(of), Type::Str) => self.leads_to(of, TypeId::U8),
+            (Found::ArrayOf(of, len), Type::Array { of: wanted, len: wanted_len }) if len == wanted_len => {
+                self.same(of, wanted)
+            }
+            (Found::PointerTo(_), _) => Err(format!("found a pointer where {wanted:?} is needed")),
+            (Found::SliceOf(_), _) => Err(format!("found a slice where {wanted:?} is needed")),
+            (Found::ArrayOf(of, len), _) => {
+                Err(format!("found {len} times {:?} where {wanted:?} is needed", self.types.get(of)))
+            }
+        }
+    }
+
+    /// Whether a pointer to one type can be used as a pointer to another: they are the same, or the first is an
+    /// array of the second.
+    fn leads_to(&self, found: TypeId, expected: TypeId) -> Result<(), String> {
+        match self.types.get(found) {
+            Type::Array { of, .. } if of == expected => Ok(()),
+            _ => self.same(found, expected),
+        }
+    }
+
+    /// Whether pointers and slices can change what they lead to makes no difference here: a `*T` is also a
+    /// `*const T`.
     fn same(&self, found: TypeId, expected: TypeId) -> Result<(), String> {
         let (from, to) = (self.types.get(found), self.types.get(expected));
         let fits = match (from, to) {
-            (Type::Pointer { to: from, .. }, Type::Pointer { to, .. }) => from == to,
+            (Type::Pointer { to: from, .. }, Type::Pointer { to, .. })
+            | (Type::Slice { of: from, .. }, Type::Slice { of: to, .. }) => from == to,
             _ => found == expected,
         };
         ensure(fits, || format!("found {from:?} where {to:?} is needed"))
@@ -129,7 +165,7 @@ impl Verifier<'_> {
     fn pointed_to(&self, ty: TypeId) -> Result<TypeId, String> {
         match self.types.get(ty) {
             Type::Pointer { to, .. } => Ok(to),
-            ty => Err(format!("found a pointer where {ty:?} is needed")),
+            ty => Err(format!("found {ty:?} where a pointer is needed")),
         }
     }
 
@@ -140,6 +176,9 @@ impl Verifier<'_> {
             format!("a path from _{} doesn't exist", place.slot.index())
         })?;
         self.body.steps(place).iter().try_fold(slot, |ty, step| {
+            if let Projection::Index(index) = step {
+                self.same(self.slot(*index)?, TypeId::USIZE)?;
+            }
             let next = step.try_from_type(ty, self.types);
             next.ok_or_else(|| format!("takes the step {step:?} from {:?}", self.types.get(ty)))
         })
@@ -165,6 +204,14 @@ impl Verifier<'_> {
         Ok(ty)
     }
 
+    /// Checks that an operand is a slice or a text.
+    fn slice(&self, operand: &Operand) -> Result<Type, String> {
+        match self.types.get(self.operand(operand)?) {
+            ty @ (Type::Slice { .. } | Type::Str) => Ok(ty),
+            ty => Err(format!("found {ty:?} where a slice is needed")),
+        }
+    }
+
     fn rvalue(&self, value: &Rvalue) -> Result<Found, String> {
         let ty = match value {
             Rvalue::AddressOf(place) => return Ok(Found::PointerTo(self.place(*place)?)),
@@ -183,6 +230,26 @@ impl Verifier<'_> {
                 self.same(self.operand(right)?, id)?;
                 Ok(TypeId::ISIZE)
             }
+            Rvalue::Slice { pointer, len } => {
+                self.same(self.operand(len)?, TypeId::USIZE)?;
+                return Ok(Found::SliceOf(self.pointed_to(self.operand(pointer)?)?));
+            }
+            Rvalue::Len(slice) => self.slice(slice).map(|_| TypeId::USIZE),
+            Rvalue::Pointer(slice) => match self.slice(slice)? {
+                Type::Slice { of, .. } => return Ok(Found::PointerTo(of)),
+                _ => return Ok(Found::PointerTo(TypeId::U8)),
+            },
+            Rvalue::Repeat(value, len) => return Ok(Found::ArrayOf(self.operand(value)?, *len)),
+            Rvalue::TextEqual(left, right) => {
+                self.same(self.operand(left)?, TypeId::STR)?;
+                self.same(self.operand(right)?, TypeId::STR)?;
+                Ok(TypeId::BOOL)
+            }
+            Rvalue::IsCharStart { text, at } => {
+                self.same(self.operand(text)?, TypeId::STR)?;
+                self.same(self.operand(at)?, TypeId::USIZE)?;
+                Ok(TypeId::BOOL)
+            }
             Rvalue::Use(operand) => self.operand(operand),
             Rvalue::Unary(op, operand) => {
                 let id = self.operand(operand)?;
@@ -199,9 +266,10 @@ impl Verifier<'_> {
                 self.same(self.operand(right)?, id)?;
                 let ty = self.types.get(id);
                 let is_pointer = matches!(ty, Type::Pointer { .. });
+                let has_order = ty.is_number() || is_pointer || ty == Type::Char;
                 let works = match op {
-                    BinaryOp::Eq | BinaryOp::Ne => ty.is_number() || is_pointer || ty == Type::Bool,
-                    BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => ty.is_number() || is_pointer,
+                    BinaryOp::Eq | BinaryOp::Ne => has_order || ty == Type::Bool,
+                    BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => has_order,
                     BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => {
                         matches!(ty, Type::Int(_) | Type::Bool)
                     }
@@ -223,9 +291,12 @@ impl Verifier<'_> {
             Rvalue::Cast(operand, ty) => {
                 let (from, to) = (self.types.get(self.operand(operand)?), self.types.get(*ty));
                 let is_address = |ty| matches!(ty, Type::Pointer { .. } | Type::Int(IntType::Usize));
-                let works = (from.is_number() && to.is_number())
-                    || (from == Type::Bool && matches!(to, Type::Int(_)))
-                    || (is_address(from) && is_address(to));
+                let works = match (from, to) {
+                    (Type::Bool | Type::Char, Type::Int(_)) | (Type::Int(IntType::U8), Type::Char) => true,
+                    (Type::Str, Type::Slice { of, .. }) => of == TypeId::U8,
+                    (Type::Slice { of: from, .. }, Type::Slice { of: to, .. }) => from == to,
+                    _ => (from.is_number() && to.is_number()) || (is_address(from) && is_address(to)),
+                };
                 ensure(works, || format!("{from:?} converted to {to:?}"))?;
                 Ok(*ty)
             }
@@ -240,8 +311,10 @@ impl Verifier<'_> {
             })?;
         }
         match kind {
-            TerminatorKind::If { cond, .. } | TerminatorKind::Assert { cond, .. } => {
-                self.same(self.operand(cond)?, TypeId::BOOL)
+            TerminatorKind::If { cond, .. } => self.same(self.operand(cond)?, TypeId::BOOL),
+            TerminatorKind::Assert { cond, panic, .. } => {
+                self.same(self.operand(cond)?, TypeId::BOOL)?;
+                panic.operands().try_for_each(|number| self.same(self.operand(&number)?, TypeId::USIZE))
             }
             TerminatorKind::Call { callee, args, target, .. } => {
                 ensure(callee.index() < self.program.fns.len(), || {
@@ -259,7 +332,10 @@ impl Verifier<'_> {
                     format!("the result of function {} goes through a pointer", callee.index())
                 })
             }
-            TerminatorKind::Goto(_) | TerminatorKind::Return | TerminatorKind::Unreachable => Ok(()),
+            TerminatorKind::Goto(_)
+            | TerminatorKind::Return
+            | TerminatorKind::Panic(_)
+            | TerminatorKind::Unreachable => Ok(()),
         }
     }
 }

@@ -14,6 +14,7 @@ are always written out, so each body is checked on its own.
 | `Signature` | The types of a function's parameters and result. |
 | `Adt` | A struct with the types of its fields. |
 | `Member`, `Adjustment` | What the name after a `.` or `::` refers to, and what happens to the value before it: how many pointers are followed, and whether a method gets its address. |
+| `Builtin` | A function that the language gives to arrays, slices or text: `len`, `as_ptr`, `as_bytes` and `get_unchecked`. |
 | `Layout`, `Layouts` | The size and alignment of every type, where its fields are, and how its values are passed around. |
 | `Typed` | The result: all types, all signatures, and the types of each body. |
 | `Inference` | The variables that stand for types that aren't known yet, and what is known about each. |
@@ -33,6 +34,7 @@ are always written out, so each body is checked on its own.
 - `Error` never appears without an error having been reported.
 - No type contains itself, and no type in the result contains a variable.
 - No type is nested more than 2,000 levels deep, so later stages can walk through types recursively.
+- For every slice type there is also the type of a pointer to its first value (`Types::pointer_in`). The MIR needs it.
 
 ## Algorithms
 
@@ -71,12 +73,13 @@ allowed, and whether a number fits. They are collected during the walk and check
 | `*` `/` `%` | numbers |
 | `+` `-` | numbers; a pointer and a number of values |
 | `p - q` | pointers to the same type; the result is an `isize` |
-| `<` `<=` `>` `>=` | numbers, and pointers to the same type |
+| `<` `<=` `>` `>=` | numbers, `char`, and pointers to the same type |
 | `-x` | signed numbers |
 | `&` `\|` `^` `!` | integers and `bool` |
 | `<<` `>>` | integers; the right side can be any integer type |
-| `==` `!=` | numbers, `bool`, and pointers to the same type |
-| `*p` `p[n]` | pointers |
+| `==` `!=` | numbers, `bool`, `char`, `str`, and pointers to the same type |
+| `*p` | pointers |
+| `a[n]` `&a[m..n]` | arrays, slices, pointers, and pointers to arrays; `&t[m..n]` also on `str` |
 
 - `as` converts between number types, from `bool` to an integer, and from any type to itself.
 - A number written directly before `as` takes the new type from the start: `3000000000 as u32` is fine, and
@@ -85,6 +88,8 @@ allowed, and whether a number fits. They are collected during the walk and check
 - Everything else keeps its own type and is then converted, as in Rust. In `let n = 300; n as u8`, `n` stays
   an `i32`, and in `(1 << 40) as u64`, the shift is calculated as an `i32` and is too far.
 - `as` also converts between pointers to any types, and between a pointer and a `usize`.
+- A `char` becomes any integer type, and only a `u8` becomes a `char`, since not every larger number is one.
+- `as` turns a slice into another one with the same values, as in `s as *[i32]` for a `*const [i32]`.
 - The range of a number is checked together with a `-` in front of it, so `-128i8` is fine.
 
 ### Pointers
@@ -106,6 +111,25 @@ allowed, and whether a number fits. They are collected during the walk and check
   through the last expression of a block, the branches of an `if`, conversions, and `+` and `-`.
 - **A variable without a type yet** gets the type of the whole value assigned to it, not that of the first
   branch of an `if`. A suggestion in an error never decides a type: `could_unify` only tries.
+
+### Arrays, slices and text
+
+| Type | What it is | `len()` | `as_ptr()` | `get_unchecked(n)` | `as_bytes()` |
+|---|---|---|---|---|---|
+| `[T; 3]` | the values themselves | yes | yes | yes | |
+| `*[T]`, `*const [T]` | a pointer and a length | yes | yes | yes | |
+| `str` | text in UTF-8 that can't change: a pointer and a length | in bytes | yes | | yes |
+
+- **An index** is a `usize`. For a pointer it can also be negative, so there it is a `usize` or an `isize`.
+- **`&a[m..n]`** is a `*[T]` if the values can be changed through `a`, like `&a[m]` would be, and otherwise a
+  `*const [T]`. On a `str` it is a `str`. A pointer doesn't say how many values follow, so there the end is needed.
+- **`text[n]`** is E0305: characters have different sizes, so there is no quick way to the one with number `n`.
+  `text.as_bytes()[n]` is a byte.
+- **A pointer to an array becomes a slice** where one is needed: `read(&a)` works for `fn read(s: *const [i32])`.
+  Only the value itself does, not one inside a tuple or a struct. `BodyTypes::array_pointers` has these places with
+  the type of the pointer, because the program really changes there: the slice gets a length.
+- **The values in a new array** have the type that is needed there, or else that of the first one. `[]` needs a type
+  from somewhere (E0304).
 
 ### Fields and methods
 
@@ -130,7 +154,10 @@ How a value is passed around depends on the fields that have content:
 | none | `Nothing` | `()`, `struct Marker;` |
 | one | the same as that field | `struct Meters(f64);` |
 | two simple ones | `Pair` | `struct Point { x: f64, y: f64 }` |
-| anything else | `Memory` | three numbers |
+| anything else | `Memory` | three numbers, and every array with content |
+
+Slices and text are a `Pair` of a pointer and a length. An array is always in memory, because an index that is only
+known when the program runs needs an address.
 
 ## Example
 

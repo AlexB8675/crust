@@ -1,8 +1,8 @@
 //! Reads and writes memory, and calculates addresses.
 
-use crust_mir::{Operand, Place, Projection};
+use crust_mir::{Operand, Place, Projection, Slot};
 use crust_typeck::{Layout, Scalar, Type, ValueKind};
-use llvm_sys::LLVMOpcode;
+use llvm_sys::{LLVMIntPredicate, LLVMOpcode};
 
 use crate::function::FunctionGenerator;
 use crate::llvm::{self, Session, Value};
@@ -41,10 +41,11 @@ fn memory_type(session: &Session, kind: Scalar) -> llvm::Type {
 /// Reserves memory for a value until the function returns.
 pub fn allocate(session: &Session, layout: &Layout) -> Value {
     let ty = match layout.value {
-        ValueKind::Scalar(kind) => memory_type(session, kind),
+        // In `([u64; 0], u8)`, the only value is smaller than the whole.
+        ValueKind::Scalar(kind) if kind.size() == layout.size => memory_type(session, kind),
         // Even something without content needs an address.
         ValueKind::Nothing => session.int_type(8),
-        ValueKind::Pair(..) | ValueKind::Memory => session.bytes_type(layout.size),
+        _ => session.bytes_type(layout.size),
     };
     session.allocate(ty, layout.align)
 }
@@ -71,10 +72,24 @@ impl FunctionGenerator<'_, '_> {
                     (offset, exists) = (0, is_used);
                 }
                 Projection::Field(index) => offset += self.layout(ty).variants[0][*index as usize],
+                Projection::Element(index) => {
+                    offset += u64::from(*index) * self.layout(step.leads_to(ty, types)).size;
+                }
+                Projection::Index(slot) => {
+                    let array = self.session.part(address, offset, exists);
+                    let size = self.layout(step.leads_to(ty, types)).size;
+                    address = self.session.offset(array, size, self.load_index(*slot), exists);
+                    offset = 0;
+                }
             }
             ty = step.leads_to(ty, types);
         }
         Some(self.session.part(address, offset, exists))
+    }
+
+    fn load_index(&self, slot: Slot) -> Value {
+        let address = self.slots[slot].expect("a slot with a number has an address");
+        self.load_scalar(Scalar::Int(POINTER_BITS), address)
     }
 
     pub fn load(&self, place: Place) -> Loaded {
@@ -98,8 +113,11 @@ impl FunctionGenerator<'_, '_> {
         if let Loaded::Nothing = value {
             return;
         }
-        let layout = self.place_layout(place);
         let address = self.address(place, true).expect("a slot with content has an address");
+        self.store_at(address, self.place_layout(place), value);
+    }
+
+    fn store_at(&self, address: Value, layout: &Layout, value: Loaded) {
         match (layout.value, value) {
             (ValueKind::Scalar(kind), Loaded::One(value)) => self.store_scalar(kind, value, address),
             (ValueKind::Pair(first, second, offset), Loaded::Two(first_value, second_value)) => {
@@ -112,6 +130,59 @@ impl FunctionGenerator<'_, '_> {
             }
             (kind, _) => unreachable!("the value doesn't fit {kind:?}"),
         }
+    }
+
+    /// Stores the same value in every place of an array.
+    pub fn fill(&self, array: Place, value: &Operand, len: u64) {
+        let array_layout = self.place_layout(array);
+        if array_layout.value == ValueKind::Nothing {
+            return;
+        }
+        let address = self.address(array, true).expect("a slot with content has an address");
+        let loaded = self.operand(value);
+        if let Some(byte) = self.repeated_byte(value, loaded) {
+            self.session.fill(address, byte, array_layout.size, array_layout.align);
+            return;
+        }
+        let layout = self.layout(self.operand_type(value));
+        let int = self.session.int_type(POINTER_BITS);
+        let constant = |value: u64| self.session.int(int, value.into(), false);
+        let counter = self.session.allocate_at_start(self.start, int, POINTER_BITS as u64 / 8);
+        let [fill, filled] = ["fill", "filled"].map(|name| self.session.block(self.function, name));
+        self.session.store(constant(0), counter);
+        self.session.jump(fill);
+
+        self.session.continue_in(fill);
+        let index = self.session.load(int, counter);
+        self.store_at(self.session.offset(address, layout.size, index, true), layout, loaded);
+        let next = self.session.binary(LLVMOpcode::LLVMAdd, index, constant(1));
+        self.session.store(next, counter);
+        let is_done = self.session.compare_ints(LLVMIntPredicate::LLVMIntEQ, next, constant(len));
+        self.session.branch(is_done, filled, fill);
+        self.session.continue_in(filled);
+    }
+
+    /// The byte that a simple value consists of, if all of its bytes are surely the same.
+    fn repeated_byte(&self, operand: &Operand, loaded: Loaded) -> Option<Value> {
+        let byte = self.session.int_type(8);
+        let ValueKind::Scalar(kind) = self.layout(self.operand_type(operand)).value else { return None };
+        let bits = match *operand {
+            Operand::Int(value, _) => value as u64,
+            Operand::Char(value) => value.into(),
+            // Only 0 has equal bytes in both sizes.
+            Operand::Float(value, _) => value.to_bits(),
+            _ => {
+                let Loaded::One(value) = loaded else { return None };
+                return match kind {
+                    Scalar::Int(8) => Some(value),
+                    Scalar::Bool => Some(self.session.cast(LLVMOpcode::LLVMZExt, value, byte)),
+                    _ => None,
+                };
+            }
+        };
+        let bytes = &bits.to_le_bytes()[..kind.size() as usize];
+        let is_same = bytes.iter().all(|byte| *byte == bytes[0]);
+        is_same.then(|| self.session.int(byte, bytes[0].into(), false))
     }
 
     fn load_scalar(&self, kind: Scalar, address: Value) -> Value {
@@ -142,7 +213,7 @@ impl FunctionGenerator<'_, '_> {
     pub fn offset(&self, pointer: &Operand, by: &Operand) -> Value {
         match self.pointed_size(pointer) {
             0 => self.scalar(pointer),
-            size => self.session.offset(self.scalar(pointer), size, self.scalar(by)),
+            size => self.session.offset(self.scalar(pointer), size, self.scalar(by), true),
         }
     }
 

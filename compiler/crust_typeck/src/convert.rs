@@ -13,29 +13,54 @@ impl Checker<'_> {
         if found == TypeId::NEVER || self.infer.unify(found, expected.ty) {
             return found;
         }
-        self.convert(found, expected).unwrap_or_else(|| {
+        self.convert(id, found, expected).unwrap_or_else(|| {
             self.mismatch(id, found, expected);
             TypeId::ERROR
         })
     }
 
-    /// A `*T` becomes a `*const T` where one is needed. This changes nothing in the program, so later stages
-    /// don't have to know about it.
-    fn convert(&mut self, found: TypeId, expected: Expected) -> Option<TypeId> {
-        let (to, mutable) = self.pointer(found)?;
-        let (needed, needs_mutable) = self.pointer(expected.ty)?;
-        // Two values that only have to agree with each other can both become `*const T`.
-        let is_allowed = !needs_mutable || matches!(expected.because, Because::SameAs(_));
-        if mutable == needs_mutable || !is_allowed || !self.infer.unify(to, needed) {
+    /// Converts a pointer or a slice, and returns its new type, or `None` if it can't be converted.
+    ///
+    /// A `*T` becomes a `*const T` where one is needed, and a `*[T]` a `*const [T]`. This changes nothing in the
+    /// program, so later stages don't have to know about it. A pointer to an array becomes a slice.
+    fn convert(&mut self, id: ExprId, found: TypeId, expected: Expected) -> Option<TypeId> {
+        let (Look::Known(from), Look::Known(to)) = (self.infer.look(found), self.infer.look(expected.ty))
+        else {
             return None;
+        };
+        match (from, to) {
+            (Type::Pointer { to: from, mutable }, Type::Pointer { to, mutable: needs_mutable })
+            | (Type::Slice { of: from, mutable }, Type::Slice { of: to, mutable: needs_mutable }) => {
+                // Two values that only have to agree with each other can both become `const`.
+                let is_allowed = !needs_mutable || matches!(expected.because, Because::SameAs(_));
+                if mutable == needs_mutable || !is_allowed || !self.infer.unify(from, to) {
+                    return None;
+                }
+                Some(if needs_mutable { found } else { expected.ty })
+            }
+            (Type::Pointer { to: array, mutable }, Type::Slice { of: to, mutable: needs_mutable }) => {
+                let Look::Known(Type::Array { of, .. }) = self.infer.look(array) else { return None };
+                if (needs_mutable && !mutable) || !self.infer.unify(of, to) {
+                    return None;
+                }
+                self.array_pointers.insert(id, found);
+                Some(expected.ty)
+            }
+            _ => None,
         }
-        Some(if needs_mutable { found } else { expected.ty })
     }
 
-    /// The type of a value that is one of two, which `fit` has accepted: `*const T` if one of them is.
+    /// The type of a value that is one of two, which `fit` has accepted: the `const` one if they differ.
     pub fn either(&mut self, first: TypeId, second: TypeId) -> TypeId {
-        match (self.pointer(first), self.pointer(second)) {
-            (Some((_, true)), Some((_, false))) => second,
+        match (self.infer.look(first), self.infer.look(second)) {
+            (
+                Look::Known(Type::Pointer { mutable: true, .. }),
+                Look::Known(Type::Pointer { mutable: false, .. }),
+            )
+            | (
+                Look::Known(Type::Slice { mutable: true, .. }),
+                Look::Known(Type::Slice { mutable: false, .. }),
+            ) => second,
             _ => first,
         }
     }

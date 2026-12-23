@@ -1,5 +1,6 @@
 //! Turns the syntax tree into HIR.
 
+mod arrays;
 mod structs;
 mod types;
 
@@ -22,7 +23,7 @@ pub fn lower(
     names: &Interner,
     out: &mut Diagnostics,
 ) -> Program {
-    let mut types = TypeLowerer { resolutions, names, refs: IdVec::new() };
+    let mut types = TypeLowerer { resolutions, names, refs: IdVec::new(), errors: Vec::new() };
     let adts = Adts::lower(&expanded.file, &mut types);
     let mut suggester = Suggester::default();
     let mut fns = IdVec::new();
@@ -41,6 +42,7 @@ pub fn lower(
         };
         fns.push(lowerer.function(function, container));
     }
+    types.errors.drain(..).for_each(|error| out.push(error));
     Program { fns, adts: adts.all, types: types.refs, main: resolutions.main }
 }
 
@@ -155,8 +157,22 @@ impl Lowerer<'_, '_> {
                 suffix: self.suffix(*suffix),
             },
             ast::ExprKind::Bool(value) => ExprKind::Bool(*value),
+            ast::ExprKind::Char(value) => ExprKind::Char(*value),
+            ast::ExprKind::Str(text) => ExprKind::Str(*text),
+            ast::ExprKind::CStr(text) => ExprKind::CStr(*text),
             ast::ExprKind::Path(path) => self.path(expr.id, path, expr.span),
             ast::ExprKind::Tuple(values) => ExprKind::Tuple(self.exprs(values)),
+            ast::ExprKind::Array(values) => ExprKind::Array(self.exprs(values)),
+            ast::ExprKind::Repeat { value, len } => {
+                let value = self.expr(value);
+                match self.types.length(len) {
+                    Some(len) => ExprKind::Repeat { value, len },
+                    None => self.broken(vec![value], expr.span),
+                }
+            }
+            ast::ExprKind::Range { from, to, .. } => {
+                self.misplaced_range([from, to].into_iter().flatten().map(|end| &**end), expr.span)
+            }
             ast::ExprKind::StructLiteral { path, fields } => {
                 self.struct_literal(self.types.adt(expr.id), path.name, fields, expr.span)
             }
@@ -174,11 +190,26 @@ impl Lowerer<'_, '_> {
                 ExprKind::MethodCall { base: self.expr(base), name: *name, args: self.exprs(args) }
             }
             ast::ExprKind::Unary { op, operand } => ExprKind::Unary { op: *op, operand: self.expr(operand) },
-            ast::ExprKind::AddressOf(place) => ExprKind::AddressOf(self.expr(place)),
+            ast::ExprKind::AddressOf(place) => match &place.kind {
+                ast::ExprKind::Index { base, index }
+                    if let ast::ExprKind::Range { from, to, inclusive } = &index.kind =>
+                {
+                    self.slice(base, from.as_deref(), to.as_deref(), *inclusive, index.span)
+                }
+                _ => ExprKind::AddressOf(self.expr(place)),
+            },
             ast::ExprKind::Deref(pointer) => ExprKind::Deref(self.expr(pointer)),
-            ast::ExprKind::Index { base, index } => {
-                ExprKind::Index { base: self.expr(base), index: self.expr(index) }
-            }
+            ast::ExprKind::Index { base, index } => match &index.kind {
+                ast::ExprKind::Range { from, to, .. } => {
+                    let parts = [Some(base), from.as_ref(), to.as_ref()];
+                    let parts = parts.into_iter().flatten().map(|part| &**part);
+                    let broken = self.misplaced_range(parts, index.span);
+                    // It could be the left side of an assignment, so it must look like a place.
+                    let index = self.push(ExprKind::Error, index.span);
+                    ExprKind::Index { base: self.push(broken, expr.span), index }
+                }
+                _ => ExprKind::Index { base: self.expr(base), index: self.expr(index) },
+            },
             ast::ExprKind::Binary { op, left, right } => {
                 ExprKind::Binary { op: *op, left: self.expr(left), right: self.expr(right) }
             }
@@ -211,6 +242,7 @@ impl Lowerer<'_, '_> {
             ast::ExprKind::Return(value) => ExprKind::Return(value.as_ref().map(|value| self.expr(value))),
             ast::ExprKind::Break => self.only_in_loop(ExprKind::Break, "break", expr.span),
             ast::ExprKind::Continue => self.only_in_loop(ExprKind::Continue, "continue", expr.span),
+            ast::ExprKind::Panic(text) => ExprKind::Panic(*text),
             ast::ExprKind::Error => ExprKind::Error,
         };
         self.push(kind, expr.span)

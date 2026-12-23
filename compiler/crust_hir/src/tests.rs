@@ -1,5 +1,5 @@
 use crust_diagnostics::Code::*;
-use crust_diagnostics::{Code, Diagnostics};
+use crust_diagnostics::{Code, Diagnostic, Diagnostics};
 use crust_expand::expand;
 use crust_resolve::{AdtId, PrimitiveType, resolve};
 use crust_source::{Id, IdVec, Interner, SourceMap, Span, Symbol};
@@ -10,6 +10,7 @@ use crate::*;
 struct Lowered {
     program: Program,
     text: String,
+    errors: Vec<Diagnostic>,
     codes: Vec<Code>,
 }
 
@@ -22,8 +23,9 @@ fn lowered(source: &str) -> Lowered {
     let resolutions = resolve(&expanded.file, &names, &mut out);
     let program = lower(&expanded, &resolutions, &names, &mut out);
     assert_eq!(verify(&program), Ok(()), "{source}");
-    let codes = out.into_sorted().iter().map(|error| error.code).collect();
-    Lowered { text: print_hir(&program, &names), program, codes }
+    let errors = out.into_sorted();
+    let codes = errors.iter().map(|error| error.code).collect();
+    Lowered { text: print_hir(&program, &names), program, errors, codes }
 }
 
 fn hir(source: &str) -> String {
@@ -34,6 +36,10 @@ fn hir(source: &str) -> String {
 
 fn codes(source: &str) -> Vec<Code> {
     lowered(source).codes
+}
+
+fn errors(source: &str) -> Vec<Diagnostic> {
+    lowered(source).errors
 }
 
 /// The printed form of an expression.
@@ -447,4 +453,66 @@ fn the_verifier_rejects_broken_items() {
         let error = verify(&program).unwrap_err();
         assert!(error.contains(want), "{error}");
     }
+}
+
+#[test]
+fn arrays_slices_and_text() {
+    for source in [
+        "[a, b + 1, c]",
+        "[]",
+        "[a; 4][b][c]",
+        "[[a, b]; 0]",
+        "&[a, b][a..b + c]",
+        "&(&(&a)[..b])[c..]",
+        "&f(a, b, c, p, q)[..]",
+        "(&[a, b][a..b]).len()",
+        "'a' as u32 + '\\n' as u32",
+        r#""a\"é" == "\t""#,
+        r#"c"x""#,
+        r#"panic!("no")"#,
+        "let x: [i32; 3];",
+        "let x: *const [[str; 2]] = &[[\"a\"; 2]];",
+        "let x: *[char];",
+    ] {
+        assert_eq!(expr(source), source);
+    }
+    // What a slice is made from is a part of the slice, not a value of its own.
+    assert!(matches!(
+        lowered("fn f(a: i32) { &[a][1..2]; }").program.fns[Id::from_index(0)].body.as_ref().unwrap().exprs
+            [ExprId::from_index(4)]
+        .kind,
+        ExprKind::Slice { from: Some(_), to: Some(_), .. }
+    ));
+}
+
+#[test]
+fn a_range_only_makes_a_slice() {
+    let one = |source: &str| {
+        let errors = errors(&format!("fn f(a: *i32, i: usize) {{ {source}; }}"));
+        assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+        assert_eq!(errors[0].code, E0100, "{source}");
+        errors[0].help.clone().unwrap()
+    };
+    for source in ["1..3", "a[1..3]", "a[i..].len()", "f(a, ..2)", "a[1..2] = 3", "&(1..2)"] {
+        assert_eq!(one(source), "write `&a[1..3]` for a part of an array, a slice or a text", "{source}");
+    }
+    assert_eq!(one("&a[1..=i]"), "write `..` and the number after the last one");
+}
+
+#[test]
+fn lengths_are_numbers_for_now() {
+    assert_eq!(codes("fn f(a: [i32; 0x10usize]) { [1; 1_000]; }"), []);
+    for source in [
+        "fn f(n: usize) { [0; n]; }",
+        "fn f(a: [i32; 2 + 2]) { }",
+        "fn f(a: *[[i32; 1.5]]) { }",
+        "struct S([i32; 3u8]);",
+        "fn f() { [0; -1]; }",
+        "fn f() { [0; 18446744073709551616]; }",
+    ] {
+        assert_eq!(codes(source), [E0310], "{source}");
+    }
+    // What is wrong with these has been reported.
+    assert_eq!(codes("fn f() { [0; n]; }"), [E0200]);
+    assert_eq!(codes("fn f(a: [i32; 1 +]) { }"), [E0100]);
 }

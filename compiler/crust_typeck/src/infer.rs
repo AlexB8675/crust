@@ -234,6 +234,19 @@ impl<'a> Inference<'a> {
         open
     }
 
+    /// Whether a type or a part of it is an error, which has been reported.
+    pub fn has_error(&self, ty: TypeId) -> bool {
+        let (mut todo, mut seen) = (vec![ty], FxHashSet::default());
+        while let Some(ty) = todo.pop() {
+            match self.find(ty) {
+                Found::Known(TypeId::ERROR) => return true,
+                Found::Known(ty) if seen.insert(ty) => todo.extend(self.parts(ty)),
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// The type as it is written in the source, as far as it is known. Decides nothing.
     pub fn name(&self, ty: TypeId, names: &Interner) -> String {
         let known = |ty| match self.find(ty) {

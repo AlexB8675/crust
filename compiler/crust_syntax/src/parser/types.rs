@@ -1,16 +1,16 @@
 //! Types as they are written in the source.
 
 use super::{MAX_DEPTH, Parser};
-use crate::ast::TypeExpr;
+use crate::ast::{Expr, TypeExpr};
 use crate::token::TokenKind;
 use crust_diagnostics::{Code, Diagnostic};
-use crust_source::{Ident, Symbol};
+use crust_source::{Ident, Span, Symbol};
 
 /// Whether this token can start a type.
 pub(super) fn starts_type(kind: TokenKind) -> bool {
     use TokenKind::*;
     // `&` doesn't, but it gets a better error than a missing type.
-    matches!(kind, Ident(_) | SelfType | LeftParen | Star | And | AndAnd)
+    matches!(kind, Ident(_) | SelfType | LeftParen | LeftBracket | Star | And | AndAnd)
 }
 
 impl Parser<'_> {
@@ -49,8 +49,15 @@ impl Parser<'_> {
                     self.unexpected_with_help("a type", Some(help));
                     self.advance();
                 }
+                if self.at(TokenKind::LeftBracket) {
+                    return self.bracketed(Some((mutable, token.span)));
+                }
                 let to = Box::new(self.ty());
                 TypeExpr::Pointer { mutable, span: token.span.to(to.span()), to }
+            }
+            TokenKind::LeftBracket => {
+                self.position = start;
+                self.bracketed(None)
             }
             kind => {
                 self.position = start;
@@ -72,6 +79,43 @@ impl Parser<'_> {
                 }
             }
         }
+    }
+
+    /// Reads `[T]` or `[T; 3]`. `pointer` is what stands in front of it: whether it is mutable, and its `*`.
+    fn bracketed(&mut self, pointer: Option<(bool, Span)>) -> TypeExpr {
+        let (open, errors_before) = (self.position, self.recovery.count);
+        let start = self.advance().span;
+        let of = Box::new(self.ty());
+        let len = self.eat(TokenKind::Semicolon).then(|| Box::new(self.array_length(open)));
+        self.close(open, if len.is_some() { "`]`" } else { "`;` or `]`" });
+        let span = self.span_from(start);
+        if self.recovery.count > errors_before {
+            return TypeExpr::Error(span);
+        }
+        match (len, pointer) {
+            (Some(len), None) => TypeExpr::Array { of, len, span },
+            (Some(len), Some((mutable, star))) => {
+                let to = Box::new(TypeExpr::Array { of, len, span });
+                TypeExpr::Pointer { mutable, to, span: star.to(span) }
+            }
+            (None, Some((mutable, star))) => TypeExpr::Slice { mutable, of, span: star.to(span) },
+            (None, None) => {
+                let help = "write `*const […]` or `*[…]` for a slice, or `[…; 3]` for an array with 3 values";
+                self.report(span, "this type doesn't say how many values it has", help);
+                TypeExpr::Error(span)
+            }
+        }
+    }
+
+    /// Reads the length in the brackets at `open`. If it is nested too deeply, only the brackets are skipped, since
+    /// there may be no function body around them.
+    fn array_length(&mut self, open: usize) -> Expr {
+        let body = std::mem::replace(&mut self.recovery.body, open);
+        let gave_up = self.recovery.gave_up;
+        let len = self.expression();
+        self.recovery.body = body;
+        self.recovery.gave_up = gave_up;
+        len
     }
 
     fn type_name(&mut self, name: Ident) -> TypeExpr {

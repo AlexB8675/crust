@@ -1,15 +1,16 @@
 //! Turns HIR into MIR.
 //!
-//! `expressions` flattens the tree into steps, `places` finds the memory that is read and written, and
-//! `arithmetic` adds the checks that operators need.
+//! `expressions` flattens the tree into steps, `places` finds the memory that is read and written, `arithmetic`
+//! adds the checks that operators need, and `arrays` those for values that lie next to each other.
 
 mod arithmetic;
+mod arrays;
 mod expressions;
 mod places;
 
 use crust_hir as hir;
 use crust_source::{Id, IdVec, Span};
-use crust_typeck::{Adjustment, BodyTypes, TypeId, Typed, Types};
+use crust_typeck::{Adjustment, BodyTypes, Builtin, Member, Type, TypeId, Typed, Types};
 
 use crate::mir::*;
 
@@ -38,8 +39,8 @@ pub fn build(program: &hir::Program, typed: &Typed, options: BuildOptions) -> Pr
                     address_taken: false,
                 });
             }
-            for expr in body.exprs.iter() {
-                if let Some(local) = variable_with_address(expr, body, body_types) {
+            for (id, _) in body.exprs.iter_enumerated() {
+                if let Some(local) = variable_with_address(id, body, body_types, &typed.types) {
                     slots[slot_of(local)].address_taken = true;
                 }
             }
@@ -48,7 +49,7 @@ pub fn build(program: &hir::Program, typed: &Typed, options: BuildOptions) -> Pr
                 body_types,
                 types: &typed.types,
                 options,
-                may_write: may_write(body),
+                may_write: may_write(body, body_types),
                 slots,
                 projections: Vec::new(),
                 blocks: IdVec::new(),
@@ -68,19 +69,34 @@ fn slot_of(local: hir::LocalId) -> Slot {
 }
 
 /// The variable that an expression takes the address of, whole or in part.
-fn variable_with_address(expr: &hir::Expr, body: &hir::Body, types: &BodyTypes) -> Option<hir::LocalId> {
-    let mut place = match expr.kind {
+fn variable_with_address(
+    id: hir::ExprId,
+    body: &hir::Body,
+    body_types: &BodyTypes,
+    types: &Types,
+) -> Option<hir::LocalId> {
+    let is_array = |id: hir::ExprId| matches!(types.get(body_types.exprs[id]), Type::Array { .. });
+    let mut place = match body.exprs[id].kind {
         hir::ExprKind::AddressOf(place) => place,
+        hir::ExprKind::Slice { base, .. } if is_array(base) => base,
         hir::ExprKind::MethodCall { base, .. } => {
-            let Adjustment { derefs: 0, address: Some(_) } = types.adjustment(base) else { return None };
+            let Adjustment { derefs: 0, address } = body_types.adjustment(base) else { return None };
+            let gives_pointer = matches!(
+                body_types.members.get(&id),
+                Some(Member::Builtin(Builtin::AsPtr | Builtin::GetUnchecked))
+            );
+            if address.is_none() && !(gives_pointer && is_array(base)) {
+                return None;
+            }
             base
         }
         _ => return None,
     };
     loop {
-        match body.exprs[place].kind {
+        place = match body.exprs[place].kind {
             hir::ExprKind::Local(local) => return Some(local),
-            hir::ExprKind::Field { base, .. } if types.adjustment(base).derefs == 0 => place = base,
+            hir::ExprKind::Field { base, .. } if body_types.adjustment(base).derefs == 0 => base,
+            hir::ExprKind::Index { base, .. } if is_array(base) => base,
             _ => return None,
         }
     }
@@ -88,12 +104,15 @@ fn variable_with_address(expr: &hir::Expr, body: &hir::Body, types: &BodyTypes) 
 
 /// For each expression, whether it can change memory that is used outside of it: by an assignment, or by a
 /// call that does so through a pointer. Children come before their parents in the array, so one pass is enough.
-fn may_write(body: &hir::Body) -> Vec<bool> {
+fn may_write(body: &hir::Body, types: &BodyTypes) -> Vec<bool> {
     use hir::ExprKind::*;
     let mut writes = Vec::with_capacity(body.exprs.len());
-    for expr in body.exprs.iter() {
-        let mut found =
-            matches!(expr.kind, Assign { .. } | AssignOp { .. } | Call { .. } | MethodCall { .. });
+    for (id, expr) in body.exprs.iter_enumerated() {
+        let mut found = match expr.kind {
+            Assign { .. } | AssignOp { .. } | Call { .. } => true,
+            MethodCall { .. } => !matches!(types.members.get(&id), Some(Member::Builtin(_))),
+            _ => false,
+        };
         expr.kind.for_each_child(|child| found |= writes[child.index()]);
         writes.push(found);
     }
@@ -189,17 +208,31 @@ impl Builder<'_> {
         self.statement(StatementKind::Assign { target, value }, span);
     }
 
-    /// Stores a value in a new temporary slot.
-    fn store(&mut self, value: Rvalue, ty: TypeId, span: Span) -> Operand {
+    /// A new temporary slot with a value.
+    fn temporary_with(&mut self, value: Rvalue, ty: TypeId, span: Span) -> Slot {
         let slot = self.temporary(ty);
         self.assign(slot.into(), value, span);
-        Operand::Copy(slot.into())
+        slot
+    }
+
+    /// Stores a value in a new temporary slot.
+    fn store(&mut self, value: Rvalue, ty: TypeId, span: Span) -> Operand {
+        Operand::Copy(self.temporary_with(value, ty, span).into())
     }
 
     /// Continues only if `cond` is false, and panics otherwise.
     fn panic_if(&mut self, cond: Operand, panic: PanicKind, span: Span) {
+        self.check(cond, false, panic, span);
+    }
+
+    /// Continues only if `cond` is true, and panics otherwise.
+    fn panic_unless(&mut self, cond: Operand, panic: PanicKind, span: Span) {
+        self.check(cond, true, panic, span);
+    }
+
+    fn check(&mut self, cond: Operand, expected: bool, panic: PanicKind, span: Span) {
         let next = self.new_block();
-        self.terminate(TerminatorKind::Assert { cond, expected: false, panic, next }, span);
+        self.terminate(TerminatorKind::Assert { cond, expected, panic, next }, span);
         self.enter(next);
     }
 }

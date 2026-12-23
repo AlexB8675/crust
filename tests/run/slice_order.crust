@@ -1,0 +1,12 @@
+// exit: 101
+// stderr: slice_order.crust:10:16: range start 5 is after its end 2
+
+fn at(i: usize) -> usize { i }
+
+fn main() -> i32 {
+    let a = [1, 2, 3];
+    // Nobody checks how far a pointer reaches, but the order is checked.
+    let p = a.as_ptr();
+    let part = &p[at(5)..at(2)];
+    part.len() as i32
+}

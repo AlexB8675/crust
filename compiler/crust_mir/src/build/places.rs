@@ -1,7 +1,7 @@
 //! Finds the memory that expressions stand for, and builds what pointers need.
 
 use crust_hir::{BinaryOp, ExprId, ExprKind, UnaryOp};
-use crust_source::{Id, Span};
+use crust_source::Span;
 use crust_typeck::{Member, Type, TypeId};
 
 use super::{Builder, slot_of};
@@ -17,13 +17,8 @@ impl Builder<'_> {
                 let pointer = self.operand(pointer);
                 self.pointed_to(pointer)
             }
-            ExprKind::Index { base, index } => {
-                let (ty, span) = (self.type_of(base), self.span(id));
-                let pointer = self.operand_before(base, self.may_write[index.index()]);
-                let by = self.operand(index);
-                let element = self.store(Rvalue::Offset { pointer, by }, ty, span);
-                self.pointed_to(element)
-            }
+            // If it never finishes, nothing more is built, and any place will do.
+            ExprKind::Index { base, index } => self.element(id, base, index).unwrap_or(Slot::RETURN.into()),
             ExprKind::Field { base, .. } => {
                 let base = self.member_place(base);
                 match self.body_types.members.get(&id) {
@@ -43,7 +38,7 @@ impl Builder<'_> {
     }
 
     /// The place whose field or method is used: `base`, or what it leads to after some pointers.
-    fn member_place(&mut self, base: ExprId) -> Place {
+    pub(super) fn member_place(&mut self, base: ExprId) -> Place {
         let derefs = self.body_types.adjustment(base).derefs;
         if derefs == 0 {
             let place = self.place(base);
@@ -69,7 +64,24 @@ impl Builder<'_> {
         self.keep(value, span, may_write)
     }
 
-    fn pointed_to(&mut self, pointer: Operand) -> Place {
+    /// Like `keep`, for a place itself: what is in it may change, but not where it is. For that, the last pointer
+    /// on the way there is copied.
+    pub(super) fn keep_place(&mut self, place: Place, span: Span, may_write: bool) -> Place {
+        let Path { start, len } = place.path;
+        let steps = place.path.steps(&self.projections);
+        let Some(last) = steps.iter().rposition(|step| *step == Projection::Deref) else { return place };
+        let before = if last == 0 { Path::default() } else { Path { start, len: last as u32 } };
+        let after = start as usize + last..start as usize + len as usize;
+        let pointer = Operand::Copy(Place { slot: place.slot, path: before });
+        match self.keep(pointer, span, may_write) {
+            Operand::Copy(kept) if Operand::Copy(kept) != pointer => {
+                after.fold(kept, |place, step| self.project(place, self.projections[step]))
+            }
+            _ => place,
+        }
+    }
+
+    pub(super) fn pointed_to(&mut self, pointer: Operand) -> Place {
         match pointer {
             Operand::Copy(place) if self.current.is_some() => self.project(place, Projection::Deref),
             // The code can't be reached, so nothing is built, and any place will do.
@@ -115,7 +127,7 @@ impl Builder<'_> {
         self.address_of_place(place)
     }
 
-    fn address_of_place(&mut self, place: Place) -> Rvalue {
+    pub(super) fn address_of_place(&mut self, place: Place) -> Rvalue {
         let Path { start, len } = place.path;
         if let Some(Projection::Deref) = place.path.steps(&self.projections).last() {
             // `&*p` is `p`.

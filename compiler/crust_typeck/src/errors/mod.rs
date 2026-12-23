@@ -1,5 +1,6 @@
 //! The wording of type errors.
 
+mod arrays;
 mod changes;
 mod members;
 
@@ -7,7 +8,7 @@ pub use changes::{VariableKind, change_of_immutable};
 pub(crate) use members::not_for_c;
 
 use crust_diagnostics::{Code, Diagnostic};
-use crust_hir::{ExprId, ExprKind};
+use crust_hir::{self as hir, ExprId, ExprKind, LocalId};
 use crust_resolve::FnId;
 use crust_source::{Ident, Span};
 
@@ -52,6 +53,9 @@ impl Checker<'_> {
     }
 
     pub fn mismatch(&mut self, id: ExprId, found: TypeId, expected: Expected) {
+        if self.infer.has_error(found) || self.infer.has_error(expected.ty) {
+            return;
+        }
         let (found_name, expected_name) = (self.describe(found), self.describe(expected.ty));
         let message = format!("expected {expected_name}, found {found_name}");
         let diagnostic =
@@ -63,7 +67,8 @@ impl Checker<'_> {
 
     /// Suggests a way to give an expression the expected type.
     fn how_to_fit(&mut self, id: ExprId, found: TypeId, expected: Expected) -> Option<String> {
-        if let Some(help) = self.how_to_fit_pointer(id, found, expected.ty) {
+        let help = self.how_to_fit_slice(id, found, expected.ty);
+        if let Some(help) = help.or_else(|| self.how_to_fit_pointer(id, found, expected.ty)) {
             return Some(help);
         }
         let kinds = (&self.body.exprs[id].kind, self.infer.look(found), self.infer.look(expected.ty));
@@ -111,16 +116,19 @@ impl Checker<'_> {
                 Some((_, name)) => format!("write `*{name}` for the value it points to"),
                 None => "write `*` in front of it for the value it points to".into(),
             }),
-            (None, Some((to, needs_mutable)), Some((local, name))) if self.infer.could_unify(found, to) => {
-                let is_enough = !needs_mutable || self.body.locals[local].mutable;
-                Some(match is_enough {
-                    true => format!("take its address with `&{name}`"),
-                    false => {
-                        format!("{}, and take its address with `&{name}`", self.how_to_make_mutable(local))
-                    }
-                })
+            (None, Some((to, needs_mutable)), Some((local, _))) if self.infer.could_unify(found, to) => {
+                Some(self.how_to_take_address(local, needs_mutable))
             }
             _ => None,
+        }
+    }
+
+    fn how_to_take_address(&mut self, local: LocalId, needs_mutable: bool) -> String {
+        let hir::Local { name, mutable, .. } = self.body.locals[local];
+        let name = self.names.get(name.name);
+        match mutable || !needs_mutable {
+            true => format!("take its address with `&{name}`"),
+            false => format!("{}, and take its address with `&{name}`", self.how_to_make_mutable(local)),
         }
     }
 
@@ -180,15 +188,22 @@ impl Checker<'_> {
     }
 
     /// `takes` and `given` don't count the value that a method is called on.
-    pub fn wrong_argument_count(&mut self, call: ExprId, function: FnId, takes: usize, given: usize) {
-        let called = &self.program.fns[function];
-        let name = self.program.function_name(called, self.names);
+    pub fn wrong_argument_count(
+        &mut self,
+        call: ExprId,
+        name: &str,
+        defined: Option<Span>,
+        takes: usize,
+        given: usize,
+    ) {
         let arguments = if takes == 1 { "argument" } else { "arguments" };
         let were = if given == 1 { "was" } else { "were" };
         let message = format!("`{name}` takes {takes} {arguments}, but {given} {were} given");
-        self.out.push(
-            Diagnostic::error(Code::E0301, self.span(call), message).also(called.name.span, "defined here"),
-        );
+        let error = Diagnostic::error(Code::E0301, self.span(call), message);
+        self.out.push(match defined {
+            Some(at) => error.also(at, "defined here"),
+            None => error,
+        });
     }
 
     pub fn not_a_function(&mut self, callee: ExprId, ty: TypeId) {
@@ -209,20 +224,34 @@ impl Checker<'_> {
     }
 
     pub fn wrong_operand(&mut self, op: &str, needs: Needs, ty: TypeId, operand: ExprId) {
-        let ty = self.name_of(ty);
         let works_on = match needs {
             Needs::Number => "numbers",
             Needs::SignedNumber => "signed numbers",
-            Needs::Sum | Needs::Order => "numbers and pointers",
-            Needs::Equality => "numbers, pointers and `bool`",
+            Needs::Sum => "numbers and pointers",
+            Needs::Order => "numbers, characters and pointers",
+            Needs::Equality => "numbers, characters, text, pointers and `bool`",
+            Needs::Pointer if matches!(self.infer.look(ty), Look::Known(Type::Slice { .. })) => {
+                let name = self.name_or(operand, "slice");
+                return self.does_not_work_on(
+                    op,
+                    ty,
+                    operand,
+                    format!("write `{name}[0]` for the first of its values"),
+                );
+            }
             Needs::Pointer => "pointers",
             Needs::Integer => "whole numbers",
             Needs::IntegerOrBool => "whole numbers and `bool`",
         };
+        self.does_not_work_on(op, ty, operand, format!("`{op}` works on {works_on}"));
+    }
+
+    fn does_not_work_on(&mut self, op: &str, ty: TypeId, operand: ExprId, help: String) {
+        let ty = self.name_of(ty);
         self.out.push(
             Diagnostic::error(Code::E0305, self.span(operand), format!("`{op}` doesn't work on `{ty}`"))
                 .label(format!("this is `{ty}`"))
-                .help(format!("`{op}` works on {works_on}")),
+                .help(help),
         );
     }
 
@@ -232,6 +261,15 @@ impl Checker<'_> {
             (Type::Pointer { .. }, other) | (other, Type::Pointer { .. }) => matches!(other, Type::Int(_)),
             _ => false,
         };
+        let help = match (self.infer.types.get(from), self.infer.types.get(to)) {
+            _ if is_test => Some("compare it instead, such as `value != 0`"),
+            _ if is_address => Some("convert it to `usize` first"),
+            (Type::Int(_), Type::Char) => {
+                Some("only a `u8` can become a `char`, so convert it to that first")
+            }
+            (Type::Str | Type::Slice { .. }, Type::Pointer { .. }) => Some("write `as_ptr()` instead"),
+            _ => None,
+        };
         let (from, to) = (self.name_of(from), self.name_of(to));
         let mut diagnostic = Diagnostic::error(
             Code::E0306,
@@ -239,12 +277,7 @@ impl Checker<'_> {
             format!("`{from}` can't be converted to `{to}`"),
         )
         .label(format!("this is `{from}`"));
-        if is_test {
-            diagnostic = diagnostic.help("compare it instead, such as `value != 0`");
-        }
-        if is_address {
-            diagnostic = diagnostic.help("convert it to `usize` first");
-        }
+        diagnostic.help = help.map(Into::into);
         self.out.push(diagnostic);
     }
 

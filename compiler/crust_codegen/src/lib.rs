@@ -20,6 +20,7 @@ use crust_typeck::{Layouts, TypeId, Types};
 
 use llvm::Session;
 pub use llvm::llvm_version;
+use runtime::Runtime;
 
 /// The processor that programs are built for by default: any x86-64 with AVX2.
 pub const DEFAULT_CPU: &str = "x86-64-v3";
@@ -84,15 +85,13 @@ fn generate(input: &Input, options: &Options) -> Result<Session, CodegenError> {
     for id in input.functions {
         functions[*id] = Some(calls::declare(&session, input, &input.program.fns[*id]));
     }
-    let mut module = Module { session: &session, input, functions, panic: None };
+    let mut module = Module { session: &session, input, functions, runtime: Runtime::default() };
     for id in input.functions {
         if let Some(body) = &input.program.fns[*id].body {
             function::define(&mut module, *id, body);
         }
     }
-    if let Some(panic) = module.panic {
-        runtime::define_panic(&session, panic);
-    }
+    module.runtime.define(&session);
     let main = input.functions[0];
     let returns_value = input.program.fns[main].signature.ret != TypeId::UNIT;
     runtime::define_main(&session, module.function(main), returns_value);
@@ -106,16 +105,11 @@ struct Module<'a> {
     session: &'a Session,
     input: &'a Input<'a>,
     functions: IdVec<FnId, Option<llvm::Function>>,
-    /// The function that ends the program with a message, once something needs it.
-    panic: Option<llvm::Function>,
+    runtime: Runtime,
 }
 
 impl Module<'_> {
     fn function(&self, id: FnId) -> llvm::Function {
         self.functions[id].expect("every function that is called is in the list")
-    }
-
-    fn panic(&mut self) -> llvm::Function {
-        *self.panic.get_or_insert_with(|| runtime::declare_panic(self.session))
     }
 }

@@ -3,6 +3,7 @@
 use crust_diagnostics::{Code, Diagnostic};
 use crust_source::{Ident, Span, Symbol};
 
+use super::recovery::{closing, is_opening};
 use super::{MAX_DEPTH, Parser};
 use crate::ast::{BinaryOp, Expr, ExprKind, FieldValue, Path, UnaryOp};
 use crate::token::{Token, TokenKind};
@@ -63,7 +64,10 @@ fn compound_assignment(kind: TokenKind) -> Option<BinaryOp> {
 /// Whether this token is a whole value by itself, or stands for one.
 fn is_single_value(kind: TokenKind) -> bool {
     use TokenKind::*;
-    matches!(kind, Ident(_) | SelfValue | Int { .. } | Float { .. } | Str(_) | True | False | Error)
+    matches!(
+        kind,
+        Ident(_) | SelfValue | Int { .. } | Float { .. } | Char(_) | Str(_) | CStr(_) | True | False | Error
+    )
 }
 
 fn starts_expression(kind: TokenKind) -> bool {
@@ -75,10 +79,14 @@ fn starts_expression(kind: TokenKind) -> bool {
             | SelfType
             | Int { .. }
             | Float { .. }
+            | Char(_)
+            | Str(_)
+            | CStr(_)
             | True
             | False
             | LeftParen
             | LeftBrace
+            | LeftBracket
             | Minus
             | Star
             | And
@@ -93,9 +101,9 @@ fn starts_expression(kind: TokenKind) -> bool {
     )
 }
 
-/// No expression starts with `+`, but `++i` gets a better error than a missing argument.
+/// No expression starts with `+`, and none can be `..n`, but they get better errors than a missing argument.
 fn starts_argument(kind: TokenKind) -> bool {
-    starts_expression(kind) || kind == TokenKind::Plus
+    starts_expression(kind) || matches!(kind, TokenKind::Plus | TokenKind::DotDot | TokenKind::DotDotEqual)
 }
 
 impl Parser<'_> {
@@ -125,10 +133,16 @@ impl Parser<'_> {
         expr
     }
 
-    /// Reads any expression, assignments included.
+    /// Reads any expression, assignments and ranges included.
     pub(super) fn expression(&mut self) -> Expr {
         self.nested(|parser| {
+            if parser.at_range() {
+                return parser.range(None);
+            }
             let place = parser.binary(0);
+            if parser.at_range() {
+                return parser.range(Some(place));
+            }
             let kind = parser.peek().kind;
             let op = compound_assignment(kind);
             if op.is_none() && kind != TokenKind::Equal {
@@ -144,6 +158,22 @@ impl Parser<'_> {
             };
             parser.expr(kind, span)
         })
+    }
+
+    fn at_range(&self) -> bool {
+        matches!(self.peek().kind, TokenKind::DotDot | TokenKind::DotDotEqual)
+    }
+
+    /// Reads the `..` or `..=` that is next, and the end after it if there is one.
+    fn range(&mut self, from: Option<Expr>) -> Expr {
+        let operator = self.advance();
+        let start = from.as_ref().map_or(operator.span, |from| from.span);
+        let inclusive = operator.kind == TokenKind::DotDotEqual;
+        let is_block = self.in_condition && self.at(TokenKind::LeftBrace);
+        let has_end = inclusive || (starts_expression(self.peek().kind) && !is_block);
+        let to = has_end.then(|| Box::new(self.nested(|parser| parser.binary(0))));
+        let span = self.span_from(start);
+        self.expr(ExprKind::Range { from: from.map(Box::new), to, inclusive }, span)
     }
 
     /// Reads operands joined by operators that bind at least as tightly as `minimum`.
@@ -354,12 +384,66 @@ impl Parser<'_> {
             };
             path.prefix.push(std::mem::replace(&mut path.name, name));
         }
+        if self.at_macro() && path.prefix.is_empty() {
+            return self.macro_call(path.name);
+        }
         let is_literal = self.at(TokenKind::LeftBrace) && first != Symbol::SELF_VALUE;
         if is_literal && (!self.in_condition || self.starts_fields()) {
             return self.struct_literal(path, start);
         }
         let span = self.span_from(start);
         self.expr(ExprKind::Path(path), span)
+    }
+
+    /// Whether the `!` and the bracket of a macro call are next.
+    fn at_macro(&self) -> bool {
+        let next = self.peek();
+        next.kind == TokenKind::Not
+            && !next.starts_line
+            && self.tokens.get(self.position + 1).is_some_and(|token| is_opening(token.kind))
+    }
+
+    /// Reads what follows the name of a macro. `panic!` is the only one so far.
+    fn macro_call(&mut self, name: Ident) -> Expr {
+        self.advance();
+        let open = self.position;
+        self.advance();
+        let text = if self.names.get(name.name) == "panic" {
+            self.panic_text()
+        } else {
+            self.recovery.count += 1;
+            let message = format!("there is no macro `{}!`", self.names.get(name.name));
+            let error = Diagnostic::error(Code::E0204, name.span, message);
+            self.out.push(error.help("`panic!` is the only macro so far"));
+            None
+        };
+        if text.is_none()
+            && let Some(partner) = self.partner(open)
+        {
+            self.position = partner;
+        }
+        self.close(open, &closing(self.tokens[open].kind).describe(self.names));
+        let span = self.span_from(name.span);
+        self.expr(text.map_or(ExprKind::Error, ExprKind::Panic), span)
+    }
+
+    /// Reads the text of a `panic!`, or reports what is there instead.
+    fn panic_text(&mut self) -> Option<Symbol> {
+        let first = self.peek();
+        let TokenKind::Str(text) = first.kind else {
+            let help = "write the message, as in `panic!(\"no space left\")`";
+            self.unexpected_with_help("a text", Some(help));
+            return None;
+        };
+        self.advance();
+        let has_value = self.eat(TokenKind::Comma) && starts_argument(self.peek().kind);
+        if has_value || self.names.get(text).contains(['{', '}']) {
+            let help =
+                "this can only be fixed text for now; values need formatted printing, which comes later";
+            self.report(first.span, "`panic!` can't show values yet", help);
+            return None;
+        }
+        Some(text)
     }
 
     /// Whether the `{` that is next must start the fields of a struct literal: no block starts with `{ x:` or
@@ -423,6 +507,7 @@ impl Parser<'_> {
         let kind = match token.kind {
             TokenKind::If => return self.if_expression(),
             TokenKind::LeftParen => return self.parenthesized(),
+            TokenKind::LeftBracket => return self.array(),
             TokenKind::LeftBrace => {
                 let block = self.block();
                 let span = block.span;
@@ -447,6 +532,9 @@ impl Parser<'_> {
             }
             TokenKind::Int { value, suffix } => ExprKind::Int { value, suffix },
             TokenKind::Float { text, suffix } => ExprKind::Float { text, suffix },
+            TokenKind::Char(value) => ExprKind::Char(value),
+            TokenKind::Str(text) => ExprKind::Str(text),
+            TokenKind::CStr(text) => ExprKind::CStr(text),
             TokenKind::True => ExprKind::Bool(true),
             TokenKind::False => ExprKind::Bool(false),
             TokenKind::Break => ExprKind::Break,
@@ -474,6 +562,30 @@ impl Parser<'_> {
         }
         let is_broken = self.recovery.count > errors_before;
         self.expr(if is_broken { ExprKind::Error } else { ExprKind::Tuple(values) }, span)
+    }
+
+    /// Reads `[a, b]` or `[value; len]`.
+    fn array(&mut self) -> Expr {
+        let (open, errors_before) = (self.position, self.recovery.count);
+        let start = self.advance().span;
+        let (mut is_first, mut len) = (true, None);
+        let mut values = self.list(open, "a value", starts_argument, |parser| {
+            let value = parser.expression();
+            if std::mem::take(&mut is_first) && parser.eat(TokenKind::Semicolon) {
+                len = Some(Box::new(parser.expression()));
+                if parser.at(TokenKind::Comma) {
+                    parser.unexpected("`]`");
+                }
+            }
+            value
+        });
+        let span = self.span_from(start);
+        let kind = match len {
+            _ if self.recovery.count > errors_before => ExprKind::Error,
+            Some(len) => ExprKind::Repeat { value: Box::new(values.remove(0)), len },
+            None => ExprKind::Array(values),
+        };
+        self.expr(kind, span)
     }
 
     fn if_expression(&mut self) -> Expr {

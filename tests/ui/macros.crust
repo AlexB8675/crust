@@ -1,0 +1,19 @@
+// `panic!` is the only macro so far.
+
+fn f(n: i32) -> i32 {
+    print!("a");
+    println!("{}", n);
+    let v = vec![1, 2, 3];
+    assert!(n > 0, "not positive");
+    panick!("typo");
+    panic!("{}", n);
+    panic!("n is {n}");
+    panic!(n);
+    panic!();
+    panic!("a", "b");
+    panic("a function");
+    panic!["other brackets"];
+    panic!("this is right")
+}
+
+fn main() { }

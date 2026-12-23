@@ -1,7 +1,8 @@
 //! Builds and runs every program in `tests/run`. Comments at the top of each file say what must happen:
 //!
 //! - `// exit: N` is the exit code, 0 if it isn't given.
-//! - `// stdout: TEXT` is everything the program prints.
+//! - `// stdout: TEXT` is a line that the program prints. Together, these lines are everything it prints, except
+//!   for spaces and empty lines at the end.
 //! - `// stderr: TEXT` is a part of what it prints to the error stream. Without it, nothing may be printed.
 //!
 //! With `debug` or `release` in front, as in `// debug exit: 101`, a line is for that build only.
@@ -31,7 +32,7 @@ fn problem(source: &Path, build: &str) -> Option<String> {
     let exit = expected("exit").first().map_or(0, |code| code.parse().unwrap());
     let wanted = expected("stderr");
     let is_right = output.status.code() == Some(exit)
-        && stdout == expected("stdout").concat()
+        && stdout.trim_end() == expected("stdout").join("\n").trim_end()
         && wanted.iter().all(|text| stderr.contains(text))
         && stderr.is_empty() == wanted.is_empty();
     let found =

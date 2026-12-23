@@ -23,7 +23,7 @@ primitive_types! {
     I8 "i8" I16 "i16" I32 "i32" I64 "i64" Isize "isize"
     U8 "u8" U16 "u16" U32 "u32" U64 "u64" Usize "usize"
     F32 "f32" F64 "f64"
-    Bool "bool"
+    Bool "bool" Char "char" Str "str"
 }
 
 impl PrimitiveType {
@@ -32,7 +32,7 @@ impl PrimitiveType {
     }
 
     pub fn is_integer(self) -> bool {
-        !self.is_float() && self != Self::Bool
+        !matches!(self, Self::F32 | Self::F64 | Self::Bool | Self::Char | Self::Str)
     }
 }
 

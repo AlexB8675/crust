@@ -95,7 +95,7 @@ impl Lowerer<'_, '_> {
     }
 
     /// An unknown value that still has the expressions in it, so that they are checked.
-    fn broken(&mut self, stmts: Vec<ExprId>, span: Span) -> ExprKind {
+    pub(super) fn broken(&mut self, stmts: Vec<ExprId>, span: Span) -> ExprKind {
         let tail = Some(self.push(ExprKind::Error, span));
         ExprKind::Block { stmts, tail }
     }

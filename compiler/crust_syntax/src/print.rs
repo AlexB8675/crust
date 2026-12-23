@@ -32,6 +32,12 @@ impl Printer<'_> {
         self.out.push_str(self.names.get(name));
     }
 
+    /// Prints text in quotes, with escapes.
+    fn quoted(&mut self, prefix: &str, text: Symbol) {
+        let text = self.names.get(text);
+        write!(self.out, "{prefix}{text:?}").expect("writing to a string can't fail");
+    }
+
     fn item(&mut self, item: &Item) {
         match item {
             Item::Fn(function) => self.function(function),
@@ -117,6 +123,18 @@ impl Printer<'_> {
                 self.text(if *mutable { "*" } else { "*const " });
                 self.ty(to);
             }
+            TypeExpr::Slice { mutable, of, .. } => {
+                self.text(if *mutable { "*[" } else { "*const [" });
+                self.ty(of);
+                self.text("]");
+            }
+            TypeExpr::Array { of, len, .. } => {
+                self.text("[");
+                self.ty(of);
+                self.text("; ");
+                self.expr(len);
+                self.text("]");
+            }
             TypeExpr::Error(_) => self.text("error"),
         }
     }
@@ -184,8 +202,24 @@ impl Printer<'_> {
                 suffix.iter().for_each(|suffix| self.name(*suffix));
             }
             ExprKind::Bool(value) => self.text(if *value { "true" } else { "false" }),
+            ExprKind::Char(value) => self.text(&format!("{value:?}")),
+            ExprKind::Str(text) => self.quoted("", *text),
+            ExprKind::CStr(text) => self.quoted("c", *text),
             ExprKind::Path(path) => self.path(path),
             ExprKind::Tuple(values) => self.list("tuple", values),
+            ExprKind::Array(values) => self.list("array", values),
+            ExprKind::Repeat { value, len } => self.list("repeat", [&**value, len]),
+            ExprKind::Range { from, to, inclusive } => {
+                self.text(if *inclusive { "(..=" } else { "(.." });
+                for end in [from, to] {
+                    self.text(" ");
+                    match end {
+                        Some(end) => self.expr(end),
+                        None => self.text("_"),
+                    }
+                }
+                self.text(")");
+            }
             ExprKind::StructLiteral { path, fields } => {
                 self.text("(struct ");
                 self.path(path);
@@ -256,6 +290,11 @@ impl Printer<'_> {
             ExprKind::Return(value) => self.list("return", value.as_deref()),
             ExprKind::Break => self.text("break"),
             ExprKind::Continue => self.text("continue"),
+            ExprKind::Panic(text) => {
+                self.text("(panic ");
+                self.quoted("", *text);
+                self.text(")");
+            }
             ExprKind::Error => self.text("error"),
         }
     }

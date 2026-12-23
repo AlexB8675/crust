@@ -1,0 +1,38 @@
+// Mistakes in characters and text. Each is reported once, and what follows is read normally.
+
+fn characters() {
+    let a = '';
+    let b = 'ab';
+    let c = '\q';
+    let d = '\xff';
+    let e = '\u{d800}';
+    let f = '\u{110000}';
+    let g = '\u41';
+    let h = 'e\u{301}';
+    let i = "a\qb\xff";
+    let j = c"a\0b";
+    let k = "\u{}";
+}
+
+fn text(s: str) {
+    s[0];
+    s[0] = 65;
+    s + "b";
+    s < "b";
+    s == 'b';
+    s.length();
+    s.chars();
+    s.len(1);
+    let t: String = s;
+    let u: str = c"for C";
+    let v: *const u8 = "for Crust";
+    let w = 'a' + 1;
+    let x = 97u32 as char;
+    let y = 'a' as f64;
+}
+
+fn main() {
+    let t = "this text goes on
+    and here comes more of it";
+    let u = "the last one never ends;
+}

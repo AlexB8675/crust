@@ -2,7 +2,7 @@
 
 use crust_hir::{BinaryOp, UnaryOp};
 use crust_resolve::FnId;
-use crust_source::{Id, IdVec, Ident, Interner, Span};
+use crust_source::{Id, IdVec, Ident, Interner, Span, Symbol};
 use crust_typeck::{Signature, Type, TypeId, Types};
 
 crust_source::define_id!(
@@ -67,6 +67,10 @@ pub enum Projection {
     Deref,
     /// To a field of a struct or tuple.
     Field(u32),
+    /// To the value of an array with this number, which exists.
+    Element(u32),
+    /// To the value of an array whose number is in this slot. A check that it exists comes before.
+    Index(Slot),
 }
 
 impl Function {
@@ -141,6 +145,10 @@ pub enum Operand {
     Int(i128, TypeId),
     Float(f64, TypeId),
     Bool(bool),
+    Char(char),
+    Str(Symbol),
+    /// Text for C, and the type of a pointer to it. It ends with a zero byte that isn't in the text here.
+    CStr(Symbol, TypeId),
     Unit,
 }
 
@@ -153,6 +161,7 @@ pub enum Rvalue {
     /// Whether an integer `+`, `-` or `*` gives a result that doesn't fit.
     Overflows(BinaryOp, Operand, Operand),
     Cast(Operand, TypeId),
+    /// The address of an array can also be used as that of its first value.
     AddressOf(Place),
     /// Moves a pointer by a number of values, which is an `isize` or a `usize`.
     Offset {
@@ -161,6 +170,26 @@ pub enum Rvalue {
     },
     /// How many values lie between two pointers: the first minus the second, as an `isize`.
     Distance(Operand, Operand),
+    /// A slice or a text that starts where a pointer leads to. Like its address, the pointer to a whole array is
+    /// also one to its first value.
+    Slice {
+        pointer: Operand,
+        len: Operand,
+    },
+    /// The number of values in a slice, or of bytes in a text.
+    Len(Operand),
+    /// The pointer to the first value of a slice, or to the first byte of a text.
+    Pointer(Operand),
+    /// An array with the same value this many times.
+    Repeat(Operand, u64),
+    /// Whether two texts have the same bytes.
+    TextEqual(Operand, Operand),
+    /// Whether a character of a text starts at a byte. The end of the text counts as one. The byte must not come
+    /// after it.
+    IsCharStart {
+        text: Operand,
+        at: Operand,
+    },
 }
 
 pub struct Terminator {
@@ -189,11 +218,14 @@ pub enum TerminatorKind {
         next: BlockId,
     },
     Return,
+    /// Ends the program with this message.
+    Panic(Symbol),
     /// Stands at the end of blocks that nothing jumps to.
     Unreachable,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// Why a check ends the program. The numbers in the messages are operands of type `usize`.
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum PanicKind {
     /// The operator is `+`, `-` or `*`.
     Overflow(BinaryOp),
@@ -201,19 +233,68 @@ pub enum PanicKind {
     ShiftTooLarge,
     DivideByZero,
     DivideOverflow,
+    /// An array or a slice has no value with this number.
+    Index {
+        index: Operand,
+        len: Operand,
+    },
+    /// A new slice would go on after the last value.
+    SliceEnd {
+        end: Operand,
+        len: Operand,
+    },
+    SliceOrder {
+        from: Operand,
+        to: Operand,
+    },
+    /// A part of a text would start or end between the bytes of a character.
+    InsideCharacter {
+        at: Operand,
+        len: Operand,
+    },
+}
+
+/// What a panic says.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum PanicMessage<'a> {
+    Text(&'a str),
+    /// Three texts with two numbers between them.
+    Numbers([&'a str; 3], [Operand; 2]),
 }
 
 impl PanicKind {
-    pub fn message(self) -> &'static str {
+    pub fn message(self) -> PanicMessage<'static> {
+        use PanicMessage::{Numbers, Text};
         match self {
-            PanicKind::Overflow(BinaryOp::Sub) => "overflow in subtraction",
-            PanicKind::Overflow(BinaryOp::Mul) => "overflow in multiplication",
-            PanicKind::Overflow(_) => "overflow in addition",
-            PanicKind::NegOverflow => "overflow in negation",
-            PanicKind::ShiftTooLarge => "shift amount too large",
-            PanicKind::DivideByZero => "division by zero",
-            PanicKind::DivideOverflow => "overflow in division",
+            PanicKind::Overflow(BinaryOp::Sub) => Text("overflow in subtraction"),
+            PanicKind::Overflow(BinaryOp::Mul) => Text("overflow in multiplication"),
+            PanicKind::Overflow(_) => Text("overflow in addition"),
+            PanicKind::NegOverflow => Text("overflow in negation"),
+            PanicKind::ShiftTooLarge => Text("shift amount too large"),
+            PanicKind::DivideByZero => Text("division by zero"),
+            PanicKind::DivideOverflow => Text("overflow in division"),
+            PanicKind::Index { index, len } => {
+                Numbers(["index ", " is out of bounds for length ", ""], [index, len])
+            }
+            PanicKind::SliceEnd { end, len } => {
+                Numbers(["range end ", " is out of bounds for length ", ""], [end, len])
+            }
+            PanicKind::SliceOrder { from, to } => {
+                Numbers(["range start ", " is after its end ", ""], [from, to])
+            }
+            PanicKind::InsideCharacter { at, len } => {
+                Numbers(["byte ", " is inside a character of a text with ", " bytes"], [at, len])
+            }
         }
+    }
+
+    /// The numbers in the message.
+    pub fn operands(self) -> impl Iterator<Item = Operand> {
+        let numbers = match self.message() {
+            PanicMessage::Text(_) => None,
+            PanicMessage::Numbers(_, numbers) => Some(numbers),
+        };
+        numbers.into_iter().flatten()
     }
 }
 
@@ -267,9 +348,21 @@ impl Body {
     pub fn type_of(&self, operand: &Operand, types: &Types) -> TypeId {
         match operand {
             Operand::Copy(place) => self.place_type(*place, types),
-            Operand::Int(_, ty) | Operand::Float(_, ty) => *ty,
+            constant => constant.constant_type(),
+        }
+    }
+}
+
+impl Operand {
+    /// The type of a constant.
+    pub(crate) fn constant_type(&self) -> TypeId {
+        match self {
+            Operand::Int(_, ty) | Operand::Float(_, ty) | Operand::CStr(_, ty) => *ty,
             Operand::Bool(_) => TypeId::BOOL,
+            Operand::Char(_) => TypeId::CHAR,
+            Operand::Str(_) => TypeId::STR,
             Operand::Unit => TypeId::UNIT,
+            Operand::Copy(_) => unreachable!("the type of a place is that of its memory"),
         }
     }
 }
@@ -288,6 +381,8 @@ impl Projection {
             (Projection::Field(index), Type::Adt(adt)) => {
                 types.adt(adt).variants[0].fields.get(index as usize).map(|field| field.ty)
             }
+            (Projection::Element(index), Type::Array { of, len }) if u64::from(index) < len => Some(of),
+            (Projection::Index(_), Type::Array { of, .. }) => Some(of),
             _ => None,
         }
     }
@@ -296,11 +391,19 @@ impl Projection {
 impl Rvalue {
     pub fn for_each_operand(&self, mut visit: impl FnMut(&Operand)) {
         match self {
-            Rvalue::Use(operand) | Rvalue::Unary(_, operand) | Rvalue::Cast(operand, _) => visit(operand),
+            Rvalue::Use(operand)
+            | Rvalue::Unary(_, operand)
+            | Rvalue::Cast(operand, _)
+            | Rvalue::Len(operand)
+            | Rvalue::Pointer(operand)
+            | Rvalue::Repeat(operand, _) => visit(operand),
             Rvalue::Binary(_, left, right)
             | Rvalue::Overflows(_, left, right)
             | Rvalue::Offset { pointer: left, by: right }
-            | Rvalue::Distance(left, right) => {
+            | Rvalue::Distance(left, right)
+            | Rvalue::Slice { pointer: left, len: right }
+            | Rvalue::TextEqual(left, right)
+            | Rvalue::IsCharStart { text: left, at: right } => {
                 visit(left);
                 visit(right);
             }
@@ -312,9 +415,16 @@ impl Rvalue {
 impl TerminatorKind {
     pub fn for_each_operand(&self, mut visit: impl FnMut(&Operand)) {
         match self {
-            TerminatorKind::If { cond, .. } | TerminatorKind::Assert { cond, .. } => visit(cond),
+            TerminatorKind::If { cond, .. } => visit(cond),
+            TerminatorKind::Assert { cond, panic, .. } => {
+                visit(cond);
+                panic.operands().for_each(|operand| visit(&operand));
+            }
             TerminatorKind::Call { args, .. } => args.iter().for_each(visit),
-            TerminatorKind::Goto(_) | TerminatorKind::Return | TerminatorKind::Unreachable => {}
+            TerminatorKind::Goto(_)
+            | TerminatorKind::Return
+            | TerminatorKind::Panic(_)
+            | TerminatorKind::Unreachable => {}
         }
     }
 
@@ -325,7 +435,7 @@ impl TerminatorKind {
             | TerminatorKind::Call { next, .. }
             | TerminatorKind::Assert { next, .. } => (Some(next), None),
             TerminatorKind::If { then, otherwise, .. } => (Some(then), Some(otherwise)),
-            TerminatorKind::Return | TerminatorKind::Unreachable => (None, None),
+            TerminatorKind::Return | TerminatorKind::Panic(_) | TerminatorKind::Unreachable => (None, None),
         };
         first.into_iter().chain(second)
     }
@@ -339,7 +449,7 @@ impl TerminatorKind {
                 visit(then);
                 visit(otherwise);
             }
-            TerminatorKind::Return | TerminatorKind::Unreachable => {}
+            TerminatorKind::Return | TerminatorKind::Panic(_) | TerminatorKind::Unreachable => {}
         }
     }
 }

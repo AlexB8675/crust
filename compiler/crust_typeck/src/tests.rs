@@ -295,7 +295,7 @@ fn a_broken_signature_or_call_has_no_type_errors() {
         ("extern \"C\" { const X: i32; fn add(a: i32, b: i32) -> i32; }", E0100),
         ("fn add(a: i32, b: i32) -> i32 { a + b } fn h(x: i32) -> i32 { add(x, %x) }", E0100),
         ("fn add(a: i32, b: i32) -> i32 { a + b } fn h(x: i32) -> i32 { add(%x, x) }", E0100),
-        ("fn add(a: i32, b: i32) -> i32 { a + b } fn h() -> i32 { add(\"text\") }", E0100),
+        ("fn add(a: i32, b: i32) -> i32 { a + b } fn h() -> i32 { add(%) }", E0100),
     ] {
         assert_eq!(codes(&format!("{source} {uses}")), [want], "{source}");
     }
@@ -684,4 +684,212 @@ fn a_tuple_in_the_second_branch_fits_the_first_one() {
         assert_eq!(error.help.as_deref(), Some(help), "{source}");
         assert!(error.secondary[0].text.starts_with("this is `("), "{source}: {:?}", error.secondary);
     }
+}
+
+#[test]
+fn array_and_text_errors() {
+    for (source, want) in [
+        ("fn g(s: *const [i32]) { } fn f() { let a = [1, 2, 3]; g(&a); g(&a[1..]); g(&[4, 5]); }", vec![]),
+        ("fn g(s: *[i32]) { } fn f() { let a = [1, 2]; g(&a); }", vec![E0300]),
+        ("fn f() { let a = [1, true]; }", vec![E0300]),
+        ("fn f() { let a = []; }", vec![E0304]),
+        ("fn f() { let a: [i32; 3] = [1, 2]; }", vec![E0300]),
+        ("fn f() { let s = &[1, 2][0..1]; }", vec![E0316]),
+        ("fn f(s: str) { s.len(); s.as_bytes()[0]; s == \"a\"; &s[1..]; }", vec![]),
+        ("fn f(s: str) { s[0]; }", vec![E0305]),
+        ("fn f() { 'a' as u32; 97u8 as char; }", vec![]),
+        ("fn f() { 97u32 as char; }", vec![E0306]),
+        ("fn f() -> i32 { panic!(\"no\") }", vec![]),
+        ("fn f() { print!(\"a\"); }", vec![E0204]),
+        ("fn f() { panic!(\"{}\", 1); }", vec![E0100]),
+        ("fn f() { let a: [u8; 3000000000]; }", vec![E0312]),
+    ] {
+        assert_eq!(codes(source), want, "{source}");
+    }
+    assert_eq!(help("fn f(s: str) { s[0]; }"), "write `s.as_bytes()[0]` for a byte of the text");
+}
+
+#[test]
+fn types_of_arrays_and_slices() {
+    let given = "struct P { a: [i32; 2] } fn f(a: [u8; 3], s: *[u8], c: *const [u8], t: str, p: *[u8; 3], q: *const P, r: *u8, i: usize)";
+    for (value, want) in [
+        ("[1, 2, 3]", "[i32; 3]"),
+        ("[1, i]", "[usize; 2]"),
+        ("[return, 1.5]", "[f64; 2]"),
+        ("[return; 2]", "[(); 2]"),
+        ("[[0u8; 4]; 2]", "[[u8; 4]; 2]"),
+        ("[r, &a[0] as *u8]", "[*u8; 2]"),
+        ("[r, &a[0]]", "[*const u8; 2]"),
+        ("[(1, 'a')]", "[(i32, char); 1]"),
+        ("&a", "*const [u8; 3]"),
+        ("a[i]", "u8"),
+        ("p[i]", "u8"),
+        ("s[i]", "u8"),
+        ("&a[i]", "*const u8"),
+        ("&p[i]", "*u8"),
+        ("&s[i]", "*u8"),
+        ("&c[i]", "*const u8"),
+        ("&a[..]", "*const [u8]"),
+        ("&p[1..]", "*[u8]"),
+        ("&s[i..i]", "*[u8]"),
+        ("&c[..2]", "*const [u8]"),
+        ("&r[..2]", "*[u8]"),
+        ("&t[1..]", "str"),
+        ("&q.a[..]", "*const [i32]"),
+        ("q.a[0]", "i32"),
+        ("{ let mut m = a; &m[..] }", "*[u8]"),
+        ("{ let mut m = a; &m[0] }", "*u8"),
+        ("a.len()", "usize"),
+        ("p.len()", "usize"),
+        ("(&t).len()", "usize"),
+        ("a.as_ptr()", "*const u8"),
+        ("p.as_ptr()", "*u8"),
+        ("s.as_ptr()", "*u8"),
+        ("c.as_ptr()", "*const u8"),
+        ("t.as_ptr()", "*const u8"),
+        ("t.as_bytes()", "*const [u8]"),
+        ("s.get_unchecked(i)", "*u8"),
+        ("q.a.get_unchecked(1)", "*const i32"),
+        ("s as *const [u8]", "*const [u8]"),
+        ("c as *[u8]", "*[u8]"),
+        ("p as *const [u8]", "*const [u8]"),
+        ("p as *u8", "*u8"),
+        ("\"a\"", "str"),
+        ("c\"a\"", "*const u8"),
+        ("'a' < 'b'", "bool"),
+        ("97 as char", "char"),
+        ("t != \"b\"", "bool"),
+        ("if true { &a[..] } else { &p[..] }", "*const [u8]"),
+    ] {
+        assert_eq!(type_of(&format!("{given} {{ let x = {value}; }}"), "x"), want, "{value}");
+    }
+}
+
+#[test]
+fn pointers_to_arrays_become_slices() {
+    for source in [
+        "fn f() -> *const [u8] { let a = [1, 2]; let s: *const [u8] = &a; return s; }",
+        "fn f(p: *[u8; 2]) -> *const [u8] { p }",
+        "fn f(p: *[u8; 2], b: bool, s: *[u8]) -> *[u8] { if b { p } else { s } }",
+        "struct S { s: *const [u8] } fn f(p: *[u8; 2]) { S { s: p }; let t: (*const [u8], str) = (p, \"\"); }",
+        "fn f(p: *[u8; 2], s: *[u8]) { let a: [*const [u8]; 2] = [p, s]; }",
+        "fn f(p: *[u8; 2]) { let mut s: *const [u8]; s = p; }",
+        "fn g(s: *const [str]) { } fn f() { g(&[]); g(&[\"a\"; 3]); }",
+    ] {
+        assert_eq!(codes(source), [], "{source}");
+    }
+    for source in [
+        "fn f(p: *const [u8; 2]) -> *[u8] { p }",
+        "fn f(p: *[u8; 2]) -> *[i8] { p }",
+        "fn f(p: *[u8; 2]) -> *[*u8] { p }",
+        "fn f(p: *const [u8]) -> *[u8; 2] { p }",
+        "fn f(p: **[u8; 2]) -> **[u8] { p }",
+    ] {
+        assert_eq!(codes(source), [E0300], "{source}");
+    }
+}
+
+#[test]
+fn array_help() {
+    let given = "struct P { a: [i32; 2] } extern \"C\" { fn puts(t: *const u8); } fn g(s: *[i32]) { } fn b(s: *const [u8]) { }
+        fn f(a: [i32; 3], s: *const [i32], t: str, q: *const P, r: *i32, i: i32, u: usize)";
+    for (source, code, want) in [
+        ("a[i]", E0300, "convert it with `i as usize`"),
+        ("s[1.5]", E0300, ""),
+        ("a[-1]", E0305, "`-` works on signed numbers"),
+        ("i[0]", E0305, "`[]` works on arrays, slices and pointers"),
+        ("t[u]", E0305, "write `t.as_bytes()[u]` for a byte of the text"),
+        ("\"ab\"[u + 1]", E0305, "write `.as_bytes()[…]` for a byte of the text"),
+        ("*s", E0305, "write `s[0]` for the first of its values"),
+        ("&i[..]", E0305, "only arrays, slices, text and pointers have parts"),
+        ("&r[1..]", E0305, "write where the slice ends, as in `&r[..3]`"),
+        ("&a[i..]", E0300, "convert it with `i as usize`"),
+        ("a[0] = 1", E0307, "copy it first: `let mut a = a;`"),
+        ("s[0] = 1", E0315, "only a `*[i32]` can change what it points to"),
+        ("q.a[0] += 1", E0315, "only a `*P` can change what it points to"),
+        ("t.as_bytes()[0] = 1", E0315, "only a `*[u8]` can change what it points to"),
+        ("[1, 2][0] = 1", E0100, "only variables and what pointers point to can change"),
+        ("g(&a)", E0300, "copy it first: `let mut a = a;`"),
+        ("g(&a[1..])", E0300, "copy it first: `let mut a = a;`"),
+        ("g(a)", E0300, "copy it first: `let mut a = a;`, and take its address with `&a`"),
+        ("g(s)", E0300, "convert it with `s as *[i32]`"),
+        ("g(r)", E0300, "write how many values it has, as in `&r[..3]`"),
+        ("puts(\"a\")", E0300, "write `c\"a\"` for text that C can read"),
+        ("puts(t)", E0300, "C needs a zero byte at the end of a text, which a `str` doesn't have"),
+        ("b(t)", E0300, "write `t.as_bytes()` for its bytes"),
+        ("let c: char = \"a\"", E0300, "write `'a'` for a character"),
+        ("let c: u8 = 'a'", E0300, "convert it with `as u8`"),
+        ("let c: char = 5u8", E0300, "convert it with `as char`"),
+        ("let p: *const i32 = s", E0300, "write `s.as_ptr()` for a pointer to its first value"),
+        ("u as char", E0306, "only a `u8` can become a `char`, so convert it to that first"),
+        ("t as *const u8", E0306, "write `as_ptr()` instead"),
+        ("s as *const [u8]", E0306, ""),
+        ("s == s", E0305, "`==` works on numbers, characters, text, pointers and `bool`"),
+        ("t < t", E0305, "`<` works on numbers, characters and pointers"),
+        ("s.len", E0311, "call it with `len()`"),
+        ("a.lenn()", E0311, "did you mean `len`?"),
+        ("t.get_unchecked(0)", E0311, "it has `len()`, `as_ptr()` and `as_bytes()`"),
+        ("s.len(1)", E0301, ""),
+        ("s.get_unchecked()", E0301, ""),
+        ("s.get_unchecked(i)", E0300, "convert it with `i as usize`"),
+        ("[]", E0304, "give it a type, as in `let a: [i32; 0] = [];`"),
+        (
+            "let p = [1, 2].as_ptr()",
+            E0316,
+            "store the value in a variable first, and take the address of that",
+        ),
+        (
+            "let p = (&[1, 2][..]).get_unchecked(0)",
+            E0316,
+            "store the value in a variable first, and take the address of that",
+        ),
+        ("let p = [&5, &6]", E0316, "store the value in a variable first, and take the address of that"),
+    ] {
+        let source = format!("{given} {{ {source}; }}");
+        // `[&5, &6]` has two mistakes.
+        let error = checked(&source).errors.remove(0);
+        assert_eq!((error.code, error.help.as_deref().unwrap_or_default()), (code, want), "{source}");
+        if !source.contains("&6") {
+            assert_eq!(codes(&source), [code], "{source}");
+        }
+    }
+}
+
+#[test]
+fn text_and_arrays_do_not_go_to_c() {
+    for (ty, want) in [
+        ("str", "take a `*const u8`, and pass a text such as `c\"abc\"`"),
+        ("*const [u8]", "take a pointer and the number of values"),
+        ("[u8; 2]", "take a pointer to the first value"),
+        ("char", "use numbers, `bool` or pointers"),
+    ] {
+        let error = error(&format!("extern \"C\" {{ fn f(a: {ty}); }}"));
+        assert_eq!((error.code, error.help.as_deref()), (E0318, Some(want)), "{ty}");
+    }
+}
+
+#[test]
+fn broken_arrays_cause_no_more_errors() {
+    for (source, code) in [
+        ("fn f(a: [i32; 2]) { a[1..2].foo(); }", E0100),
+        ("fn f(a: [i32; 2]) { let x: str = a[1..2]; }", E0100),
+        ("fn f(a: [i32; 2], n: usize) { let b = [0; n]; b.len() + b[0]; }", E0310),
+        ("fn f(a: [i32; 1 + 1]) { a.foo; a[0] == \"\"; } fn g() { f(1); }", E0310),
+        ("fn f() { let a = [x, 1, true]; let b: str = a; }", E0200),
+        ("fn f() { let a = 'ab'; a.foo(); }", E0004),
+        ("fn f() { let a = []; a.len(); a[0].x; }", E0304),
+        ("fn f() { panic!(1).x; }", E0100),
+        ("fn f() { let b: str = (x, 1); }", E0200),
+        ("fn f() { let b: str = &(1, [x]); }", E0200),
+    ] {
+        assert_eq!(codes(source), [code], "{source}");
+    }
+}
+
+#[test]
+fn types_that_contain_large_arrays() {
+    assert_eq!(codes("fn f() { let a: [u8; 2147483647]; let b: [[u8; 0]; 9000000000000000000]; }"), []);
+    assert_eq!(codes("fn f() { let a: [[u8; 65536]; 32768]; }"), [E0312]);
+    assert_eq!(codes("struct S { a: [u64; 268435456] } fn f(s: *S) { s.a.len(); }"), [E0312]);
+    assert_eq!(codes("fn f() { [[0; 4294967296]; 4294967296]; }"), [E0312]);
 }

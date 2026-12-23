@@ -3,6 +3,7 @@
 //! See `docs/compiler/typeck.md`.
 
 mod adts;
+mod arrays;
 mod check;
 mod convert;
 mod errors;
@@ -19,5 +20,5 @@ mod types;
 pub use check::{BodyTypes, Signature, Typed, check};
 pub use errors::{VariableKind, change_of_immutable};
 pub use layout::{Layout, Layouts, Scalar, ValueKind};
-pub use members::{Adjustment, Member};
+pub use members::{Adjustment, Builtin, Member};
 pub use types::{Adt, Field, FloatType, IntType, ListId, Type, TypeId, Types, Variant};

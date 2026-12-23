@@ -2,6 +2,7 @@
 
 use std::collections::hash_map::Entry;
 
+use crust_diagnostics::Diagnostic;
 use crust_resolve::{AdtId, Resolution, Resolutions, primitive, structs};
 use crust_source::{Id, IdVec, Ident, Interner, Symbol};
 use crust_syntax::ast::{File, NodeId, StructItem, TypeExpr};
@@ -14,6 +15,8 @@ pub(super) struct TypeLowerer<'a> {
     pub resolutions: &'a Resolutions,
     pub names: &'a Interner,
     pub refs: IdVec<TypeRefId, TypeRef>,
+    /// What is wrong with the lengths of arrays.
+    pub errors: Vec<Diagnostic>,
 }
 
 impl TypeLowerer<'_> {
@@ -24,6 +27,11 @@ impl TypeLowerer<'_> {
             TypeExpr::Tuple(types, _) => TypeRefKind::Tuple(types.iter().map(|ty| self.ty(ty)).collect()),
             TypeExpr::Pointer { mutable, to, .. } => {
                 TypeRefKind::Pointer { mutable: *mutable, to: self.ty(to) }
+            }
+            TypeExpr::Slice { mutable, of, .. } => TypeRefKind::Slice { mutable: *mutable, of: self.ty(of) },
+            TypeExpr::Array { of, len, .. } => {
+                let of = self.ty(of);
+                self.length(len).map_or(TypeRefKind::Error, |len| TypeRefKind::Array { of, len })
             }
             TypeExpr::Error(_) => TypeRefKind::Error,
         };
@@ -45,6 +53,11 @@ impl TypeLowerer<'_> {
             Some(Resolution::Adt(id)) => Some(*id),
             _ => None,
         }
+    }
+
+    /// Whether the name at `node` refers to nothing, which has been reported.
+    pub fn is_unknown(&self, node: NodeId) -> bool {
+        self.resolutions.names.get(&node) == Some(&Resolution::Error)
     }
 }
 
