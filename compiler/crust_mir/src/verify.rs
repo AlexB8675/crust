@@ -68,18 +68,29 @@ impl Verifier<'_> {
                 uses[place.slot] += 1;
             }
         };
+        // Writing through a pointer reads the slot that the pointer is in.
+        let pointer_in = |target: Place| {
+            target.path.follows_pointer(&self.body.projections).then_some(Operand::Copy(target))
+        };
         for block in self.body.blocks.iter() {
             for statement in &block.statements {
-                if let StatementKind::Assign { value, .. } = &statement.kind {
+                if let StatementKind::Assign { target, value } = &statement.kind {
+                    pointer_in(*target).iter().for_each(&mut count);
                     value.for_each_operand(&mut count);
+                    if let Rvalue::AddressOf(place) = value {
+                        count(&Operand::Copy(*place));
+                    }
                 }
+            }
+            if let TerminatorKind::Call { target, .. } = &block.terminator.kind {
+                pointer_in(*target).iter().for_each(&mut count);
             }
             block.terminator.kind.for_each_operand(&mut count);
         }
         for block in self.body.blocks.iter() {
-            let TerminatorKind::Call { args, .. } = &block.terminator.kind else { continue };
+            let TerminatorKind::Call { args, target, .. } = &block.terminator.kind else { continue };
             for slot in args.iter().filter_map(|arg| self.body.passed_temporary(arg)) {
-                ensure(uses[slot] == 1, || {
+                ensure(uses[slot] == 1 && target.slot != slot, || {
                     format!("_{} is passed to a function, but also used elsewhere", slot.index())
                 })?;
             }

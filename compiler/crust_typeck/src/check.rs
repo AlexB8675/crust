@@ -126,9 +126,9 @@ pub(crate) enum Because {
     Always,
     /// The type is written here.
     Declared(Span),
-    /// It must match the type of this expression.
+    /// It must match the type of this expression, and neither of the two decides alone.
     SameAs(ExprId),
-    /// It must fit in this place, which has the type.
+    /// It must fit the type of this place or value, or a part of that.
     Place(ExprId),
     /// The variable defined here has this type.
     Variable(Span),

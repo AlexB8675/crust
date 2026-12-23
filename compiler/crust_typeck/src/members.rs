@@ -86,7 +86,12 @@ impl Checker<'_> {
     pub fn tuple(&mut self, id: ExprId, values: &[ExprId], expected: Option<Expected>) -> TypeId {
         let needed = expected.and_then(|expected| match self.infer.look(expected.ty) {
             Look::Known(Type::Tuple(parts)) if self.infer.types.list(parts).len() == values.len() => {
-                Some((parts, expected.because))
+                let because = match expected.because {
+                    // Inside a tuple that is there already, no type can change any more.
+                    Because::SameAs(other) => Because::Place(other),
+                    because => because,
+                };
+                Some((parts, because))
             }
             _ => None,
         });

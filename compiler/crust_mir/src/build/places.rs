@@ -122,7 +122,8 @@ impl Builder<'_> {
             let path = if len == 1 { Path::default() } else { Path { start, len: len - 1 } };
             return Rvalue::Use(Operand::Copy(Place { slot: place.slot, path }));
         }
-        if !place.path.follows_pointer(&self.projections) {
+        // Code that can't be reached has no places of its own.
+        if self.current.is_some() && !place.path.follows_pointer(&self.projections) {
             self.slots[place.slot].address_taken = true;
         }
         Rvalue::AddressOf(place)

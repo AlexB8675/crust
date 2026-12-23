@@ -657,3 +657,28 @@ fn very_long_chains_of_structs() {
     (1..=30_000).for_each(|n| source += &format!("struct S{n} {{ s: S{} }}", n - 1));
     assert_eq!(codes(&source), []);
 }
+
+#[test]
+fn a_tuple_in_the_second_branch_fits_the_first_one() {
+    let source = |first: &str, second: &str| {
+        format!(
+            "fn f(c: bool, a: i32, b: i64) {{ let mut x = 1; let y = 2; let t = if c {{ {first} }} else {{ {second} }}; }}"
+        )
+    };
+    assert_eq!(type_of(&source("(&y, 1)", "(&x, 2)"), "t"), "(*const i32, i32)");
+    for (first, second, wrong, help) in [
+        ("(&x, 1)", "(&y, 2)", "&y", "write `let mut y`"),
+        ("(1, a)", "(2, b)", "b", "convert it with `b as i32`"),
+        ("(1, b)", "(2, a)", "a", "convert it with `a as i64`"),
+    ] {
+        let source = source(first, second);
+        let error = error(&source);
+        assert_eq!(
+            &source[error.primary.span.start as usize..error.primary.span.end as usize],
+            wrong,
+            "{source}"
+        );
+        assert_eq!(error.help.as_deref(), Some(help), "{source}");
+        assert!(error.secondary[0].text.starts_with("this is `("), "{source}: {:?}", error.secondary);
+    }
+}

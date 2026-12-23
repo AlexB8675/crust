@@ -43,6 +43,7 @@ impl Checker<'_> {
             Because::Always => diagnostic,
             Because::Declared(span) => diagnostic.also(span, format!("expected {ty} because of this")),
             Because::SameAs(other) | Because::Place(other) => {
+                let ty = self.describe(self.type_of(other));
                 diagnostic.also(self.span(other), format!("this is {ty}"))
             }
             Because::Variable(span) => diagnostic.also(span, format!("this variable is {ty}")),
@@ -278,7 +279,6 @@ impl Checker<'_> {
         self.out.push(diagnostic);
     }
 
-    /// Reports a value that is used as a pointer before anything says what it is.
     /// Reports a value whose type is needed before anything has decided it. `example` is a type it could have.
     pub fn not_known_yet(&mut self, id: ExprId, label: &str, example: &str) {
         let mut diagnostic =

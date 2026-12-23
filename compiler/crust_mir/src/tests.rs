@@ -578,7 +578,7 @@ fn members_of_what_never_finishes() {
 
 #[test]
 fn the_verifier_knows_fields_and_temporaries() {
-    let source = format!("{POINT} fn f(p: P) {{ P::sum(P::new(), p.x); }}");
+    let source = format!("{POINT} fn same(p: P, n: i32) -> P {{ p }} fn f(p: P) {{ same(P::new(), p.x); }}");
     let problem = |change: fn(&mut Body)| {
         let mut built = built(&source, RELEASE);
         let last = built.program.fns.len() - 1;
@@ -587,13 +587,30 @@ fn the_verifier_knows_fields_and_temporaries() {
     };
     assert!(problem(|body| body.projections[0] = Projection::Field(2)).contains("takes the step Field(2)"));
     assert!(problem(|body| body.projections[0] = Projection::Deref).contains("takes the step Deref"));
-    let used_twice = problem(|body| {
-        let kind = StatementKind::Assign {
-            target: Slot::from_index(1).into(),
-            value: Rvalue::Use(Operand::Copy(Slot::from_index(2).into())),
-        };
-        let span = body.blocks[BlockId::ENTRY].terminator.span;
-        body.blocks[BlockId::ENTRY].statements.push(Statement { kind, span });
-    });
-    assert!(used_twice.contains("_2 is passed to a function, but also used elsewhere"), "{used_twice}");
+    let used_twice = [
+        problem(|body| {
+            let value = Rvalue::Use(Operand::Copy(Slot::from_index(2).into()));
+            let kind = StatementKind::Assign { target: Slot::from_index(1).into(), value };
+            let span = body.blocks[BlockId::ENTRY].terminator.span;
+            body.blocks[BlockId::ENTRY].statements.push(Statement { kind, span });
+        }),
+        // The function would write its result over its own argument.
+        problem(|body| {
+            for block in body.blocks.iter_mut() {
+                if let TerminatorKind::Call { target, .. } = &mut block.terminator.kind {
+                    *target = Slot::from_index(2).into();
+                }
+            }
+        }),
+    ];
+    for problem in used_twice {
+        assert!(problem.contains("_2 is passed to a function, but also used elsewhere"), "{problem}");
+    }
+}
+
+#[test]
+fn code_after_a_return_takes_no_addresses() {
+    let built = built(&format!("{POINT} fn f() {{ (return as *P).grow(1); }}"), RELEASE);
+    let body = built.program.fns.iter().last().unwrap().body.as_ref().unwrap();
+    assert!(!body.slots[Slot::RETURN].address_taken);
 }
