@@ -279,6 +279,10 @@ impl Builder<'_> {
     }
 
     fn operator(&mut self, op: BinaryOp, left: Operand, right: Operand, span: Span) -> Rvalue {
+        if self.current.is_none() {
+            // The operands can have the wrong types, because one of them never finishes.
+            return Rvalue::Use(Operand::Unit);
+        }
         match self.types.get(self.operand_type(left)) {
             Type::Pointer { .. } => self.pointer_arithmetic(op, left, right, span),
             _ => self.arithmetic(op, left, right, span),

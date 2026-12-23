@@ -215,6 +215,7 @@ impl<'a> Checker<'a> {
     /// Checks the body and returns the types of its expressions and variables.
     fn body(mut self) -> (BodyTypes, Added) {
         self.expr(self.body.root, Some(self.ret));
+        self.check_kept_addresses(self.body.root);
         self.decide_counts();
         self.find_unknown_locals();
         for later in std::mem::take(&mut self.later) {
@@ -254,8 +255,11 @@ impl<'a> Checker<'a> {
         match later {
             Later::Operator { op, needs, ty, operand } => {
                 let ty = finish(ty);
-                if !needs.accept(self.infer.types.get(ty)) {
-                    self.wrong_operand(op, needs, ty, operand);
+                match (needs, self.infer.types.get(ty)) {
+                    // It would have been checked as pointer arithmetic, had this been known in time.
+                    (Needs::Sum, Type::Pointer { .. }) => self.not_known_yet(operand),
+                    (_, known) if needs.accept(known) => {}
+                    _ => self.wrong_operand(op, needs, ty, operand),
                 }
             }
             Later::Cast { value, from, to } => {
@@ -354,9 +358,7 @@ impl<'a> Checker<'a> {
                 TypeId::UNIT
             }
             ExprKind::Assign { place, value } => {
-                let expected = self.place(*place);
-                self.check_can_change(*place);
-                self.expr(*value, Some(expected));
+                self.assignment(*place, *value);
                 TypeId::UNIT
             }
             ExprKind::AssignOp { op, place, value } => {
@@ -372,7 +374,10 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Return(value) => {
                 match value {
-                    Some(value) => _ = self.expr(*value, Some(self.ret)),
+                    Some(value) => {
+                        self.expr(*value, Some(self.ret));
+                        self.check_kept_addresses(*value);
+                    }
                     None => _ = self.fit(id, TypeId::UNIT, Some(self.ret)),
                 }
                 self.diverge()
@@ -491,14 +496,23 @@ impl<'a> Checker<'a> {
         self.check_kept_addresses(init);
     }
 
-    /// Finds the type that a value assigned to `place` must have.
-    fn place(&mut self, place: ExprId) -> Expected {
+    fn assignment(&mut self, place: ExprId, value: ExprId) {
         let ty = self.expr(place, None);
+        self.check_can_change(place);
         let because = match self.body.exprs[place].kind {
             ExprKind::Local(local) => Because::Variable(self.body.locals[local].name.span),
             _ => Because::Place(place),
         };
-        Expected { ty, because }
+        let expected = (ty != TypeId::NEVER).then_some(Expected { ty, because });
+        match self.infer.look(ty) {
+            // The whole value decides the type, as in a `let`, and not the first branch of an `if`.
+            Look::Open(Kind::Any) => {
+                let found = self.expr(value, None);
+                self.fit(value, found, expected);
+            }
+            _ => _ = self.expr(value, expected),
+        }
+        self.check_kept_addresses(value);
     }
 
     fn unary(&mut self, id: ExprId, op: UnaryOp, operand: ExprId) -> TypeId {

@@ -1,7 +1,7 @@
 //! The wording of type errors.
 
 use crust_diagnostics::{Code, Diagnostic};
-use crust_hir::{ExprId, ExprKind};
+use crust_hir::{ExprId, ExprKind, LocalId};
 use crust_resolve::FnId;
 use crust_source::{Id, Ident, Span};
 
@@ -90,29 +90,39 @@ impl Checker<'_> {
         if let (Some((from, false)), Some((to, true))) = (from, to)
             && let ExprKind::AddressOf(place) = self.body.exprs[id].kind
             && let Access::Variable(local) = self.access(place)
-            && self.infer.unify(from, to)
+            && self.infer.could_unify(from, to)
         {
-            let name = self.names.get(self.body.locals[local].name.name);
-            let is_parameter = local.index() < self.function.params.len();
-            return Some(match is_parameter {
-                true => format!("copy it first: `let mut {name} = {name};`"),
-                false => format!("write `let mut {name}`"),
-            });
+            return Some(self.how_to_make_mutable(local));
         }
         let variable = match self.body.exprs[id].kind {
-            ExprKind::Local(local) => Some(self.names.get(self.body.locals[local].name.name)),
+            ExprKind::Local(local) => Some((local, self.names.get(self.body.locals[local].name.name))),
             _ => None,
         };
-        match (from, to) {
-            (Some(_), Some(_)) => Some(self.conversion(id, expected)),
-            (Some((to, _)), None) if self.infer.unify(to, expected) => Some(match variable {
-                Some(name) => format!("write `*{name}` for the value it points to"),
+        match (from, to, variable) {
+            (Some(_), Some(_), _) => Some(self.conversion(id, expected)),
+            (Some((to, _)), None, _) if self.infer.could_unify(to, expected) => Some(match variable {
+                Some((_, name)) => format!("write `*{name}` for the value it points to"),
                 None => "write `*` in front of it for the value it points to".into(),
             }),
-            (None, Some((to, _))) if variable.is_some() && self.infer.unify(found, to) => {
-                variable.map(|name| format!("take its address with `&{name}`"))
+            (None, Some((to, needs_mutable)), Some((local, name))) if self.infer.could_unify(found, to) => {
+                let is_enough = !needs_mutable || self.body.locals[local].mutable;
+                Some(match is_enough {
+                    true => format!("take its address with `&{name}`"),
+                    false => {
+                        format!("{}, and take its address with `&{name}`", self.how_to_make_mutable(local))
+                    }
+                })
             }
             _ => None,
+        }
+    }
+
+    fn how_to_make_mutable(&self, local: LocalId) -> String {
+        let name = self.names.get(self.body.locals[local].name.name);
+        let is_parameter = local.index() < self.function.params.len();
+        match is_parameter {
+            true => format!("copy it first: `let mut {name} = {name};`"),
+            false => format!("write `let mut {name}`"),
         }
     }
 
@@ -132,7 +142,7 @@ impl Checker<'_> {
         let name = self.describe(expected.ty);
         let last = last.filter(|last| {
             let ty = self.type_of(*last);
-            self.infer.look(ty) != Look::Known(Type::Unit) && self.infer.unify(ty, expected.ty)
+            self.infer.look(ty) != Look::Known(Type::Unit) && self.infer.could_unify(ty, expected.ty)
         });
         let block = self.span(block);
         let end = Span { start: block.end - 1, ..block };
@@ -280,7 +290,7 @@ impl Checker<'_> {
             Diagnostic::error(
                 Code::E0316,
                 self.span(id),
-                "this points to a value that is gone after the `let`",
+                "this points to a value that is gone after this statement",
             )
             .label("address of a temporary value")
             .help("store the value in a variable first, and take the address of that"),

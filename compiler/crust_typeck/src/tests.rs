@@ -179,6 +179,10 @@ fn converting_anything_else_does_not_change_its_type() {
 
 #[test]
 fn diverging_code_fits_any_type() {
+    let unknown = "let n = if c { return; } else { return; };";
+    assert_eq!(type_of(&format!("fn f(p: *i32, c: bool) {{ {unknown} p[n]; }}"), "n"), "isize");
+    assert_eq!(type_of(&format!("fn f(p: *i32, c: bool) {{ {unknown} p - n; }}"), "n"), "isize");
+    assert_eq!(codes("fn f() { *(return) = 1; }"), []);
     for source in [
         "fn f(a: bool) -> i32 { if a { return 1; } else { 2 } }",
         "fn f() -> i32 { while true { } return 1; }",
@@ -373,6 +377,13 @@ fn addresses_of_temporary_values() {
         ("fn f(q: *i32) { let p = &q[1]; let r = &*q; }", vec![]),
         ("fn f() { let n = *&(1 + 2); }", vec![]),
         ("fn g(p: *const i32) { } fn f() { g(&(1 + 2)); }", vec![]),
+        ("fn f() { let p: *const i32; p = &(1 + 2); }", vec![E0316]),
+        ("fn f(p: **const i32) { *p = &1; }", vec![E0316]),
+        ("fn f() -> *const i32 { return &1; }", vec![E0316]),
+        ("fn f() -> *const i32 { &1 }", vec![E0316]),
+        ("fn f(c: bool) -> *const i32 { if c { &1 } else { &2 } }", vec![E0316, E0316]),
+        ("fn f() { let p = &(1 + 2) + 0; let q = &1 - 1; }", vec![E0316, E0316]),
+        ("fn f() { let n = &1 - &1; let same = &1 == &2; }", vec![]),
     ] {
         assert_eq!(codes(source), want, "{source}");
     }
@@ -389,8 +400,50 @@ fn pointer_help() {
         ("fn g(p: *const i32) { } fn f(a: i32) { g(a); }", "take its address with `&a`"),
         ("fn f(p: *i32, i: i32) { p[i]; }", "convert it with `i as isize`"),
         ("fn f(n: i32) -> *u8 { n as *u8 }", "convert it to `usize` first"),
+        ("fn g(p: *i32) { } fn f() { let mut a = 1; g(a); }", "take its address with `&a`"),
+        (
+            "fn g(p: *i32) { } fn f() { let a = 1; g(a); }",
+            "write `let mut a`, and take its address with `&a`",
+        ),
+        (
+            "fn g(p: *i32) { } fn f(a: i32) { g(a); }",
+            "copy it first: `let mut a = a;`, and take its address with `&a`",
+        ),
+        ("fn f(p: *i32) { let mut x; x + p; x = p; }", "write its type, such as `let x: *i32`"),
     ] {
         assert_eq!(help(source), want, "{source}");
+    }
+}
+
+#[test]
+fn working_out_a_suggestion_decides_no_types() {
+    for source in [
+        "fn g(p: *u8) { } fn f() { let x = 1; g(x); let y: i64 = x; }",
+        "fn f(p: *u8) { let mut x = 1; x = p; let y: i64 = x; }",
+        "fn g(p: *u8) { } fn f() { let x = 1; g(&x); let y: i64 = x; }",
+        "fn f() { let x = 1; let y: u8 = { x; }; let z: i64 = x; }",
+    ] {
+        assert_eq!(codes(source), [E0300], "{source}");
+    }
+}
+
+#[test]
+fn a_pointer_that_is_known_too_late() {
+    for source in [
+        "fn f(p: *i32) { let mut x; x + p; x = p; }",
+        "fn f(p: *i32) { let mut x; x - p; x = p; }",
+        "fn f(p: *i32) { let x = return; x - p; }",
+    ] {
+        assert_eq!(codes(source), [E0304], "{source}");
+    }
+}
+
+#[test]
+fn both_branches_decide_the_type_of_a_variable() {
+    for value in ["if c { p } else { q }", "if c { q } else { p }"] {
+        let parameters = "p: *i32, q: *const i32, c: bool";
+        assert_eq!(type_of(&format!("fn f({parameters}) {{ let r; r = {value}; }}"), "r"), "*const i32");
+        assert_eq!(type_of(&format!("fn f({parameters}) {{ let r = {value}; }}"), "r"), "*const i32");
     }
 }
 

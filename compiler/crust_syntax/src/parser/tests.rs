@@ -406,6 +406,13 @@ fn references_and_mutable_pointers_get_a_hint() {
 }
 
 #[test]
+fn references_are_read_as_pointers() {
+    let source = "fn f(p: &i32, q: &mut i32, r: &&i32, s: &mut *u8) -> &i32 { }";
+    let want = "(fn f ((p *const i32) (q *i32) (r *const *const i32) (s **u8)) *const i32 (block))\n";
+    assert_eq!(parsed(source).tree, want);
+}
+
+#[test]
 fn an_index_that_is_not_closed_is_one_error() {
     assert_eq!(codes("fn f() { p[1; } fn g() { }"), [E0102]);
     assert_eq!(codes("fn f() { p[1 2]; } fn g() { }"), [E0100]);

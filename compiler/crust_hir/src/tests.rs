@@ -234,3 +234,35 @@ fn places_can_be_assigned_to() {
         assert_eq!(codes(&format!("fn g() {{ }} fn f(a: i32) {{ {place} = 1; }}")), [E0100], "{place}");
     }
 }
+
+#[test]
+fn the_verifier_rejects_types_that_do_not_exist() {
+    let missing = TypeRefId::from_index(3);
+    let unit = || ExprKind::Block { stmts: vec![], tail: None };
+    let span = program(vec![unit()]).fns[crust_resolve::FnId::from_index(0)].span;
+    let broken: [fn(&mut Program, TypeRefId); 4] = [
+        |program, ty| program.fns.iter_mut().for_each(|function| function.ret = Some(ty)),
+        |program, ty| {
+            program.fns.iter_mut().for_each(|function| function.params.push((function.name, ty)));
+        },
+        |program, ty| {
+            let function = program.fns.iter_mut().next().unwrap();
+            let local = Local { name: function.name, ty: Some(ty), mutable: false };
+            function.body.as_mut().unwrap().locals.push(local);
+        },
+        |program, ty| {
+            let span = program.fns.iter().next().unwrap().span;
+            program.types.push(TypeRef { kind: TypeRefKind::Pointer { mutable: true, to: ty }, span });
+        },
+    ];
+    for (index, change) in broken.iter().enumerate() {
+        let mut program = program(vec![unit()]);
+        change(&mut program, missing);
+        let error = verify(&program).expect_err(&format!("change {index}"));
+        assert!(error.contains("type 3"), "{error}");
+    }
+    let mut itself = program(vec![unit()]);
+    let to = TypeRefId::from_index(0);
+    itself.types.push(TypeRef { kind: TypeRefKind::Pointer { mutable: true, to }, span });
+    assert!(verify(&itself).is_err(), "a type comes after those inside it");
+}

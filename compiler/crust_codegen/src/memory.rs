@@ -86,8 +86,10 @@ impl FunctionGenerator<'_, '_> {
 
     /// Moves a pointer by a number of values. Leaving the array it points into is undefined.
     pub fn offset(&self, pointer: &Operand, by: &Operand) -> Value {
-        let size = self.pointed_size(pointer);
-        self.session.offset(self.scalar(pointer), size, self.scalar(by))
+        match self.pointed_size(pointer) {
+            0 => self.scalar(pointer),
+            size => self.session.offset(self.scalar(pointer), size, self.scalar(by)),
+        }
     }
 
     /// The first pointer minus the second, as a number of values.

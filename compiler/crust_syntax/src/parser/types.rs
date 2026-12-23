@@ -47,12 +47,19 @@ impl Parser<'_> {
                 let is_reference = matches!(kind, TokenKind::And | TokenKind::AndAnd);
                 let help = "Crust has pointers instead of references: write `*const T` or `*T`";
                 self.unexpected_with_help("a type", is_reference.then_some(help));
-                if is_reference {
-                    self.advance();
-                    self.eat(TokenKind::Mut);
-                    return self.ty();
+                if !is_reference {
+                    return TypeExpr::Error(token.span);
                 }
-                TypeExpr::Error(token.span)
+                // The rest of the program is checked as if a pointer had been written.
+                self.advance();
+                let mutable = self.eat(TokenKind::Mut);
+                let to = Box::new(self.ty());
+                let span = token.span.to(to.span());
+                let pointer = TypeExpr::Pointer { mutable, to, span };
+                match kind {
+                    TokenKind::AndAnd => TypeExpr::Pointer { mutable: false, to: Box::new(pointer), span },
+                    _ => pointer,
+                }
             }
         }
     }

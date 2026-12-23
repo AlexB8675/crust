@@ -266,6 +266,9 @@ fn pointers_to_nothing() {
     let source = "fn f(p: *(), q: *()) -> isize { *p = { }; *p; let u = *p; q - (p + 3) }
         fn main() -> i32 { let mut u = { }; f(&u, &u) as i32 }";
     assert_contains(&ir(source, Release), &["ret i32 0"]);
+    // Moving a pointer by nothing is fine wherever it points to.
+    let moved = ir("fn f(p: *()) -> *() { p + 5 } fn main() { f(1 as *()); }", Debug);
+    assert!(!moved.contains("getelementptr"), "{moved}");
 }
 
 /// LLVM's own checks run on the result, so this finds operators that generate wrong types.

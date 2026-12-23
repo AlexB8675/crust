@@ -10,7 +10,14 @@ fn f(a: i32, yes: bool, p: *const i32) {
     let branch = if yes { p } else { &2 };
     let twice = &&a;
     show(&(a + 1));
+    let later: *const i32;
+    later = &(a + 2) + 1;
 
     let y = 1;
     let s = &mut y;
+}
+
+fn result(a: i32) -> *const i32 {
+    if a == 0 { return &0; }
+    &(a + 1)
 }

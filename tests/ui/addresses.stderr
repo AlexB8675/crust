@@ -1,4 +1,4 @@
-error[E0316]: this points to a value that is gone after the `let`
+error[E0316]: this points to a value that is gone after this statement
  --> addresses.crust:4:15
   |
 4 |     let sum = &(a + 1);
@@ -6,7 +6,7 @@ error[E0316]: this points to a value that is gone after the `let`
   |
   = help: store the value in a variable first, and take the address of that
 
-error[E0316]: this points to a value that is gone after the `let`
+error[E0316]: this points to a value that is gone after this statement
  --> addresses.crust:5:27
   |
 5 |     let one: *const i32 = &1;
@@ -14,7 +14,7 @@ error[E0316]: this points to a value that is gone after the `let`
   |
   = help: store the value in a variable first, and take the address of that
 
-error[E0316]: this points to a value that is gone after the `let`
+error[E0316]: this points to a value that is gone after this statement
  --> addresses.crust:8:9
   |
 8 |         &(b * 2)
@@ -22,7 +22,7 @@ error[E0316]: this points to a value that is gone after the `let`
   |
   = help: store the value in a variable first, and take the address of that
 
-error[E0316]: this points to a value that is gone after the `let`
+error[E0316]: this points to a value that is gone after this statement
   --> addresses.crust:10:38
    |
 10 |     let branch = if yes { p } else { &2 };
@@ -30,7 +30,7 @@ error[E0316]: this points to a value that is gone after the `let`
    |
    = help: store the value in a variable first, and take the address of that
 
-error[E0316]: this points to a value that is gone after the `let`
+error[E0316]: this points to a value that is gone after this statement
   --> addresses.crust:11:17
    |
 11 |     let twice = &&a;
@@ -38,12 +38,36 @@ error[E0316]: this points to a value that is gone after the `let`
    |
    = help: store the value in a variable first, and take the address of that
 
-error[E0100]: expected an expression, found `mut`
-  --> addresses.crust:15:14
+error[E0316]: this points to a value that is gone after this statement
+  --> addresses.crust:14:13
    |
-15 |     let s = &mut y;
+14 |     later = &(a + 2) + 1;
+   |             ^^^^^^^^ address of a temporary value
+   |
+   = help: store the value in a variable first, and take the address of that
+
+error[E0100]: expected an expression, found `mut`
+  --> addresses.crust:17:14
+   |
+17 |     let s = &mut y;
    |              ^^^
    |
    = help: write `&x`; it can change `x` if that is declared with `let mut`
 
-6 errors
+error[E0316]: this points to a value that is gone after this statement
+  --> addresses.crust:21:24
+   |
+21 |     if a == 0 { return &0; }
+   |                        ^^ address of a temporary value
+   |
+   = help: store the value in a variable first, and take the address of that
+
+error[E0316]: this points to a value that is gone after this statement
+  --> addresses.crust:22:5
+   |
+22 |     &(a + 1)
+   |     ^^^^^^^^ address of a temporary value
+   |
+   = help: store the value in a variable first, and take the address of that
+
+9 errors

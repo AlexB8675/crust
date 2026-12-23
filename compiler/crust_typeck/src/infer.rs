@@ -121,15 +121,28 @@ impl<'a> Inference<'a> {
         self.shorten(b);
         let fits = self.join(a, b);
         if !fits {
-            while let Some((id, before)) = self.changed.pop() {
-                self.states[id] = before;
-            }
+            self.undo();
         }
         if !self.changed.is_empty() {
             self.changed.clear();
             self.finished.clear();
         }
         fits
+    }
+
+    /// Whether two types could be made equal. Changes nothing.
+    pub fn could_unify(&mut self, a: TypeId, b: TypeId) -> bool {
+        self.shorten(a);
+        self.shorten(b);
+        let fits = self.join(a, b);
+        self.undo();
+        fits
+    }
+
+    fn undo(&mut self) {
+        while let Some((id, before)) = self.changed.pop() {
+            self.states[id] = before;
+        }
     }
 
     /// Does the work of `unify`. Goes through the pairs that must be equal one by one, not recursively, since

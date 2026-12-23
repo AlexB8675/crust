@@ -34,8 +34,8 @@ impl Builder<'_> {
 
     fn pointed_to(&mut self, pointer: Operand) -> Place {
         match pointer {
-            Operand::Copy(place) => self.project(place, Projection::Deref),
-            // No constant is a pointer. This one stands for code that can't be reached, where nothing is built.
+            Operand::Copy(place) if self.current.is_some() => self.project(place, Projection::Deref),
+            // The code can't be reached, so nothing is built, and any place will do.
             _ => Slot::RETURN.into(),
         }
     }

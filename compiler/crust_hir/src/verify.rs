@@ -6,12 +6,37 @@ use crate::hir::*;
 
 /// Checks a program, and describes the first broken rule it finds.
 pub fn verify(program: &Program) -> Result<(), String> {
+    for (id, ty) in program.types.iter_enumerated() {
+        if let TypeRefKind::Pointer { to, .. } = ty.kind
+            && to >= id
+        {
+            return Err(format!(
+                "type {} comes before type {}, which is a part of it",
+                id.index(),
+                to.index()
+            ));
+        }
+    }
     for (id, function) in program.fns.iter_enumerated() {
+        let in_function = |problem| format!("function {}: {problem}", id.index());
+        let params = function.params.iter().map(|(_, ty)| ty);
+        let locals =
+            function.body.iter().flat_map(|body| body.locals.iter().filter_map(|local| local.ty.as_ref()));
+        for ty in params.chain(&function.ret).chain(locals) {
+            type_exists(program, *ty).map_err(in_function)?;
+        }
         let Some(body) = &function.body else { continue };
         let mut verifier = Verifier { program, body, has_parent: vec![false; body.exprs.len()] };
-        verifier.body().map_err(|problem| format!("function {}: {problem}", id.index()))?;
+        verifier.body().map_err(in_function)?;
     }
     Ok(())
+}
+
+fn type_exists(program: &Program, ty: TypeRefId) -> Result<(), String> {
+    match ty.index() < program.types.len() {
+        true => Ok(()),
+        false => Err(format!("uses type {}, which doesn't exist", ty.index())),
+    }
 }
 
 struct Verifier<'a> {
@@ -63,9 +88,7 @@ impl Verifier<'_> {
             {
                 Err(format!("uses _{}, which doesn't exist", local.index()))
             }
-            ExprKind::Cast { ty, .. } if ty.index() >= self.program.types.len() => {
-                Err(format!("uses type {}, which doesn't exist", ty.index()))
-            }
+            ExprKind::Cast { ty, .. } => type_exists(self.program, *ty),
             ExprKind::Fn(id) if id.index() >= self.program.fns.len() => {
                 Err(format!("uses function {}, which doesn't exist", id.index()))
             }

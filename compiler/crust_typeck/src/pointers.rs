@@ -59,8 +59,8 @@ impl Checker<'_> {
         ty
     }
 
-    /// Reports the address of a temporary value where a `let` would keep it. `id` is the value of the `let`, or
-    /// a part of it.
+    /// Reports the address of a temporary value where it would be kept after its statement. `id` is a value that
+    /// a `let`, an assignment or a `return` keeps, or a part of it.
     pub fn check_kept_addresses(&mut self, id: ExprId) {
         match self.body.exprs[id].kind {
             ExprKind::AddressOf(place) => {
@@ -71,6 +71,12 @@ impl Checker<'_> {
             }
             ExprKind::Block { tail: Some(value), .. } | ExprKind::Cast { value, .. } => {
                 self.check_kept_addresses(value);
+            }
+            // The distance between two pointers isn't an address.
+            ExprKind::Binary { op: BinaryOp::Add | BinaryOp::Sub, left, .. }
+                if self.pointer(self.type_of(id)).is_some() =>
+            {
+                self.check_kept_addresses(left);
             }
             ExprKind::If { then, otherwise: Some(otherwise), .. } => {
                 self.check_kept_addresses(then);
@@ -151,9 +157,9 @@ impl Checker<'_> {
         for (id, ty) in std::mem::take(&mut self.counts) {
             match self.infer.look(ty) {
                 Look::Known(ty) if is_count(ty) => {}
-                Look::Open(Kind::Int) => _ = self.infer.unify(ty, TypeId::ISIZE),
+                Look::Open(Kind::Int | Kind::Diverging) => _ = self.infer.unify(ty, TypeId::ISIZE),
                 // A variable without a type is reported where it is declared.
-                Look::Open(Kind::Any | Kind::Diverging) => {}
+                Look::Open(Kind::Any) => {}
                 Look::Known(_) | Look::Open(Kind::Float) => self.wrong_count(id, ty),
             }
         }

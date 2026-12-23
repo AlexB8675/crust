@@ -95,8 +95,10 @@ allowed, and whether a number fits. They are collected during the walk and check
 - **A `*T` becomes a `*const T`** by itself wherever one is needed. Only the outermost pointer does: a `**T` is no
   `**const T`, because someone could store a `*const T` through it and then change what that points to. If the
   two branches of an `if` differ only in this, the result is `*const T`. `convert.rs` has these rules.
-- **Keeping the address of a temporary value** in a `let` is E0316, also through the last expression of a block or
-  a branch of an `if`. The value would be gone after the statement. Passing it to a function is fine.
+- **Keeping the address of a temporary value** is E0316: in a `let`, an assignment or a returned value, also
+  through the last expression of a block, the branches of an `if`, conversions, and `+` and `-`.
+- **A variable without a type yet** gets the type of the whole value assigned to it, not that of the first
+  branch of an `if`. A suggestion in an error never decides a type: `could_unify` only tries.
 
 ## Example
 

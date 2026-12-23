@@ -208,6 +208,37 @@ fn code_after_return_is_dropped() {
 }
 
 #[test]
+fn nothing_is_built_after_an_operand_that_never_finishes() {
+    for expr in [
+        "*(return)",
+        "(return)[0]",
+        "p[return]",
+        "&*(return)",
+        "*(return) = 1",
+        "*(return) += 1",
+        "*(return) <<= 1",
+        "(return)[0] = 1",
+        "(return)[0] += 1",
+        "(return)[0] /= 2",
+        "p[return] += 1",
+        "**(return) += 1",
+        "(return)[0][1] += 1",
+        "p + return",
+        "p - return",
+        "(return) + 1",
+        "(return) << 1",
+        "-(return)",
+        "*p = return",
+        "*{ return; p } += 1",
+    ] {
+        for options in [DEBUG, RELEASE] {
+            let text = blocks(&format!("fn f(p: *i32) {{ {expr}; }}"), options);
+            assert_eq!(text, "    bb0: {\n        return;\n    }\n", "{expr}");
+        }
+    }
+}
+
+#[test]
 fn operands_are_evaluated_left_to_right() {
     let calls = "fn g() -> i32 { 1 } fn h() -> i32 { 2 } fn k(a: i32, b: i32) { }";
     assert_in_order(
@@ -288,7 +319,7 @@ fn pointer_operators() {
         ("isize", "p - q", vec!["_0 = distance(_1, _2);"]),
         ("bool", "p < q", vec!["_0 = _1 < _2;"]),
         ("usize", "p as usize", vec!["_0 = _1 as usize;"]),
-        ("*const usize", "&(i + 1)", vec!["_4 = _3 + 1_usize;", "_0 = &_4;"]),
+        ("usize", "*&(i + 1)", vec!["_5 = _3 + 1_usize;", "_4 = &_5;", "_0 = (*_4);"]),
     ] {
         let source = format!("fn f(p: *i32, q: *const i32, i: usize) -> {ty} {{ {value} }}");
         assert_eq!(
