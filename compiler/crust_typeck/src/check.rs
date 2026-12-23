@@ -559,6 +559,7 @@ impl<'a> Checker<'a> {
 }
 
 /// The smallest type a number that is too large for `i32` could have.
-pub(crate) fn larger_type(value: u128) -> Option<IntType> {
-    [IntType::I64, IntType::U64].into_iter().find(|ty| value <= ty.max() as u128)
+pub(crate) fn larger_type(value: u128, is_negated: bool) -> Option<IntType> {
+    let limit = |ty: IntType| if is_negated { -ty.min() } else { ty.max() };
+    [IntType::I64, IntType::U64].into_iter().find(|ty| value <= limit(*ty) as u128)
 }

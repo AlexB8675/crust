@@ -4,6 +4,7 @@ use super::Parser;
 use super::recovery::{ends_statements, starts_item};
 use crate::ast::{Block, ExternBlock, FnItem, Item, Param, TypeExpr};
 use crate::token::TokenKind;
+use crust_source::Ident;
 
 impl Parser<'_> {
     pub(super) fn items(&mut self) -> Vec<Item> {
@@ -74,7 +75,7 @@ impl Parser<'_> {
         let errors_before = self.recovery.count;
         let open = self.position;
         let params = if self.expect(TokenKind::LeftParen) {
-            self.list(open, "a parameter", |kind| matches!(kind, TokenKind::Ident(_)), Self::param)
+            self.list(open, "a parameter", starts_param, Self::param).into_iter().flatten().collect()
         } else {
             Vec::new()
         };
@@ -134,12 +135,16 @@ impl Parser<'_> {
         None
     }
 
-    fn param(&mut self) -> Param {
+    /// Reads a parameter, or returns `None` when its name is a keyword.
+    fn param(&mut self) -> Option<Param> {
         let id = self.node();
-        let token = self.advance();
-        let TokenKind::Ident(name) = token.kind else { unreachable!("`list` checked for a name") };
+        let name = self.name_or_underscore("a parameter name");
+        if name.is_none() {
+            self.advance();
+        }
         self.expect(TokenKind::Colon);
-        Param { id, name: crust_source::Ident { name, span: token.span }, ty: self.ty() }
+        let ty = self.ty();
+        name.map(|name| Param { id, name, ty })
     }
 
     pub(super) fn ty(&mut self) -> TypeExpr {
@@ -148,10 +153,13 @@ impl Parser<'_> {
             self.close(start, "`)`");
             return TypeExpr::Unit(self.span_from(self.tokens[start].span));
         }
-        match self.name("a type") {
-            Some(name) => TypeExpr::Name(name),
-            None => TypeExpr::Error(self.peek().span),
+        let token = self.peek();
+        if let TokenKind::Ident(name) = token.kind {
+            self.advance();
+            return TypeExpr::Name(Ident { name, span: token.span });
         }
+        self.unexpected("a type");
+        TypeExpr::Error(token.span)
     }
 
     /// Reads items separated by commas, up to the partner of the bracket at `open`.
@@ -181,4 +189,10 @@ impl Parser<'_> {
         self.close(open, &expected);
         items
     }
+}
+
+/// Whether this token can start a parameter. Keywords do, because they are probably meant as names.
+fn starts_param(kind: TokenKind) -> bool {
+    let is_name = matches!(kind, TokenKind::Ident(_) | TokenKind::Underscore);
+    is_name || (kind.keyword().is_some() && kind != TokenKind::Mut && !ends_statements(kind))
 }

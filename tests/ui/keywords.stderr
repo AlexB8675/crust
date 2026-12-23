@@ -1,0 +1,49 @@
+error[E0100]: expected a variable name, found `match`
+ --> keywords.crust:3:9
+  |
+3 |     let match = 1;
+  |         ^^^^^
+  |
+  = help: `match` is a keyword; use another name
+
+error[E0100]: Crust has no `++`
+ --> keywords.crust:5:6
+  |
+5 |     i++;
+  |      ^^
+  |
+  = help: write `i += 1`
+
+error[E0100]: Crust has no `++`
+ --> keywords.crust:6:5
+  |
+6 |     ++i;
+  |     ^^
+  |
+  = help: write `i += 1`
+
+error[E0100]: expected an expression, found `_`
+ --> keywords.crust:7:5
+  |
+7 |     _ = i;
+  |     ^
+  |
+  = help: `_` only stands for a name that is never used
+
+error[E0100]: expected a parameter name, found `type`
+  --> keywords.crust:10:9
+   |
+10 | fn area(type: i32, _: i32, _: i32) -> i32 { 0 }
+   |         ^^^^
+   |
+   = help: `type` is a keyword; use another name
+
+error[E0100]: expected a function name, found `loop`
+  --> keywords.crust:12:4
+   |
+12 | fn loop() { }
+   |    ^^^^
+   |
+   = help: `loop` is a keyword; use another name
+
+6 errors

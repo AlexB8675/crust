@@ -158,3 +158,9 @@ fn an_unknown_function_is_reported_once_per_file() {
         "these may be different variables"
     );
 }
+
+#[test]
+fn an_underscore_is_not_a_name() {
+    assert_eq!(codes("fn f(_: i32, _: i32) { let _ = 1; let _ = 2; }"), []);
+    assert_eq!(codes("fn f() { _; }"), [E0100]);
+}

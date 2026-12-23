@@ -11,7 +11,7 @@ mod statements;
 mod tests;
 
 use crust_diagnostics::Diagnostics;
-use crust_source::{Ident, Interner, Span};
+use crust_source::{Ident, Interner, Span, Symbol};
 
 use crate::ast::{File, NodeId};
 use crate::token::{Token, TokenKind};
@@ -105,8 +105,18 @@ impl Parser<'_> {
             self.advance();
             return Some(Ident { name, span: token.span });
         }
-        self.unexpected(what);
+        let help = token.kind.keyword().map(|word| format!("`{word}` is a keyword; use another name"));
+        self.unexpected_with_help(what, help.as_deref());
         None
+    }
+
+    /// Reads a name, or a `_` in its place, for something that is never used.
+    fn name_or_underscore(&mut self, what: &str) -> Option<Ident> {
+        let token = self.peek();
+        if self.eat(TokenKind::Underscore) {
+            return Some(Ident { name: Symbol::UNDERSCORE, span: token.span });
+        }
+        self.name(what)
     }
 
     fn node(&mut self) -> NodeId {

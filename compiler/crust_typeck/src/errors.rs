@@ -193,10 +193,9 @@ impl Checker<'_> {
         };
         if let ExprKind::Int { value, suffix: None } = self.body.exprs[literal].kind
             && ty == Type::Int(IntType::I32)
-            && let Some(larger) = larger_type(value)
+            && let Some(larger) = larger_type(value, literal != whole)
         {
-            diagnostic =
-                diagnostic.help(format!("give it a larger type: `{sign}{value}{}`", Type::Int(larger)));
+            diagnostic = diagnostic.help(format!("write `{sign}{value}{}`", Type::Int(larger)));
         }
         self.out.push(diagnostic);
     }

@@ -76,7 +76,7 @@ impl Parser<'_> {
     fn let_statement(&mut self) -> Option<Stmt> {
         let start = self.advance().span;
         let mutable = self.eat(TokenKind::Mut);
-        let Some(name) = self.name("a variable name") else {
+        let Some(name) = self.name_or_underscore("a variable name") else {
             self.skip_statement();
             return None;
         };

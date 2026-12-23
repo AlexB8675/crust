@@ -1,0 +1,12 @@
+// Some of these words have no meaning yet, but programs that use them as names would break later.
+fn main() {
+    let match = 1;
+    let mut i = 0;
+    i++;
+    ++i;
+    _ = i;
+}
+
+fn area(type: i32, _: i32, _: i32) -> i32 { 0 }
+
+fn loop() { }

@@ -9,10 +9,35 @@ crate::define_id!(
     pub struct Symbol
 );
 
-#[derive(Default)]
+/// Names with a meaning of their own. Every interner starts with them, so they are the same everywhere.
+macro_rules! known_names {
+    ($($name:ident $text:literal)*) => {
+        #[allow(non_camel_case_types, clippy::upper_case_acronyms)]
+        enum Known { $($name),* }
+
+        impl Symbol {
+            $(pub const $name: Symbol = Symbol(Known::$name as u32);)*
+        }
+
+        const KNOWN: &[&str] = &[$($text),*];
+    };
+}
+
+known_names! {
+    UNDERSCORE "_"
+}
+
 pub struct Interner {
     texts: IdVec<Symbol, Box<str>>,
     symbols: FxHashMap<Box<str>, Symbol>,
+}
+
+impl Default for Interner {
+    fn default() -> Self {
+        let mut interner = Self { texts: IdVec::new(), symbols: FxHashMap::default() };
+        KNOWN.iter().for_each(|text| _ = interner.intern(text));
+        interner
+    }
 }
 
 impl Interner {
@@ -43,5 +68,12 @@ mod tests {
         assert_ne!(a, b);
         assert_eq!(names.get(a), "a");
         assert_eq!(names.get(b), "b");
+    }
+
+    #[test]
+    fn known_names_are_always_there() {
+        let mut names = Interner::default();
+        assert_eq!(names.get(Symbol::UNDERSCORE), "_");
+        assert_eq!(names.intern("_"), Symbol::UNDERSCORE);
     }
 }

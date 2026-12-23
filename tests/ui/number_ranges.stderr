@@ -10,7 +10,7 @@ error[E0308]: `3000000000` doesn't fit in `i32`
 3 |     let b = 3000000000;
   |             ^^^^^^^^^^ `i32` holds -2147483648 to 2147483647
   |
-  = help: give it a larger type: `3000000000i64`
+  = help: write `3000000000i64`
 
 error[E0308]: `-129` doesn't fit in `i8`
  --> number_ranges.crust:4:13

@@ -5,7 +5,7 @@ use crust_source::{Ident, Span};
 
 use super::{MAX_DEPTH, Parser};
 use crate::ast::{BinaryOp, Expr, ExprKind, UnaryOp};
-use crate::token::TokenKind;
+use crate::token::{Token, TokenKind};
 
 /// An operator between two operands.
 #[derive(Clone, Copy)]
@@ -95,6 +95,8 @@ impl Parser<'_> {
         if self.depth + self.height > MAX_DEPTH {
             self.too_deep();
         }
+        // Whatever the parser gave up in is incomplete, such as an `if` without its `else`.
+        let kind = if self.recovery.gave_up { ExprKind::Error } else { kind };
         Expr { id: self.node(), kind, span }
     }
 
@@ -141,6 +143,13 @@ impl Parser<'_> {
         while let Some((op, precedence)) = infix(self.peek().kind)
             && precedence >= minimum
         {
+            if let Some(signs) = self.increment_signs()
+                && !self.tokens.get(self.position + 2).is_some_and(|next| starts_expression(next.kind))
+            {
+                self.position += 2;
+                left = self.increment(signs, left);
+                continue;
+            }
             let operator = self.advance().span;
             if matches!(op, Infix::Binary(op) if op.is_comparison()) {
                 comparisons += 1;
@@ -160,6 +169,32 @@ impl Parser<'_> {
             left = self.expr(kind, span);
         }
         left
+    }
+
+    /// The two signs of `++` or `--`, if they are next.
+    fn increment_signs(&self) -> Option<Token> {
+        let (first, second) = (self.peek(), self.tokens.get(self.position + 1)?);
+        let is_pair = matches!(first.kind, TokenKind::Plus | TokenKind::Minus)
+            && second.kind == first.kind
+            && second.span.start == first.span.end;
+        is_pair.then(|| Token { span: first.span.to(second.span), ..first })
+    }
+
+    /// Reports `++` or `--` before or after `place`, which Crust doesn't have.
+    fn increment(&mut self, signs: Token, place: Expr) -> Expr {
+        let sign = if signs.kind == TokenKind::Plus { '+' } else { '-' };
+        if !matches!(place.kind, ExprKind::Error) {
+            self.recovery.count += 1;
+            let what = match place.kind {
+                ExprKind::Name(ident) => self.names.get(ident.name),
+                _ => "…",
+            };
+            self.out.push(
+                Diagnostic::error(Code::E0100, signs.span, format!("Crust has no `{sign}{sign}`"))
+                    .help(format!("write `{what} {sign}= 1`")),
+            );
+        }
+        self.expr(ExprKind::Error, place.span)
     }
 
     fn chained_comparison(&mut self, operator: Span) {
@@ -186,6 +221,11 @@ impl Parser<'_> {
         let op = match self.peek().kind {
             TokenKind::Minus => UnaryOp::Neg,
             TokenKind::Not => UnaryOp::Not,
+            TokenKind::Plus if let Some(signs) = self.increment_signs() => {
+                self.position += 2;
+                let place = self.nested(Self::unary);
+                return self.increment(signs, place);
+            }
             _ => return self.call(),
         };
         let start = self.advance().span;
@@ -264,8 +304,10 @@ impl Parser<'_> {
             TokenKind::Break => ExprKind::Break,
             TokenKind::Continue => ExprKind::Continue,
             TokenKind::Error => return self.reported(),
-            _ => {
-                self.unexpected("an expression");
+            found => {
+                let help = "`_` only stands for a name that is never used";
+                let help = (found == TokenKind::Underscore).then_some(help);
+                self.unexpected_with_help("an expression", help);
                 return self.expr(ExprKind::Error, token.span);
             }
         };

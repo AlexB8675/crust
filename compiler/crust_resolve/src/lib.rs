@@ -127,6 +127,9 @@ impl Resolver<'_> {
         let mut seen = FxHashMap::default();
         for param in params {
             self.ty(Some(&param.ty));
+            if param.name.name == Symbol::UNDERSCORE {
+                continue;
+            }
             if let Some(first) = seen.insert(param.name.name, param.name.span) {
                 self.defined_twice("parameter", param.name, first);
             }
@@ -183,7 +186,9 @@ impl Resolver<'_> {
                 Stmt::Let { id, name, ty, init, .. } => {
                     self.ty(ty.as_ref());
                     self.exprs(init);
-                    self.scopes.define(*name, *id);
+                    if name.name != Symbol::UNDERSCORE {
+                        self.scopes.define(*name, *id);
+                    }
                 }
             }
         }

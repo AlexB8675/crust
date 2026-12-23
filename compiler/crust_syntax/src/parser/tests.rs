@@ -25,6 +25,13 @@ fn codes(source: &str) -> Vec<Code> {
     with_deep_stack(|| parsed(source).errors.iter().map(|error| error.code).collect())
 }
 
+/// The suggestion of the only error.
+fn help(source: &str) -> String {
+    let errors = parsed(source).errors;
+    assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+    errors[0].help.clone().unwrap_or_default()
+}
+
 /// The tree of a file without mistakes.
 fn tree(source: &str) -> String {
     let parsed = parsed(source);
@@ -298,4 +305,53 @@ fn junk_in_an_extern_block_does_not_hide_the_rest() {
     assert_eq!(codes(source), [Code::E0100; 3]);
     assert_eq!(codes("extern \"C\" { fn a(); 5"), [Code::E0102]);
     assert_eq!(codes("extern \"C\" {\n let x = 1;\n fn a();\n}"), [Code::E0100]);
+}
+
+#[test]
+fn keywords_of_later_versions_are_reserved() {
+    for word in [
+        "alias", "const", "dyn", "enum", "for", "impl", "in", "loop", "match", "move", "self", "Self",
+        "static", "struct", "super", "trait", "type", "use", "where",
+    ] {
+        assert_eq!(codes(&format!("fn f() {{ let {word} = 1; }}")), [E0100], "{word}");
+        assert_eq!(codes(&format!("fn f(a: i32, {word}: i32, b: i32) {{ }}")), [E0100], "{word}");
+    }
+    assert_eq!(help("fn f() { let match = 1; }"), "`match` is a keyword; use another name");
+    assert_eq!(help("fn f(type: i32) { }"), "`type` is a keyword; use another name");
+    assert_eq!(help("fn in() { }"), "`in` is a keyword; use another name");
+    assert_eq!(codes("fn f() { let\n}\nfn g() { }"), [E0100], "a keyword on the next line is something else");
+}
+
+#[test]
+fn increment_is_one_error() {
+    assert_eq!(codes("fn f() { let mut i = 0; i++; i--; }"), [E0100, E0100]);
+    assert_eq!(help("fn f() { let mut i = 0; i++; }"), "write `i += 1`");
+    assert_eq!(help("fn f() { let mut i = 0; i-- }"), "write `i -= 1`");
+    assert_eq!(help("fn f() { while i++ < 3 { } }"), "write `i += 1`");
+    assert_eq!(help("fn f() { let mut i = 0; ++i; }"), "write `i += 1`");
+    assert_eq!(codes("fn f() { 1++; g(i--, ++2); }"), [E0100; 3]);
+}
+
+#[test]
+fn two_signs_in_a_row_can_be_right() {
+    assert_eq!(expr("x - -1"), "(- x (neg 1))");
+    assert_eq!(expr("x--1"), "(- x (neg 1))");
+    assert_eq!(expr("- -1"), "(neg (neg 1))");
+}
+
+#[test]
+fn long_else_if_chains_give_one_error() {
+    let chain = |links| {
+        let source = format!("fn f() {{ {}{{ }} }} fn g() {{ }}", "if a { b; } else ".repeat(links));
+        codes(&source)
+    };
+    assert_eq!(chain(3_000), [E0105]);
+    assert_eq!(chain(1_500), []);
+}
+
+#[test]
+fn an_underscore_stands_for_something_unused() {
+    assert_eq!(tree("fn f(_: i32, _: i32) { let _ = 1; }"), "(fn f ((_ i32) (_ i32)) (block (let _ 1)))\n");
+    assert_eq!(codes("fn f() { _; }"), [E0100]);
+    assert_eq!(codes("fn f() { _ = 1; }"), [E0100]);
 }

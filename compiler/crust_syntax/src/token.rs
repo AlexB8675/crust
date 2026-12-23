@@ -35,6 +35,15 @@ macro_rules! token_kinds {
                 }
             }
 
+            /// The text of a word that has a meaning of its own, so nothing can be named like it.
+            pub fn keyword(self) -> Option<&'static str> {
+                let text = match self {
+                    $(TokenKind::$name => $text,)*
+                    _ => return None,
+                };
+                text.starts_with(|c: char| c.is_ascii_alphabetic()).then_some(text)
+            }
+
             /// How error messages refer to this token.
             pub fn describe(&self, names: &Interner) -> String {
                 match self {
@@ -51,8 +60,11 @@ macro_rules! token_kinds {
 }
 
 token_kinds! {
-    As "as" Break "break" Continue "continue" Else "else" Extern "extern" False "false" Fn "fn" If "if"
-    Let "let" Mut "mut" Pub "pub" Return "return" True "true" While "while"
+    Alias "alias" As "as" Break "break" Const "const" Continue "continue" Dyn "dyn" Else "else" Enum "enum"
+    Extern "extern" False "false" Fn "fn" For "for" If "if" Impl "impl" In "in" Let "let" Loop "loop"
+    Match "match" Move "move" Mut "mut" Pub "pub" Return "return" SelfValue "self" SelfType "Self"
+    Static "static" Struct "struct" Super "super" Trait "trait" True "true" Type "type" Use "use"
+    Where "where" While "while" Underscore "_"
 
     LeftParen "(" RightParen ")" LeftBrace "{" RightBrace "}" LeftBracket "[" RightBracket "]"
     Comma "," Semicolon ";" Colon ":" Arrow "->" Dot "." Hash "#" Question "?"

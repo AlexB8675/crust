@@ -230,7 +230,10 @@ fn helpful_suggestions() {
         ("fn f(a: i32) { if a = 1 { } }", "write `==` to compare"),
         ("fn f() { 1 as bool; }", "compare it instead, such as `value != 0`"),
         ("fn f() { let x; }", "write its type, such as `let x: i32`"),
-        ("fn f() { 2147483648; }", "give it a larger type: `2147483648i64`"),
+        ("fn f() { 2147483648; }", "write `2147483648i64`"),
+        ("fn f() { -9223372036854775808; }", "write `-9223372036854775808i64`"),
+        ("fn f() { 9223372036854775808; }", "write `9223372036854775808u64`"),
+        ("fn f() { -9223372036854775809; }", ""),
         ("fn f() { f; }", "call it with `f()`"),
         ("fn f() -> i32 { if true { 1 } }", "add an `else`"),
     ] {
@@ -260,6 +263,8 @@ fn a_broken_block_has_no_type_errors() {
     }
     let deep = format!("fn f() -> i32 {{ {}1{} }}", "(".repeat(3_000), ")".repeat(3_000));
     assert_eq!(codes(&deep), [E0105]);
+    let chain = format!("fn f() -> i32 {{ {}{{ 0 }} }}", "if true { 1 } else ".repeat(3_000));
+    assert_eq!(codes(&chain), [E0105]);
 }
 
 #[test]

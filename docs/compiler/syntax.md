@@ -28,6 +28,7 @@ tree that mirrors the source. Names and types mean nothing yet.
 ## Algorithms
 
 **Lexing** is one pass over the text. Keywords and symbols are matched as whole strings, longest first.
+Words that later versions need, such as `trait`, are keywords already, so that programs don't break then.
 
 **Parsing** is recursive descent for items and statements, and precedence climbing for operators. It never
 goes back over tokens it has read, so a correct file takes time proportional to its length.
@@ -73,6 +74,7 @@ The goal is one error per mistake.
 5. **Anything else** skips to the next `;`, `}`, `fn`, `pub` or `extern`, or to a `let` that starts a line,
    jumping over whole bracket pairs.
 6. **A block that ends in a broken statement** has an unknown value, so its type isn't reported as well.
+7. **Habits from other languages**, such as `i++` or a keyword used as a name, get a suggestion of their own.
 
 The partners of all brackets are found in one pass, at the first error that needs them, so recovery is
 linear too.

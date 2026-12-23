@@ -28,7 +28,7 @@ error[E0100]: expected an argument or `)`, found `,`
 5 |     foo(1, , 2);
   |            ^
 
-error[E0100]: expected `fn`, `pub` or `extern`, found name `struct`
+error[E0100]: expected `fn`, `pub` or `extern`, found `struct`
  --> unexpected.crust:8:1
   |
 8 | struct Point { x: i32 }

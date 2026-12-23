@@ -102,11 +102,6 @@ design nor the plan gave an answer, or the plan had to change. "If wrong" says w
 ## Known problems, not fixed yet
 
 - Checking for uninitialized variables needs memory proportional to their number squared (30,000 in one function: 781 MB).
-- `-9223372036854775808` suggests the suffix `u64`, which can't be negative.
-- An `else if` chain of more than 2,000 gives a second, wrong error.
 - `--release=false` turns release on.
 - `-o outdir/` writes `outdir.exe` beside the folder, and an existing folder gives "it may still be running".
-- `fn f(_: i32, _: i32)` reports `_` as defined twice.
-- Keywords of later milestones (`for`, `struct`, `match`, `loop`) are still ordinary names.
-- `i++;` gives two errors.
 - `built PATH` mixes `/` and `\` when the source path has `/`.
