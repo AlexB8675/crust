@@ -62,7 +62,7 @@ impl Printer<'_> {
                 let Type::Array { of, .. } = known else { unreachable!("only arrays repeat a value") };
                 out.push('[');
                 self.value(value, of, out);
-                *out += &format!("; {len}]");
+                self.close(&format!("; {len}]"), out);
             }
             ConstValue::Address(address) => {
                 *out += &format!("&{}", self.names.get(self.program.statics[address.of].name.name));
@@ -76,7 +76,7 @@ impl Printer<'_> {
             ConstValue::Slice { start, len } => {
                 *out += "slice(";
                 self.value(start, ty, out);
-                *out += &format!(", {len})");
+                self.close(&format!(", {len})"), out);
             }
             ConstValue::Aggregate { variant, fields } => {
                 let (open, types, close): (_, Vec<_>, _) = match known {
@@ -101,8 +101,15 @@ impl Printer<'_> {
                     *out += if index > 0 { ", " } else { "" };
                     self.value(field, ty, out);
                 }
-                *out += close;
+                self.close(close, out);
             }
+        }
+    }
+
+    /// Adds the end of a value with parts, unless it was cut.
+    fn close(&self, end: &str, out: &mut String) {
+        if !out.ends_with('…') {
+            *out += end;
         }
     }
 

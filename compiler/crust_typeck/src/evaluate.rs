@@ -70,6 +70,10 @@ impl Address {
 impl Evaluator<'_> {
     pub fn value(&mut self, id: ExprId) -> Option<ConstValue> {
         let value = self.unconverted(id)?;
+        // A value of the wrong type has been reported, and would only lead to more errors.
+        if self.known.exprs[id] == TypeId::ERROR {
+            return None;
+        }
         match self.known.array_pointers.get(&id) {
             Some(pointer) => self.slice_of_array(value, *pointer),
             None => Some(value),
@@ -318,38 +322,33 @@ impl Evaluator<'_> {
                 _ => {}
             }
         }
+        let start = self.start_of_values(id, base, place?)?;
         let from = from?.map_or(0, |(_, value)| value);
         let len = to?.map_or(count.map(i128::from), |(_, value)| Some(value))? - from;
         let (from, len) = (u64::try_from(from).ok()?, u64::try_from(len).ok()?);
-        let Type::Slice { of, .. } = self.type_of(id) else {
-            if self.is_constant && matches!(place?, Place::Value(ConstValue::Str(_))) {
-                self.part_of_text(id);
-            }
-            return None;
-        };
-        let start = match (self.type_of(base), place?) {
-            (Type::Array { .. }, Place::Global(address)) => address,
-            (Type::Pointer { .. }, Place::Value(ConstValue::Address(address))) => address,
-            (Type::Slice { .. }, Place::Value(ConstValue::Slice { start, .. })) => match &*start {
-                ConstValue::Address(address) => address.clone(),
-                _ => return self.unknown_address(id),
-            },
-            (_, Place::Global(address)) => {
-                if self.is_constant {
-                    self.reads_static(base, address.of);
-                }
-                return None;
-            }
-            (Type::Array { .. }, Place::Value(_)) => {
-                if self.is_constant {
-                    self.address_of_value(id);
-                }
-                return None;
-            }
-            _ => return self.unknown_address(id),
-        };
+        let Type::Slice { of, .. } = self.type_of(id) else { return None };
         let start = ConstValue::Address(start.after(Step::Values(of, from)));
         Some(ConstValue::Slice { start: start.into(), len })
+    }
+
+    /// The address of the first value that `base[…]` stands for, where `&base[from..to]` is the expression `id`.
+    fn start_of_values(&mut self, id: ExprId, base: ExprId, place: Place) -> Option<Address> {
+        let place = match place {
+            Place::Value(ConstValue::Slice { start, .. }) => Place::Value((*start).clone()),
+            place => place,
+        };
+        match (self.type_of(base), place) {
+            (Type::Array { .. }, Place::Global(address))
+            | (Type::Pointer { .. } | Type::Slice { .. }, Place::Value(ConstValue::Address(address))) => {
+                return Some(address);
+            }
+            _ if !self.is_constant => {}
+            (_, Place::Global(address)) => self.reads_static(base, address.of),
+            (Type::Array { .. }, Place::Value(_)) => self.address_of_value(id),
+            (Type::Str, Place::Value(_)) => self.part_of_text(id),
+            _ => self.calculates_with_address(id),
+        }
+        None
     }
 
     /// Reports a calculation with an address in a constant.
@@ -398,8 +397,8 @@ impl Evaluator<'_> {
             if op.is_shift() && !(0..ty.bits().into()).contains(second) {
                 // A shift can lose bits, but the number shouldn't become negative.
                 let shifted = |ty: IntType| match (&first, u32::try_from(*second)) {
-                    (Some(ConstValue::Int(first)), Ok(amount)) => {
-                        amount < ty.bits() && fits(first << amount, ty)
+                    (Some(ConstValue::Int(first)), Ok(amount)) if amount < ty.bits() => {
+                        op == BinaryOp::Shr || fits(first << amount, ty)
                     }
                     _ => false,
                 };

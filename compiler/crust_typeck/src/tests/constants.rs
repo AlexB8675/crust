@@ -37,6 +37,9 @@ fn constant_errors() {
         assert_eq!(codes(src), want, "{src}");
     }
     assert_eq!(help("fn f() { (1 << 40) as u64; }"), "write `1u64 << 40`");
+    assert_eq!(help("fn f() { 1000000000 >> 40; }"), "write `1000000000i64 >> 40`");
+    assert_eq!(help("const N: i32 = 40; fn f() { 1 << N; }"), "write `1i64 << N`");
+    assert_eq!(help("const N: i32 = 100000; fn f() { 100000 * N; }"), "write `100000i64` on the left side");
 }
 
 #[test]
@@ -269,6 +272,62 @@ fn what_is_not_a_constant() {
     ] {
         assert_eq!(codes(&format!("{given} const A: {value};")), [want], "{value}");
     }
+}
+
+#[test]
+fn parts_of_global_texts_and_slices_are_not_constants() {
+    let given = "static T: str = \"hi\"; static A: [i32; 2] = [1, 2]; static S: *const [i32] = &A[..]; struct H { s: *const [i32], t: str } static H1: H = H { s: &A, t: \"\" };";
+    for (value, name) in [
+        ("str = &T[0..1]", "T"),
+        ("str = &T[0..]", "T"),
+        ("str = &T[..]", "T"),
+        ("str = &H1.t[1..]", "H1"),
+        ("*const [i32] = &S[0..]", "S"),
+        ("*const [i32] = &S[0..1]", "S"),
+        ("*const [i32] = &S[..]", "S"),
+        ("*const [i32] = &H1.s[..1]", "H1"),
+    ] {
+        for keyword in ["const", "static"] {
+            let found = error(&format!("{given} {keyword} P: {value};"));
+            let want = format!("the value of `{name}` isn't known while the program is compiled");
+            assert_eq!((found.code, found.message), (E0310, want), "{keyword} P: {value}");
+        }
+    }
+    for text in ["const P: str = &\"abc\"[1..];", "const T: str = \"abc\"; const P: str = &T[1..];"] {
+        assert_eq!(
+            error(text).message,
+            "parts of texts aren't known while the program is compiled",
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_type_error_is_not_calculated_with() {
+    for source in [
+        "const BIG: u64 = 18446744073709551615; fn f() { 1i32 + BIG; }",
+        "const NEG: i32 = -1; fn f() { let a = [1, 2]; &a[1..NEG]; }",
+        "const NEG: i32 = -1; fn f() { let a = [1, 2]; a[NEG]; }",
+        "struct P { x: u64 } const P1: P = P { x: 18446744073709551615 }; fn f() { 1i32 + P1.x; }",
+        "const ZERO: u64 = 0; fn f() { 1i32 / ZERO; }",
+    ] {
+        assert_eq!(codes(source), [E0300], "{source}");
+    }
+}
+
+#[test]
+fn a_constant_with_very_many_parts_is_not_a_pattern() {
+    // Each struct contains the last one twice, and nothing takes up any memory.
+    let mut source = String::from("struct S0 { a: () } const C0: S0 = S0 { a: () };");
+    for index in 1..60 {
+        let last = index - 1;
+        source += &format!(
+            "struct S{index}(S{last}, S{last}); const C{index}: S{index} = S{index}(C{last}, C{last});"
+        );
+    }
+    let found = error(&format!("{source} fn f(s: S59) -> i32 {{ match s {{ C59 => 1, _ => 2 }} }}"));
+    assert_eq!(found.code, E0305);
+    assert_eq!(codes(&format!("{source} fn f(s: S8) -> i32 {{ match s {{ C8 => 1 }} }}")), []);
 }
 
 #[test]

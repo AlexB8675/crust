@@ -252,7 +252,7 @@ impl Content {
         let values = pieces.iter().map(|piece| match piece {
             Piece::Bytes(bytes) if self.is_zero => session.zeros(bytes.len() as u64),
             Piece::Bytes(bytes) => session.bytes(bytes),
-            Piece::Pointer(Pointer::Global(id, offset)) => session.part(globals[id], *offset, true),
+            Piece::Pointer(Pointer::Global(id, offset)) => session.part(globals[id], *offset, false),
             Piece::Pointer(Pointer::Text(text)) => session.text(input.names.get(*text)),
             Piece::Pointer(Pointer::CText(text)) => c_text(session, input.names.get(*text)),
         });
@@ -278,7 +278,9 @@ impl Content {
 fn pointer(address: &Address, layouts: &Layouts) -> Pointer {
     let step = |step: &Step| match *step {
         Step::Field(ty, field) => layouts.of(ty).variants[0][field as usize],
-        Step::Values(ty, count) => layouts.of(ty).size * count,
+        Step::Values(ty, count) => layouts.of(ty).size.wrapping_mul(count),
     };
-    Pointer::Global(GlobalId::Static(address.of), address.path.iter().map(step).sum())
+    // It can lead out of the variable, however far. Only using it would be a mistake.
+    let offset = address.path.iter().map(step).fold(0, u64::wrapping_add);
+    Pointer::Global(GlobalId::Static(address.of), offset)
 }

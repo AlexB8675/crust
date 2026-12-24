@@ -682,6 +682,18 @@ fn globals(source: &str) -> Vec<String> {
 }
 
 #[test]
+fn an_address_can_lead_anywhere() {
+    // Using this pointer would be undefined, but the compiler has to survive it.
+    let far = 1u64 << 62;
+    let source = format!(
+        "static Y: i32 = 1; const P: *const i32 = &Y; static X: *const [i32] = &P[{0}..{0}];
+        fn main() -> i32 {{ let x = &X; x.len() as i32 }}",
+        far + 1
+    );
+    assert_contains(&ir(&source, Debug), &["ptr getelementptr (i8, ptr @crust.Y, i64 4)"]);
+}
+
+#[test]
 fn globals_have_the_right_content() {
     let given = "extern \"C\" { fn use_it(p: *const u8); } struct P { small: u8, large: u32 }
         enum E { No, Yes(u16) } enum Maybe { Empty, There(*const i32) }";
@@ -701,12 +713,12 @@ fn globals_have_the_right_content() {
         ("static X: *const i32 = &Y; static Y: i32 = 1;", "internal constant ptr @crust.Y, align 8"),
         (
             "static X: [*const i32; 2] = [&Y[1]; 2]; static Y: [i32; 2] = [1, 2];",
-            "constant <{ ptr, ptr }> <{ ptr getelementptr inbounds nuw (i8, ptr @crust.Y, i64 4), ptr getelementptr \
-             inbounds nuw (i8, ptr @crust.Y, i64 4) }>, align 8",
+            "constant <{ ptr, ptr }> <{ ptr getelementptr (i8, ptr @crust.Y, i64 4), ptr getelementptr \
+             (i8, ptr @crust.Y, i64 4) }>, align 8",
         ),
         (
             "static X: *const [i32] = &Y[1..]; static Y: [i32; 3] = [1; 3];",
-            r#"<{ ptr getelementptr inbounds nuw (i8, ptr @crust.Y, i64 4), [8 x i8] c"\02\00\00\00\00\00\00\00" }>"#,
+            r#"<{ ptr getelementptr (i8, ptr @crust.Y, i64 4), [8 x i8] c"\02\00\00\00\00\00\00\00" }>"#,
         ),
         ("static X: Maybe = Maybe::There(&Y); static Y: i32 = 1;", "internal constant ptr @crust.Y, align 8"),
         ("static X: Maybe = Maybe::Empty;", "internal constant [8 x i8] zeroinitializer, align 8"),

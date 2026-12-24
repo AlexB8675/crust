@@ -2,6 +2,7 @@
 
 use crust_hir::{self as hir, AdtKind, ExprId, ExprKind, LocalId, TypeRefId, UnaryOp};
 use crust_source::{Ident, Span, Symbol};
+use rustc_hash::FxHashMap;
 
 use crate::calculate::fits;
 use crate::check::{Because, Checker, Expected};
@@ -9,6 +10,9 @@ use crate::constants::ConstValue;
 use crate::coverage::Coverage;
 use crate::infer::{Kind, Look};
 use crate::types::{FloatType, MAX_TYPE_DEPTH, Type, TypeId, TypeStore};
+
+/// No constant with more parts than this can be a pattern. Each part is compared on its own.
+const MAX_PATTERN_SIZE: u64 = 10_000;
 
 /// A pattern whose types are known. Every pointer that is followed on the way to a part of the value is explicit.
 #[derive(Clone, Debug)]
@@ -380,24 +384,49 @@ impl<'a> Checker<'a> {
 
     /// What keeps a constant from being a pattern.
     fn why_not_a_pattern(&self, value: &ConstValue, ty: TypeId) -> Option<&'static str> {
+        match self.pattern_size(value, ty, &mut FxHashMap::default()) {
+            Ok(size) if size > MAX_PATTERN_SIZE => Some("it has too many parts"),
+            Ok(_) => None,
+            Err(reason) => Some(reason),
+        }
+    }
+
+    /// How many patterns a constant stands for, or what keeps it from being one. The same part can be in it many
+    /// times, so `known` has the sizes of those that have been looked at.
+    fn pattern_size(
+        &self,
+        value: &ConstValue,
+        ty: TypeId,
+        known: &mut FxHashMap<(*const ConstValue, TypeId), u64>,
+    ) -> Result<u64, &'static str> {
+        if let Some(size) = known.get(&(value, ty)) {
+            return Ok(*size);
+        }
         let types = &self.infer.types;
+        let mut size = 1u64;
         match (types.get(ty), value) {
-            (Type::Array { .. }, _) => Some("there are no patterns for arrays"),
-            (Type::Pointer { .. } | Type::Slice { .. }, _) => Some("there are no patterns for addresses"),
+            (Type::Array { .. }, _) => return Err("there are no patterns for arrays"),
+            (Type::Pointer { .. } | Type::Slice { .. }, _) => {
+                return Err("there are no patterns for addresses");
+            }
             (_, ConstValue::Float(value)) if value.is_nan() => {
-                Some("nothing is equal to this, not even itself")
+                return Err("nothing is equal to this, not even itself");
             }
             (Type::Tuple(list), ConstValue::Aggregate { fields, .. }) => {
-                let mut parts = fields.iter().zip(types.list(list));
-                parts.find_map(|(value, ty)| self.why_not_a_pattern(value, *ty))
+                for (field, ty) in fields.iter().zip(types.list(list)) {
+                    size = size.saturating_add(self.pattern_size(field, *ty, known)?);
+                }
             }
             (Type::Adt(adt), ConstValue::Aggregate { variant, fields }) => {
-                let known = &types.adt(adt).variants[*variant as usize].fields;
-                let mut parts = fields.iter().zip(known);
-                parts.find_map(|(value, field)| self.why_not_a_pattern(value, field.ty))
+                for (field, expected) in fields.iter().zip(&types.adt(adt).variants[*variant as usize].fields)
+                {
+                    size = size.saturating_add(self.pattern_size(field, expected.ty, known)?);
+                }
             }
-            _ => None,
+            _ => {}
         }
+        known.insert((value, ty), size);
+        Ok(size)
     }
 
     fn tuple_pattern(&mut self, span: Span, parts: &'a [hir::Pattern], matched: Matched) -> bool {

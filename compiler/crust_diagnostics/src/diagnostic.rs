@@ -67,21 +67,23 @@ impl Diagnostic {
 #[derive(Default)]
 pub struct Diagnostics {
     all: Vec<Diagnostic>,
+    error_count: usize,
 }
 
 impl Diagnostics {
     pub fn push(&mut self, diagnostic: Diagnostic) {
+        self.error_count += usize::from(diagnostic.code.severity() == Severity::Error);
         self.all.push(diagnostic);
     }
 
-    /// How many errors and warnings there are so far.
-    pub fn count(&self) -> usize {
-        self.all.len()
+    /// How many errors there are so far, without the warnings.
+    pub fn error_count(&self) -> usize {
+        self.error_count
     }
 
     /// Whether something was found that is more than a warning.
     pub fn has_errors(&self) -> bool {
-        self.all.iter().any(|found| found.code.severity() == Severity::Error)
+        self.error_count > 0
     }
 
     /// Everything in source order, whichever stage found it.
@@ -101,12 +103,14 @@ mod tests {
         let at = |start| Span::new(FileId::from_index(0), start, start + 1);
         let mut all = Diagnostics::default();
         assert!(!all.has_errors());
+        all.push(Diagnostic::warning(Code::W0001, at(12), "d"));
+        assert!(!all.has_errors());
         all.push(Diagnostic::error(Code::E0300, at(9), "c"));
         all.push(Diagnostic::error(Code::E0200, at(4), "b"));
         all.push(Diagnostic::error(Code::E0100, at(4), "a"));
-        assert!(all.has_errors());
+        assert_eq!((all.has_errors(), all.error_count()), (true, 3));
         let order: Vec<_> = all.into_sorted().into_iter().map(|d| d.message).collect();
-        assert_eq!(order, ["a", "b", "c"]);
+        assert_eq!(order, ["a", "b", "c", "d"]);
     }
 
     #[test]

@@ -197,7 +197,7 @@ allowed, and whether a number fits. They are collected during the walk and check
   known condition can have them.
 - **The length of an array** is a constant value with the type `usize`.
 - **In a pattern**, a constant fits the values that are equal to it. It can have fields, but no arrays, addresses or
-  NaN (E0305). A pattern with a constant counts as covering its value.
+  NaN, and at most 10,000 parts (E0305). A pattern with a constant counts as covering its value.
 - **`&X`** is a `*T` for a `static mut`, and a `*const T` for a `static` and for a constant.
 
 ### Layouts

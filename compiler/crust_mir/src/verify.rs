@@ -50,9 +50,11 @@ impl Values<'_> {
             (ConstValue::Address(address), Type::Pointer { .. }) => {
                 address.of.index() < self.program.statics.len()
             }
-            (ConstValue::Slice { start, .. }, Type::Slice { .. }) => {
-                matches!(**start, ConstValue::Address(_) | ConstValue::Int(_) | ConstValue::CStr(_))
-            }
+            (ConstValue::Slice { start, .. }, Type::Slice { .. }) => match &**start {
+                ConstValue::Address(address) => address.of.index() < self.program.statics.len(),
+                ConstValue::Int(address) => u64::try_from(*address).is_ok(),
+                start => matches!(start, ConstValue::CStr(_)),
+            },
             (ConstValue::Repeat { value, len }, Type::Array { of, len: needed }) => {
                 self.part(value, of)?;
                 *len == needed

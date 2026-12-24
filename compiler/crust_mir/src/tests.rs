@@ -1252,6 +1252,9 @@ fn a_very_long_value_is_cut() {
     let text = mir(&source, RELEASE);
     assert!(text.len() < 200_000, "{}", text.len());
     assert!(text.contains('…'));
+    let longest = text.lines().max_by_key(|line| line.len()).unwrap();
+    assert_eq!(longest.matches('…').count(), 1, "{longest}");
+    assert!(longest.ends_with("…;"), "{longest}");
 }
 
 #[test]
@@ -1290,7 +1293,8 @@ fn a_method_can_only_change_a_copy_of_a_constant() {
 
 #[test]
 fn the_verifier_checks_the_values_of_globals() {
-    use crust_typeck::ConstValue;
+    use crust_resolve::StaticId;
+    use crust_typeck::{Address, ConstValue};
     for value in [
         ConstValue::Bool(true),
         ConstValue::Aggregate { variant: 0, fields: [ConstValue::Int(1)].into() },
@@ -1300,6 +1304,13 @@ fn the_verifier_checks_the_values_of_globals() {
         let mut built = unsimplified("struct P { x: i32, y: () } static A: P = P { x: 1, y: () };", RELEASE);
         built.program.statics.iter_mut().for_each(|global| global.value = value.clone());
         assert!(verify(&built.program, &built.typed.types).is_err(), "{value:?}");
+    }
+    let missing = Address { of: StaticId::from_index(9), path: Vec::new() };
+    for start in [ConstValue::Address(missing), ConstValue::Int(-1), ConstValue::Bool(true)] {
+        let mut built = unsimplified("static A: [i32; 2] = [1, 2]; static S: *const [i32] = &A;", RELEASE);
+        let value = ConstValue::Slice { start: start.clone().into(), len: 1 };
+        built.program.statics[StaticId::from_index(1)].value = value;
+        assert!(verify(&built.program, &built.typed.types).is_err(), "{start:?}");
     }
     let mut built = unsimplified("static A: i32 = 1; fn f() -> i32 { A }", RELEASE);
     built.program.statics = IdVec::new();

@@ -161,6 +161,11 @@ impl Evaluator<'_> {
         self.out.push(error(self.span(id), message));
     }
 
+    /// Reports a value that isn't known for a reason that nothing else explains.
+    pub fn unknown_value(&mut self, id: ExprId) {
+        self.out.push(error(self.span(id), "this value isn't known while the program is compiled"));
+    }
+
     pub fn part_of_text(&mut self, id: ExprId) {
         self.out.push(error(self.span(id), "parts of texts aren't known while the program is compiled"));
     }
@@ -224,7 +229,8 @@ impl Evaluator<'_> {
         let ty = self.name_of(ty);
         let right = match self.body.exprs[right].kind {
             ExprKind::Int { value, .. } => value.to_string(),
-            ExprKind::Const(id) => self.names.get(self.program.consts[id].name.name).into(),
+            // Both sides of other calculations have the same type.
+            ExprKind::Const(id) if op.is_shift() => self.names.get(self.program.consts[id].name.name).into(),
             _ => return Some(format!("write `{value}{ty}` on the left side")),
         };
         Some(format!("write `{value}{ty} {} {right}`", op.symbol()))

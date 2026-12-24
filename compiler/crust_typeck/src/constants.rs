@@ -181,11 +181,11 @@ impl<'a> Work<'a, '_> {
             members: self.members,
             constants: &self.constants,
         };
-        let errors_before = self.out.count();
+        let errors_before = self.out.error_count();
         let checker = Checker::new(globals, &[], expected, body, self.suggester, self.out);
         let (types, added) = checker.body();
         let types = types.translate(&self.types.absorb(added));
-        if self.out.count() > errors_before {
+        if self.out.error_count() > errors_before {
             return None;
         }
         let mut evaluator = Evaluator {
@@ -200,6 +200,10 @@ impl<'a> Work<'a, '_> {
             cast: None,
         };
         let value = evaluator.value(body.root);
+        // Later stages rely on this: without an error, every value is known.
+        if value.is_none() && !evaluator.out.has_errors() {
+            evaluator.unknown_value(body.root);
+        }
         self.checked.push((body, types));
         value
     }
