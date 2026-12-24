@@ -406,6 +406,12 @@ fn addresses_of_temporary_values() {
         ("struct S { x: i32 } fn f() { let S { x } = &S { x: 1 }; }", vec![E0316]),
         ("struct S { x: *const i32, n: i32 } fn f() { let S { n, .. } = S { x: &1, n: 1 }; }", vec![]),
         ("struct S { x: *const i32, n: i32 } fn f() { let S { n, x } = S { x: &1, n: 1 }; }", vec![E0316]),
+        ("fn f() { let &p = { &&1 }; let &q = &&1 as *const *const i32; let &r = &&1 + 0; }", vec![E0316; 3]),
+        ("fn f(c: bool) { let &p = if c { &&1 } else { &&2 }; }", vec![E0316; 2]),
+        ("fn f(c: bool) { let &p = match c { true => &&1, false => &&2 }; }", vec![E0316; 2]),
+        ("struct S { p: *const i32 } fn f() { let &S { p } = { &S { p: &1 } }; }", vec![E0316]),
+        ("fn f(c: bool) { let &n = { &1 }; let (a, _) = if c { (1, &2) } else { (3, &4) }; }", vec![]),
+        ("fn f(c: bool) { let &n = if c { &1 } else { &2 }; let &m = &1 as *const i32 + 0; }", vec![]),
         ("fn f() { let &p = &&1; let (q, _) = (1, &1); let (_, r) = (1, &1); }", vec![E0316; 2]),
     ] {
         assert_eq!(codes(source), want, "{source}");

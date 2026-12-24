@@ -113,16 +113,21 @@ fn calls_say_which_memory_they_use() {
     assert_eq!(calls("moved"), [(false, true), (false, true)], "{f}");
 }
 
-/// A pointer that is made from a number could be based on either parameter for LLVM, whichever the source says.
+/// A pointer that is made from a number could be based on either parameter for LLVM, whichever the source says. What gets
+/// to memory can be read as a number there.
 #[test]
-fn pointers_that_become_numbers_have_scopes() {
-    let items = "fn number(p: *i64) -> usize { p as usize }";
+fn pointers_that_can_become_numbers_have_scopes() {
+    let items = "fn number(p: *i64) -> usize { p as usize }
+        static mut NUMBER: i64 = 0; static mut HOLD: *i64 = &NUMBER;";
     for (body, is_number) in [
         ("*a = *b;", false),
         ("if a == b { *a = 1; }", false),
         ("*a = a as usize as i64;", true),
         ("*a = (b - a) as i64;", true),
         ("*a = number(b) as i64;", true),
+        ("HOLD = a;", true),
+        ("let mut at = a; **(&at) = 1;", true),
+        ("let at = [a, b]; *at[0] = 1;", false),
     ] {
         let text = code(items, "a: *i64, b: *i64", body, "&c.items[0].id, &c.items[1].id", Debug);
         let f = function(&text, "f");

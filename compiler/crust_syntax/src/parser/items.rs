@@ -475,6 +475,17 @@ impl Parser<'_> {
             let help = "write `self`, `*self` or `*const self`, without a type";
             self.unexpected_with_help("a parameter name", Some(help));
         }
+        if self.at(TokenKind::Mut) {
+            let help = match self.tokens[self.position + 1].kind {
+                TokenKind::Ident(name) => {
+                    let name = self.names.get(name);
+                    format!("copy it in the function: `let mut {name} = {name};`")
+                }
+                _ => "write the name first".into(),
+            };
+            self.unexpected_with_help("a parameter name", Some(&help));
+            self.advance();
+        }
         let name = self.name_or_underscore("a parameter name");
         if name.is_none() {
             self.advance();
@@ -526,7 +537,7 @@ impl Parser<'_> {
 /// `*self` and `&self`.
 fn starts_param(kind: TokenKind) -> bool {
     use TokenKind::*;
-    matches!(kind, Underscore | Star | And | AndAnd) || (starts_field(kind) && !matches!(kind, Mut | Pub))
+    matches!(kind, Underscore | Star | And | AndAnd) || (starts_field(kind) && kind != Pub)
 }
 
 /// Whether this token can start a field with a name. Keywords do here too.

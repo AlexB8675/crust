@@ -170,8 +170,24 @@ impl<'a> Checker<'a> {
 
     /// Reports the addresses of temporary values that the variables in a pattern would keep.
     fn check_kept_parts(&mut self, pattern: &hir::Pattern, value: ExprId) {
+        if !pattern.has_variables() {
+            return;
+        }
         let body = self.body;
         match (&pattern.kind, &body.exprs[value].kind) {
+            (_, ExprKind::Block { tail: Some(value), .. } | ExprKind::Cast { value, .. }) => {
+                self.check_kept_parts(pattern, *value);
+            }
+            (_, ExprKind::If { then, otherwise: Some(otherwise), .. }) => {
+                [then, otherwise].iter().for_each(|value| self.check_kept_parts(pattern, **value));
+            }
+            (_, ExprKind::Match { arms, .. }) => {
+                arms.iter().for_each(|arm| self.check_kept_parts(pattern, arm.body));
+            }
+            // `&p` only fits a pointer, so this moves one.
+            (hir::PatternKind::Pointer(_), ExprKind::Binary { left, .. }) => {
+                self.check_kept_parts(pattern, *left);
+            }
             // The variables get copies of what is behind the address.
             (hir::PatternKind::Pointer(inner), ExprKind::AddressOf(place)) => {
                 self.check_kept_parts(inner, *place);
@@ -187,8 +203,7 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            _ if pattern.has_variables() => self.check_kept_addresses(value),
-            _ => {}
+            _ => self.check_kept_addresses(value),
         }
     }
 

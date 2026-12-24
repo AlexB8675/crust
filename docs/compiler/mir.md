@@ -231,13 +231,13 @@ pointers surely aren't based on it.
 The memory of a place is in one of three regions: in a slot of the function itself (`Local`), behind a pointer in a
 slot, which has the origin of the slot (`Behind`), or behind a pointer that comes out of memory itself (`Far`).
 
+A parameter that escapes can also become a number, even without a conversion in this function: somebody else may have
+converted a pointer to this memory, so that its bytes are read as something else.
+
 A `Summary` says the same about a whole function for its callers: which parameters escape, which can be in the
-result, through which ones it uses memory, and which can become a number. The last one includes those in memory if a
-pointer is converted to one that leads to another type and there can be pointers in that memory: they are written
-through one of the two, and their bytes read as a number through the other. A global that contains pointers counts
-as such a conversion, since its value can have one. A function that can also panic, or calls C, counts as using
-memory `elsewhere`: otherwise LLVM could move a call past other output. Nothing is known about functions from C, so
-they do everything.
+result, and through which ones it uses memory. A function that can also panic, or calls C, counts as using memory
+`elsewhere`: otherwise LLVM could move a call past other output. Nothing is known about functions from C, so they do
+everything.
 
 For example, in `fn f(p: *N, q: *N) { q.next = p; p.next.value = 1; }`, `p` escapes. So `p.next` can be `p`, and the
 last write has the origin `{p, elsewhere}`, but surely not `q`.

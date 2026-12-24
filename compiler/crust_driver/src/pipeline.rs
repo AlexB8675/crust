@@ -10,7 +10,7 @@ use crust_mir::{self as mir, BuildOptions, GlobalId};
 use crust_mono::Reachable;
 use crust_resolve::FnId;
 use crust_source::{FileId, Interner, SourceMap, Span};
-use crust_typeck::{Layouts, MAX_SIZE, TypeId, Typed, Types};
+use crust_typeck::{Layouts, TypeId, Typed, Types};
 
 use crate::link;
 
@@ -223,16 +223,22 @@ fn find_main(checked: &Checked, file: FileId, out: &mut Diagnostics) -> Option<F
     None
 }
 
+/// The most bytes that the global variables and constants of a program can have together. Windows only loads programs
+/// with less than 1,996,488,704 bytes, and the code needs room too.
+const MAX_GLOBALS: u64 = 1_900_000_000;
+
 /// Windows can't load a larger program, so it's better not to generate one.
 fn check_size(checked: &Checked, globals: &[GlobalId], out: &mut Diagnostics) -> Option<()> {
     let size = |id: &GlobalId| checked.layouts.of(checked.program.global(*id).ty).size;
     let total = globals.iter().map(size).fold(0, u64::saturating_add);
-    let largest = globals.iter().max_by_key(|id| size(id)).filter(|_| total > MAX_SIZE);
+    let largest = globals.iter().max_by_key(|id| size(id)).filter(|_| total > MAX_GLOBALS);
     let Some(largest) = largest else { return Some(()) };
     let message = format!("the global variables and constants of this program take {total} bytes");
     let error = Diagnostic::error(Code::E0312, checked.program.global(*largest).name.span, message);
     let error = error.label(format!("this is the largest one, with {} bytes", size(largest)));
-    out.push(error.help(format!("a program has room for {MAX_SIZE} bytes; use `malloc` for so much memory")));
+    out.push(
+        error.help(format!("a program has room for {MAX_GLOBALS} bytes; use `malloc` for so much memory")),
+    );
     None
 }
 

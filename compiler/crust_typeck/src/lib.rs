@@ -28,7 +28,7 @@ mod types;
 pub use check::{BodyTypes, Signature, Typed, check};
 pub use constants::{Address, ConstValue, Global, Step};
 pub use errors::{VariableKind, change_of_immutable};
-pub use layout::{Layout, Layouts, MAX_SIZE, Scalar, Tag, ValueKind};
+pub use layout::{Layout, Layouts, Scalar, Tag, ValueKind};
 pub use members::{Adjustment, Builtin, Member};
 pub use patterns::{Pattern, PatternKind};
 pub use types::{Adt, Field, FloatType, IntType, ListId, Type, TypeId, Types, Variant};

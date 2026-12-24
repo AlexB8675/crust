@@ -515,6 +515,8 @@ fn misplaced_and_borrowed_receivers_are_explained() {
         ("impl P { fn f(&&self) { } }", borrowed),
         ("impl P { fn f(**self) { } }", "write `self`, `*self` or `*const self`"),
         ("impl P { fn f(alias mut self) { } }", "write `self`, `*self` or `*const self`"),
+        ("impl P { fn f(mut self, a: i32) { } }", "write `self`, `*self` or `*const self`"),
+        ("impl P { fn f(mut &self) { } }", borrowed),
         ("impl P { fn f(*mut self) { } }", mutable),
         ("impl P { fn f(*alias mut self) { } }", mutable),
         ("impl P { fn f(*const alias mut self) { } }", mutable),
@@ -582,7 +584,15 @@ fn a_misplaced_alias_is_one_error_and_changes_nothing_else() {
         assert_eq!(codes(source), [E0100], "{source}");
         assert_eq!(help(source), want, "{source}");
     }
-    assert_eq!(codes("fn f(q: *mut const i32) { }"), [E0100], "one mistake");
+    for source in ["fn f(q: *mut const i32) { }", "fn f(q: *mut const alias i32) { }"] {
+        assert_eq!(codes(source), [E0100], "one mistake");
+    }
+    let source = "fn f(mut a: i32, b: i32) { }";
+    assert_eq!(
+        (codes(source), help(source)),
+        (vec![E0100], "copy it in the function: `let mut a = a;`".into())
+    );
+    assert_eq!(parsed(source).tree, "(fn f ((a i32) (b i32)) (block))\n");
     let source = "fn f(p: &alias i32, q: *mut alias i32) { }";
     assert_eq!(codes(source), [E0100, E0100]);
     assert_eq!(parsed(source).tree, tree("fn f(p: *const alias i32, q: *alias i32) { }"));

@@ -3,7 +3,7 @@
 
 static mut SMALL: [u8; 1000] = [0; 1000];
 static mut FIRST: [u8; 1000000000] = [0; 1000000000];
-static mut SECOND: [u32; 300000000] = [1; 300000000];
+static mut SECOND: [u32; 230000000] = [1; 230000000];
 static mut NOT_USED: [u8; 2000000000] = [0; 2000000000];
 
 fn main() {

@@ -60,13 +60,13 @@ design nor the plan gave an answer, or the plan had to change. "If wrong" says w
 - An enum that is a pointer or null is a kind of value of its own, `NullablePointer`. What is beside it in a pair gets no `noundef`. Why: the empty variant has no value there. *If wrong:* LLVM knows a little less.
 - Array elements have two forms in the MIR, `Element(u32)` and `Index(Slot)`; slices go through a pointer and an offset. *If wrong:* two more steps for each access to a slice.
 
-- All used global variables together can have at most 2,147,483,647 bytes; more is E0312. Why: the linker can't handle it, and LLVM ran out of memory. *If wrong:* one number.
+- All used global variables together can have at most 1,900,000,000 bytes; more is E0312. Why: Windows refuses to start programs from 1,996,488,704 bytes on, and LLVM ran out of memory with much more. *If wrong:* one number.
 
 ## The aliasing rule
 
 - Calls get scopes too, against the plan. Why: the plan's own test wants the loop to stay fast with `self.len()` in it. *If wrong:* a mistake in the summaries of functions would let LLVM reorder calls wrongly, which is what the random programs look for.
 - Scopes refer to themselves instead of being named by a text. Why: scopes named by a text stay the same when a function is copied twice. *If wrong:* slightly longer metadata.
-- Parameters that can become a number get scopes instead of `noalias`: by a conversion, a difference of pointers, or reading the bytes of a pointer in memory, for which a conversion between pointers or a global with pointers in it is enough. Why: LLVM replaces a number by an equal one that was made from another pointer. *If wrong:* such functions lose a little where they aren't inlined.
+- Parameters that can become a number get scopes instead of `noalias`, and every parameter that gets to memory can. Why: LLVM replaces a number by an equal one that was made from another pointer, and the function that reads the bytes of a pointer as a number may be a different one. Looking only for conversions missed cases in two reviews. *If wrong:* such functions lose a little where they aren't inlined; nine measured programs are as fast as before. Release builds of programs that store pointers take 10 to 15% longer.
 - `q + (p - q)` is reached from `q`, and a pointer made from a number from everything that the number was made from. The design says so now. *If wrong:* one more kind of undefined program.
 - Parameters from number 1,023 on count as ones with an `alias`. *If wrong:* such functions are slower.
 - E0317 and W0002 are left out if the call has another error. *If wrong:* an overlap shows up only after the other error is fixed.
@@ -80,6 +80,22 @@ design nor the plan gave an answer, or the plan had to change. "If wrong" says w
 - The comparison of random structs, enums, arrays and pointers with Rust is a file of its own, `data.rs`. *If wrong:* none.
 - All tests also run for the optimized compiler before each commit. Why: a mistake with a C pointer only showed up there.
 - The memory test allows 5 seconds. *If wrong:* a slowdown under four times goes unnoticed there; the speed test covers whole programs.
+
+## The final review
+
+Gemini reviewed the whole branch in four parts, 40 findings in all. 25 were real and are fixed, nearly all with a test
+that failed first. A fifth review, of the fixes themselves, had seven more, six of them real. The worst, in both rounds,
+were ways to turn a pointer into a number that the analysis for `noalias` didn't see, so that release builds could
+calculate something wrong. These are the ones that were dropped:
+
+- Scopes that stay in functions a pass splits off: no pass in this pipeline does that.
+- `p - q` rounds for sizes that are no power of two: only where the result has no meaning anyway.
+- `a == b` between pointers and `noalias`: five programs showed that LLVM only replaces equal numbers by each other.
+- `break` in the condition of an inner `while`: E0203, as in Rust.
+- `let _: [u8; 3000000000] = return;` is accepted: nothing of that size is ever made.
+- Pointer arithmetic with variables that are gone, in the interpreter of the random programs: LLVM allows it.
+- The lexer knows about the `.` before a number, the parser remembers where an `alias` may be, and patterns are walked
+  twice: matters of taste, and each is tested.
 
 ## Known problems, not fixed yet
 

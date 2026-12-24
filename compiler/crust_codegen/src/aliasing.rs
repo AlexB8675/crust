@@ -19,8 +19,8 @@ pub enum Rule {
     /// Every pointer parameter has the attribute `noalias`.
     Attributes,
     /// Every use of memory says which parameters it is through, and which not. This is for functions where the
-    /// attribute would promise too much: some parameters have an `alias`, or one without it becomes a number, which
-    /// LLVM can mix up with an equal number that is made from another pointer.
+    /// attribute would promise too much: some parameters have an `alias`, or one without it gets to memory. Its bytes
+    /// can be read as a number there, which LLVM can mix up with an equal number that is made from another pointer.
     Scopes,
     /// There is nothing to say.
     Nothing,
@@ -33,7 +33,7 @@ impl Rule {
         let (exclusive, aliased) = pointers(function, input);
         if function.is_extern || exclusive.is_empty() {
             Rule::Nothing
-        } else if aliased.is_empty() && exclusive.without(&summaries[id].numbers.params) == exclusive {
+        } else if aliased.is_empty() && exclusive.without(&summaries[id].escapes) == exclusive {
             Rule::Attributes
         } else {
             Rule::Scopes

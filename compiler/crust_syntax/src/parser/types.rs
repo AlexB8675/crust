@@ -35,7 +35,9 @@ impl Parser<'_> {
         let mut at = self.position;
         if matches!(self.peek().kind, TokenKind::Star | TokenKind::And) {
             at += 1;
-            at += usize::from(matches!(self.tokens[at].kind, TokenKind::Const | TokenKind::Mut));
+            while matches!(self.tokens[at].kind, TokenKind::Const | TokenKind::Mut) {
+                at += 1;
+            }
         }
         let found = self.tokens[at];
         self.param_alias = (found.kind == TokenKind::Alias).then_some(at);
@@ -61,9 +63,9 @@ impl Parser<'_> {
 
     /// Reads what can stand between a `*` and `what` it points to. Returns whether that can be changed.
     pub(super) fn after_star(&mut self, what: &str) -> bool {
-        let mutable = !self.eat(TokenKind::Const);
+        let mut mutable = !self.eat(TokenKind::Const);
         if self.skip_mut(what) && self.eat(TokenKind::Const) {
-            return false;
+            mutable = false;
         }
         self.skip_alias();
         self.skip_mut(what);

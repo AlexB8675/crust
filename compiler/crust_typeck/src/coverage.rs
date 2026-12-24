@@ -284,6 +284,9 @@ impl<'p, T: TypeStore> Search<'_, 'p, T> {
         }
 
         let rows = self.choose_alternatives(part, rows);
+        if self.took_too_long() {
+            return true;
+        }
         if !rows.iter().flat_map(|row| &row.tests).any(|(tested, _)| *tested == part) {
             // The alternatives only look at parts inside this one.
             self.todo.push(Branch { rows, decided });

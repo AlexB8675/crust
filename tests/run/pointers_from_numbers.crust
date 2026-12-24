@@ -1,4 +1,4 @@
-// stdout: 22222222
+// stdout: 2222222222
 // A pointer can be made from a number, and the number from any pointer. The aliasing rule then doesn't know which
 // parameter it is through, so nothing may be promised.
 
@@ -99,6 +99,32 @@ fn equal_bytes_of_a_global(end: *i32, q: *i32, k: usize, j: usize) -> i32 {
     *q
 }
 
+struct Views { slot: **i32, view: *usize }
+
+// The conversion is in another function.
+fn equal_bytes_through_views(end: *i32, q: *i32, at: Views, k: usize, j: usize) -> i32 {
+    *q = 1;
+    *at.slot = q;
+    let n = *at.view ^ k;
+    *at.slot = end;
+    let m = *at.view ^ j;
+    *at.view = if n == m { n } else { m };
+    **at.slot = 2;
+    *q
+}
+
+fn write_and_read(at: Views, p: *i32) -> usize { *at.slot = p; *at.view }
+
+fn read_back(at: Views, n: usize) -> *i32 { *at.view = n; *at.slot }
+
+fn equal_bytes_through_calls(end: *i32, q: *i32, at: Views, k: usize, j: usize) -> i32 {
+    *q = 1;
+    let n = write_and_read(at, q) ^ k;
+    let m = write_and_read(at, end) ^ j;
+    *read_back(at, if n == m { n } else { m }) = 2;
+    *q
+}
+
 fn main() {
     let (mut x, mut y) = (0, 0);
     let one = unknown(1) as isize;
@@ -111,4 +137,8 @@ fn main() {
     putchar('0' as i32 + equal_bytes_in_structs(&s.all[0] + unknown(4), &s.next, unknown(0), unknown(0)));
     putchar('0' as i32 + equal_bytes_of_numbers(&s.all[0] + unknown(4), &s.next, unknown(0), unknown(0)));
     putchar('0' as i32 + equal_bytes_of_a_global(&s.all[0] + unknown(4), &s.next, unknown(0), unknown(0)));
+    let mut place = 0usize;
+    let at = Views { slot: &place as **i32, view: &place };
+    putchar('0' as i32 + equal_bytes_through_views(&s.all[0] + unknown(4), &s.next, at, unknown(0), unknown(0)));
+    putchar('0' as i32 + equal_bytes_through_calls(&s.all[0] + unknown(4), &s.next, at, unknown(0), unknown(0)));
 }
