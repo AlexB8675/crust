@@ -188,6 +188,19 @@ fn main() {
     // A name has the value from before the condition.
     v = V::Number(3);
     check(match v { V::Number(n) if !clear(&v) => n, _ => 0 } == 3, 29);
+    // The arms above it aren't tried again.
+    let mut a = (1.0, 1);
+    check(match a { (1.0, 0) => 0, (2.0, 1) => 1, (1.0, 1) if { a.0 = 2.0; false } => 2, _ => 3 } == 3, 42);
+    let mut b = (1, 1);
+    let found = match b {
+        (0..=1000, 0) => 0,
+        (2000..=3000, 1) => 1,
+        (0..=1000, 1) if { b.0 = 2500; false } => 2,
+        _ => 3,
+    };
+    check(found == 3, 43);
+    let mut c = ("a", 1);
+    check(match c { ("a", 0) => 0, ("b", 1) => 1, ("a", 1) if { c.0 = "b"; false } => 2, _ => 3 } == 3, 44);
 
     // Matching a pointer binds pointers.
     let mut point = Point { x: 1, y: 2 };

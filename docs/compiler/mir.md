@@ -109,10 +109,11 @@ than the source, although a value may be tested twice in rare cases.
   after the other, and go on in one block.
 - **An arm with an `if`** has one row for each combination of alternatives with variables, because the condition is
   tried for each of them: `((x, _) | (_, x),) if x > 5` fits `((0, 9),)`. The condition itself is built once. More
-  than 256 combinations are E0105.
+  than 256 combinations are E0105. Without variables, the condition runs at most once, since it would be the same
+  one again. (Rust runs it for each alternative.)
 - **A condition that could change the matched value**, by an assignment or a call, makes everything known before it
-  worthless. The rows below are then tested from the start. If the value has become one that they don't cover, the
-  program panics with `the matched value changed during the match`.
+  worthless. The rows below are then tested from the start, but never those above. If the value has become one that
+  they don't cover, the program panics with `the matched value changed during the match`.
 - **Values that don't exist**, such as an unknown variant, lead to a block that ends with `unreachable`.
 
 ### Arrays, slices and text

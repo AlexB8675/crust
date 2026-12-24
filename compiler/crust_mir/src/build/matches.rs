@@ -543,6 +543,8 @@ impl Builder<'_> {
             let tests = &rows[at].tests;
             let same = tests.iter().position(|other| other.part == test.part);
             match same.map(|index| (index, test.kind.relation(&tests[index].kind))) {
+                // The rows that were skipped are above this one, and must not be tried again after its condition.
+                Some((_, Relation::Same)) if at > 0 && matcher.may_change_value(&rows[at]) => break,
                 Some((index, Relation::Same)) => {
                     let mut row = rows.remove(at).expect("it is there");
                     row.tests.remove(index);
