@@ -284,6 +284,11 @@ impl<'p, T: TypeStore> Search<'_, 'p, T> {
         }
 
         let rows = self.choose_alternatives(part, rows);
+        if !rows.iter().flat_map(|row| &row.tests).any(|(tested, _)| *tested == part) {
+            // The alternatives only look at parts inside this one.
+            self.todo.push(Branch { rows, decided });
+            return true;
+        }
         let classes = self.classes(part, &rows);
         let mut sorted: Vec<Vec<Row>> = classes.iter().map(|_| Vec::new()).collect();
         // The classes that no row covers yet.
@@ -421,12 +426,6 @@ impl<'p, T: TypeStore> Search<'_, 'p, T> {
     }
 
     fn write_value(&self, mut part: PartId, classes: &FxHashMap<PartId, Class>, out: &mut String) {
-        if out.len() > LONGEST_VALUE {
-            if !out.ends_with('…') {
-                out.push('…');
-            }
-            return;
-        }
         while let Some(target) = self.inside.get(&(part, Step::Deref)) {
             part = *target;
         }
@@ -497,6 +496,10 @@ impl<'p, T: TypeStore> Search<'_, 'p, T> {
                 out.push('(');
                 for index in 0..count {
                     out.push_str(if index > 0 { ", " } else { "" });
+                    if out.len() > LONGEST_VALUE {
+                        out.push('…');
+                        break;
+                    }
                     match field(index) {
                         Some(field) => self.write_value(*field, classes, out),
                         None => out.push('_'),
@@ -509,6 +512,10 @@ impl<'p, T: TypeStore> Search<'_, 'p, T> {
                 let known = (0..count).filter_map(|index| Some((index, *field(index)?)));
                 let known: Vec<_> = known.filter(|(_, field)| self.is_known(*field, classes)).collect();
                 for (index, field) in &known {
+                    if out.len() > LONGEST_VALUE {
+                        out.push_str("… }");
+                        return;
+                    }
                     out.push_str(self.names.get(names[*index].name));
                     out.push_str(": ");
                     self.write_value(*field, classes, out);

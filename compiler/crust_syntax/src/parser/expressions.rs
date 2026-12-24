@@ -102,6 +102,12 @@ fn starts_expression(kind: TokenKind) -> bool {
     )
 }
 
+/// Whether an expression can go on with this token after one of its values.
+pub(super) fn continues_expression(kind: TokenKind) -> bool {
+    use TokenKind::*;
+    infix(kind).is_some() || matches!(kind, As | Dot | LeftParen | LeftBracket)
+}
+
 /// No expression starts with `+`, and none can be `..n`, but they get better errors than a missing argument.
 fn starts_argument(kind: TokenKind) -> bool {
     starts_expression(kind) || matches!(kind, TokenKind::Plus | TokenKind::DotDot | TokenKind::DotDotEqual)

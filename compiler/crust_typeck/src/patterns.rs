@@ -1,7 +1,7 @@
 //! Checks patterns: finds the types of their variables, and turns them into a form that later stages can use.
 
 use crust_hir::{self as hir, AdtKind, ExprId, ExprKind, LocalId, TypeRefId, UnaryOp};
-use crust_source::{Span, Symbol};
+use crust_source::{Ident, Span, Symbol};
 
 use crate::check::{Because, Checker, Expected};
 use crate::coverage::Coverage;
@@ -298,7 +298,7 @@ impl<'a> Checker<'a> {
             && let Look::Known(Type::Adt(adt)) = self.infer.look(owner)
             && self.members.variants.contains_key(&(adt, name.name))
         {
-            self.variant_as_variable(adt, name);
+            self.variant_as_variable(adt, Ident { span, ..name });
             self.infer.unify(self.local_type(local), TypeId::ERROR);
             return false;
         }
@@ -438,6 +438,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Repeats what `pattern` does, now that all types are known. `is_address` says whether a pointer was followed.
+    /// Returns `None` if there is an error in the pattern, or in the type of something that it looks at.
     fn finish_pattern(&self, pattern: &hir::Pattern, ty: TypeId, is_address: bool) -> Option<Pattern> {
         let span = pattern.span;
         let kind = match &pattern.kind {
@@ -461,6 +462,9 @@ impl<'a> Checker<'a> {
                 let (mut to, mut derefs) = (ty, 0);
                 while let Type::Pointer { to: next, .. } = self.infer.types.get(to) {
                     (to, derefs) = (next, derefs + 1);
+                }
+                if to == TypeId::ERROR {
+                    return None;
                 }
                 let kind = self.finish_value_pattern(pattern, to, is_address || derefs > 0)?;
                 match derefs {

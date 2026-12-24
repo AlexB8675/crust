@@ -131,11 +131,15 @@ impl Checker<'_> {
     }
 }
 
-/// Finds a range without values that a value would have to be in to fit the pattern.
+/// Finds a range without values that a value would have to be in to fit the pattern. If there is one in each of
+/// several alternatives, this is the first.
 fn empty_range(pattern: &Pattern) -> Option<Span> {
     match pattern.kind {
         PatternKind::Range(from, to) => (from > to).then_some(pattern.span),
-        PatternKind::Or(_) => None,
+        PatternKind::Or(ref alternatives) => {
+            let ranges: Option<Vec<_>> = alternatives.iter().map(empty_range).collect();
+            ranges?.first().copied()
+        }
         _ => pattern.parts().find_map(empty_range),
     }
 }

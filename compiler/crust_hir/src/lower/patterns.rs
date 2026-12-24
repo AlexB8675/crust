@@ -33,12 +33,15 @@ impl Lowerer<'_, '_> {
             ast::PatternKind::Bind { id, mutable, name } => match self.resolutions.names.get(id) {
                 Some(Resolution::Adt(adt)) => PatternKind::Adt { adt: *adt, variant: 0, fields: Vec::new() },
                 // An alternative before this one has the same variable.
-                Some(Resolution::Local(first)) => {
-                    let local = self.local_ids[first];
-                    self.local_ids.insert(*id, local);
-                    self.locals[local].mutable |= mutable;
-                    PatternKind::Bind(local)
-                }
+                Some(Resolution::Local(first)) => match self.local_ids.get(first) {
+                    Some(&local) => {
+                        self.local_ids.insert(*id, local);
+                        self.locals[local].mutable |= mutable;
+                        PatternKind::Bind(local)
+                    }
+                    // Further out, it turned out to be the name of a variant.
+                    None => PatternKind::Error(Vec::new()),
+                },
                 Some(Resolution::Error) => PatternKind::Error(Vec::new()),
                 _ => PatternKind::Bind(self.local(*id, Local { name: *name, mutable: *mutable })),
             },
@@ -60,6 +63,13 @@ impl Lowerer<'_, '_> {
             ast::PatternKind::Error => PatternKind::Error(Vec::new()),
         };
         Pattern { kind, span }
+    }
+
+    /// Reports a `let` without a value whose name turned out not to be a variable.
+    pub(super) fn let_without_value(&mut self, name: Span) {
+        let error = Diagnostic::error(Code::E0100, name, "this isn't a variable, so it needs a value");
+        let error = error.label("the name of a struct without fields");
+        self.out.push(error.help("only a variable can get its value later; use another name for one"));
     }
 
     fn patterns(&mut self, patterns: &[ast::Pattern]) -> Vec<Pattern> {

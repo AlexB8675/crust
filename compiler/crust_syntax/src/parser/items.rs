@@ -177,6 +177,9 @@ impl Parser<'_> {
         self.is_pub("a variant", true);
         let name = self.name("a variant");
         if name.is_none() {
+            if !starts_field(self.peek().kind) {
+                return None;
+            }
             self.advance();
         }
         let (shape, fields) = self.fields(true);
@@ -188,6 +191,10 @@ impl Parser<'_> {
         if in_enum && self.at(TokenKind::Pub) {
             let help = "a variant and its fields are as public as their enum";
             self.unexpected_with_help(what, Some(help));
+            self.advance();
+            // If nothing follows the `pub`, that is the same mistake.
+            self.mark_as_reported();
+            return true;
         }
         self.eat(TokenKind::Pub)
     }

@@ -1058,6 +1058,12 @@ fn a_missing_value_is_named() {
         ("(f64, bool)", "(0.0, true) => { } (_, false) => { }", "(_, true)"),
         ("(f64, bool)", "(1.5, true) => { } (0.0, _) => { } (_, true) => { }", "(1.5, false)"),
         ("(bool, bool)", "(true, _) => { } (_, true) => { }", "(false, false)"),
+        ("(bool, bool)", "(true, _) | (_, false) => { }", "(false, true)"),
+        (
+            "(P, bool)",
+            "(P { x: 1, .. } | P { e: E::A, .. }, _) => { }",
+            "(P { x: -2147483648..=0, e: E::B }, _)",
+        ),
         ("(E, E)", "(E::A, _) => { } (E::B, E::B) => { }", "(E::B, E::A)"),
         ("P", "P { x: 1, .. } => { } P { e: E::A, .. } => { }", "P { x: -2147483648..=0, e: E::B }"),
         ("P", "P { e: E::A, .. } => { }", "P { e: E::B, .. }"),
@@ -1072,6 +1078,25 @@ fn a_missing_value_is_named() {
     ] {
         assert_eq!(missing(ty, arms), want, "{ty}: {arms}");
     }
+}
+
+#[test]
+fn a_long_missing_value_is_cut() {
+    let missing = |ty: &str, pattern: &str| {
+        let fields: String = (0..60).map(|index| format!("field_{index}: bool, ")).collect();
+        let source =
+            format!("struct Many {{ {fields} }} fn f(v: {ty}) {{ match v {{ {pattern} => {{ }} }} }}");
+        error(&source).message
+    };
+    let (types, values) = (["bool"; 60].join(", "), ["true"; 60].join(", "));
+    let message = missing(&format!("({types})"), &format!("({values})"));
+    assert_eq!(message.matches('…').count(), 1, "{message}");
+    assert!(message.contains("_, …)`"), "{message}");
+    let fields: String = (0..60).map(|index| format!("field_{index}: true | false, ")).collect();
+    let fields = fields.replace("field_59: true | false", "field_59: true");
+    let message = missing("Many", &format!("Many {{ {fields} }}"));
+    assert_eq!(message.matches('…').count(), 1, "{message}");
+    assert!(message.contains(", … }`"), "{message}");
 }
 
 #[test]
@@ -1135,6 +1160,11 @@ fn patterns_that_are_never_reached() {
         assert_eq!(never_reached(ty, arms), want, "{ty}: {arms}");
     }
     assert_eq!(codes("fn f(v: i32) { if let x = v { } while let x = v { } if let 1 = v { } else { } }"), []);
+    for arms in ["5..=1 => { }", "5..=1 | 9..=2 => { }"] {
+        let warning = error(&format!("fn f(v: i32) {{ match v {{ {arms} _ => {{ }} }} }}"));
+        let mut labels = warning.secondary.iter().chain([&warning.primary]);
+        assert!(labels.any(|label| label.text == "no value is in this range"), "{arms}: {warning:?}");
+    }
 }
 
 #[test]
@@ -1188,6 +1218,28 @@ fn variants_without_their_enum() {
     assert_eq!(codes(&source("Red => { } Green => { }")), [E0320, E0320]);
     assert_eq!(codes(&source("Red | Color::Green => { Red; }")), [E0320]);
     assert_eq!(help(&source("Color::Red | Green => { }")), "write `Color::Green`");
+    let source = "enum E { A } fn f(p: (E, E)) { match p { (A, E::A) | (E::A, A) => { } _ => { } } }";
+    let starts: Vec<_> = checked(source).errors.iter().map(|error| error.primary.span.start).collect();
+    assert_eq!(starts, [42, 60], "each points at its own name");
+}
+
+#[test]
+fn patterns_for_unknown_values_cause_no_more_errors() {
+    let items = format!("{V} struct P {{ a: i32 }} struct S {{ x: Bad }}");
+    for (body, want) in [
+        ("match (bad, 1) { (V::Null, 1) => { } }", vec![E0200, E0202]),
+        ("match (1, bad) { (1, 1) => { } }", vec![E0200, E0202]),
+        ("match s { S { x: V::Null } => { } }", vec![E0202]),
+        ("match s { S { x: P { a: 1 } } => { } }", vec![E0202]),
+        ("match s { S { x: (1, _) } => { } }", vec![E0202]),
+        ("match s { S { x: true } => { } S { x: 'a' } => { } S { x: 1 } => { } }", vec![E0202]),
+        ("match s { S { x: \"a\" } => { } S { x: 1.5 } => { } S { x: &1 } => { } }", vec![E0202]),
+        ("let S { x: V::Number(n) } = s; n + 1.0;", vec![E0202]),
+    ] {
+        let mut found = codes(&format!("{items} fn f(s: S) {{ {body} }}"));
+        found.sort();
+        assert_eq!(found, want, "{body}");
+    }
 }
 
 #[test]

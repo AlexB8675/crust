@@ -46,6 +46,7 @@ It also reports mistakes that need no types:
 - `break` or `continue` outside the body of a loop (E0203). A `break` in the condition of a `while` belongs to
   no loop.
 - Assigning to something other than a place (E0100). A place is a variable, `*p`, `p[i]` or `a.b`.
+- A `let` without a value whose name is that of a struct without fields, so that it isn't a variable (E0100).
 - A range anywhere but in `&a[1..3]` (E0100). `a[1..3]` alone would be several values without a fixed size.
 - An array length that isn't a whole number, written out (E0310).
 - A struct, a variant or a pattern for one with a field that is missing or given twice (E0314) or that doesn't exist

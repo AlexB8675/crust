@@ -138,7 +138,11 @@ impl Lowerer<'_, '_> {
                 // The value comes first, because it can't see the new variables.
                 let init = init.as_ref().map(|init| self.expr(init));
                 let ty = ty.as_ref().map(|ty| self.types.ty(ty));
-                let pattern = self.pattern(pattern);
+                let mut pattern = self.pattern(pattern);
+                if init.is_none() && matches!(pattern.kind, PatternKind::Adt { .. }) {
+                    self.let_without_value(pattern.span);
+                    pattern.kind = PatternKind::Error(Vec::new());
+                }
                 self.push(ExprKind::Let { pattern, ty, init }, *span)
             }
         }

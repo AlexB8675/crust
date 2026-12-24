@@ -2,6 +2,7 @@
 
 use crust_source::{Ident, Span, Symbol};
 
+use super::expressions::continues_expression;
 use super::recovery::ends_statements;
 use super::{MAX_DEPTH, Parser};
 use crate::ast::{Arm, Expr, ExprKind, FieldPattern, Path, Pattern, PatternKind, UnaryOp};
@@ -274,10 +275,7 @@ impl Parser<'_> {
     /// Reads a `match`.
     pub(super) fn match_expression(&mut self) -> Expr {
         let start = self.advance().span;
-        let value = if self.at(TokenKind::LeftBrace)
-            && let Some(partner) = self.partner(self.position)
-            && self.tokens[partner + 1].kind != TokenKind::LeftBrace
-        {
+        let value = if self.starts_arms() {
             self.unexpected_with_help("a value", Some("write the value to match before the `{`"));
             self.expr(ExprKind::Error, self.peek().span)
         } else {
@@ -307,6 +305,24 @@ impl Parser<'_> {
         }
         let span = self.span_from(start);
         self.expr(ExprKind::Match { value, arms }, span)
+    }
+
+    /// Whether the braces that are next have the arms of a `match` in them. They could also be a block, as in
+    /// `match { a } + 1 { … }`.
+    fn starts_arms(&self) -> bool {
+        if !self.at(TokenKind::LeftBrace) {
+            return false;
+        }
+        let Some(end) = self.partner(self.position) else { return false };
+        let mut at = self.position + 1;
+        while at < end {
+            if self.tokens[at].kind == TokenKind::FatArrow {
+                return true;
+            }
+            at = self.partner(at).unwrap_or(at) + 1;
+        }
+        let next = self.tokens[end + 1].kind;
+        next != TokenKind::LeftBrace && !continues_expression(next)
     }
 
     /// Stands for arms that couldn't be read, so that nothing complains about values without an arm.

@@ -35,6 +35,11 @@ impl Parser<'_> {
         self.recovery.last_error = Some(self.position);
     }
 
+    /// Treats the next token as if it had an error, because it belongs to a mistake that has been reported.
+    pub(super) fn mark_as_reported(&mut self) {
+        self.recovery.last_error = Some(self.position);
+    }
+
     pub(super) fn has_error_here(&self) -> bool {
         self.recovery.last_error == Some(self.position)
     }
@@ -170,7 +175,7 @@ impl Parser<'_> {
         self.error_here(diagnostic);
         self.recovery.gave_up = true;
         self.position = self.partner(self.recovery.body).unwrap_or(self.tokens.len() - 1);
-        self.recovery.last_error = Some(self.position);
+        self.mark_as_reported();
     }
 }
 

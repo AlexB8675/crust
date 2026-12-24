@@ -618,6 +618,10 @@ fn values_and_patterns_must_fit_their_variant() {
         ("let V::Pair { a, a: b, .. } = 1; a; b;", vec![E0314]),
         ("let V::Pair { a, c, .. } = 1; a; c;", vec![E0311]),
         ("let V::Null { .. } = 1; let Unit { } = 1;", vec![]),
+        ("let Unit;", vec![E0100]),
+        ("let Unit: Unit;", vec![E0100]),
+        ("match 1 { (Null | Null) | 1 => { } }", vec![E0320]),
+        ("match 1 { 1 | ((Null | Null) | Null) => { } }", vec![E0320]),
         ("let P(a) = 1; a;", vec![E0314]),
     ] {
         let source = format!("{V} struct Unit; struct P {{ x: i32 }} fn f() {{ {source} }}");
