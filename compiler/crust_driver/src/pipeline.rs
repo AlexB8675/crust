@@ -28,7 +28,8 @@ pub struct Session {
     pub names: Interner,
     pub diagnostics: Diagnostics,
     /// What the stages are done with. Freeing all the small parts of a syntax tree takes half as long as making them,
-    /// and `crust` ends soon after, so it leaves that to the system.
+    /// and `crust check` ends soon after, so it leaves that to the system. Other commands free it before LLVM starts,
+    /// which takes much longer and needs the memory.
     unused: Vec<Box<dyn Any + Send>>,
 }
 
@@ -239,6 +240,7 @@ fn generate<T>(
         let name = project.name.display();
         return Err(tool(format!("`{name}` is a library, which can only be checked")));
     }
+    session.unused.clear();
     let Checked { program, types, layouts } = checked;
     let main =
         find_main(checked, project.main_file(), &mut session.diagnostics).ok_or(BuildError::Program)?;

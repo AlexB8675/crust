@@ -45,16 +45,17 @@ thread.
 
 What is printed and built never depends on the threads:
 
-- A job only reads what is shared. It has its own errors, its own names or types, and its own limit for the work on
-  suggestions.
+- A job only reads what is shared. It has its own errors, and its own names or types. If an error needs a search for
+  similar names, the job only notes that, and the search follows later, because all searches share one limit.
 - One thread takes in the results, in the order of the files and functions. Only there do names, types and written
   types get their final numbers.
 
 The variable `CRUST_THREADS` sets the number of threads. Then even small programs are divided, which the tests use:
-`threads.rs` compiles random projects with 1, 3 and 32 threads and compares everything.
+`threads.rs` compiles random projects with 1, 3 and 32 threads and compares everything, down to the finished program.
 
-Syntax trees and HIR are kept until the end. Freeing all their small parts takes half as long as making them, while
-the system takes back the memory of a finished command at once.
+Syntax trees and HIR are kept until `crust check` ends, or until LLVM starts, which needs the memory. Freeing all
+their small parts takes half as long as making them, while the system takes back the memory of a finished command at
+once.
 
 ## One program through all stages
 

@@ -1,6 +1,6 @@
 //! Resolves the names in the types and bodies of one module.
 
-use crust_diagnostics::{Code, Diagnostic, Diagnostics};
+use crust_diagnostics::{Code, Diagnostic};
 use crust_source::{Ident, Span, Symbol};
 use crust_syntax::ast::{Block, Expr, ExprKind, FieldItem, File, FnItem, Item, NodeId, Stmt, TypeExpr};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -8,7 +8,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::items::{Definitions, defined_twice};
 use crate::names::Wanted;
 use crate::scopes::Scopes;
-use crate::{AdtId, LibraryId, ModuleId, Resolution, Suggester};
+use crate::{AdtId, Findings, LibraryId, ModuleId, Resolution};
 
 /// What was found in one module.
 #[derive(Default)]
@@ -21,7 +21,7 @@ pub(crate) struct ResolvedModule {
 pub(crate) struct Resolver<'a> {
     pub known: &'a Definitions<'a>,
     pub module: ModuleId,
-    pub out: &'a mut Diagnostics,
+    pub out: Findings<'a>,
     /// What `Self` stands for, inside an `impl` block.
     pub self_type: Option<Resolution>,
     pub scopes: Scopes,
@@ -37,21 +37,19 @@ pub(crate) struct Resolver<'a> {
     pub missing_uses: FxHashSet<(Option<ModuleId>, Symbol)>,
     /// The results of `owner_of_variant`.
     pub variant_owners: FxHashMap<Symbol, Option<AdtId>>,
-    pub suggester: Suggester,
     pub result: ResolvedModule,
 }
 
 /// Resolves every name in the file of a module, and checks that every type exists.
-pub(crate) fn resolve_module(
-    known: &Definitions,
+pub(crate) fn resolve_module<'a>(
+    known: &'a Definitions,
     module: ModuleId,
     file: &File,
-    out: &mut Diagnostics,
-) -> ResolvedModule {
+) -> (ResolvedModule, Findings<'a>) {
     let mut resolver = Resolver {
         known,
         module,
-        out,
+        out: Findings::default(),
         self_type: None,
         scopes: Scopes::default(),
         signature: FxHashMap::default(),
@@ -59,11 +57,10 @@ pub(crate) fn resolve_module(
         reported_calls: FxHashSet::default(),
         missing_uses: FxHashSet::default(),
         variant_owners: FxHashMap::default(),
-        suggester: Suggester::for_one_of(known.tree.modules.len()),
         result: ResolvedModule::default(),
     };
     file.items.iter().for_each(|item| resolver.item(item));
-    resolver.result
+    (resolver.result, resolver.out)
 }
 
 impl Resolver<'_> {

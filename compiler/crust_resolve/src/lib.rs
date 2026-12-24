@@ -4,6 +4,7 @@
 
 mod adt_names;
 mod bodies;
+mod findings;
 mod imports;
 mod items;
 mod modules;
@@ -22,6 +23,7 @@ pub use crust_syntax::{PrimitiveType, primitive};
 use rustc_hash::FxHashMap;
 
 pub use adt_names::{AdtName, AdtNames};
+pub use findings::{Findings, Search};
 use items::Member;
 pub use modules::{Library, LibraryId, Module, ModuleId, ModuleTree};
 pub use suggest::Suggester;
@@ -92,13 +94,14 @@ pub fn resolve(
 ) -> Resolutions {
     let (mut known, mut result) = items::collect(tree, files, names, out);
     let mut functions = Vec::new();
-    let modules = files.iter_enumerated();
-    let modules = out.map(
-        modules,
+    let modules = Findings::map(
+        files.iter_enumerated(),
         |(_, file)| file.as_ref().map_or(0, File::weight),
-        |(module, file), out| {
-            file.as_ref().map(|file| bodies::resolve_module(&known, module, file, out)).unwrap_or_default()
+        |(module, file)| {
+            file.as_ref().map(|file| bodies::resolve_module(&known, module, file)).unwrap_or_default()
         },
+        &mut Suggester::default(),
+        out,
     );
     for resolved in modules {
         result.names.push(resolved.names);

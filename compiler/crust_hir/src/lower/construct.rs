@@ -1,7 +1,7 @@
 //! Lowers expressions that make structs and enums, and checks that every field gets one value.
 
 use crust_diagnostics::{Code, Diagnostic};
-use crust_resolve::{AdtId, Resolution, private};
+use crust_resolve::{AdtId, Resolution, Suggester, private};
 use crust_source::{Ident, Span};
 use crust_syntax::ast::{self, FieldValue, NodeId};
 
@@ -230,18 +230,19 @@ impl<'p> Lowerer<'_, 'p> {
         let (names, definition) = (self.names, &self.adts.all[adt]);
         let (ty, shown) = (names.get(definition.name.name), names.get(wanted.name));
         let message = format!("`{ty}` has no variant `{shown}`");
-        let mut error = Diagnostic::error(Code::E0311, wanted.span, message);
+        let error = Diagnostic::error(Code::E0311, wanted.span, message);
         let (last, others) = path.prefix.split_last().expect("a variant is in a type");
         let owner = ast::Path { prefix: others.to_vec(), name: *last };
-        error.help = match definition.kind {
-            AdtKind::Struct => Some(format!("`{ty}` is a struct: {}", self.how_to_write((adt, 0), &owner))),
-            AdtKind::Enum => {
-                let known = definition.variants.iter().map(|variant| names.get(variant.name.name));
-                let meant = self.suggester.closest(shown, known);
-                meant.map(|meant| format!("did you mean `{}::{meant}`?", owner.text(names)))
-            }
+        if definition.kind == AdtKind::Struct {
+            let help = format!("`{ty}` is a struct: {}", self.how_to_write((adt, 0), &owner));
+            return self.out.push(error.help(help));
+        }
+        let search = move |suggester: &mut Suggester| {
+            let known = definition.variants.iter().map(|variant| names.get(variant.name.name));
+            let meant = suggester.closest(shown, known)?;
+            Some(format!("did you mean `{}::{meant}`?", owner.text(names)))
         };
-        self.out.push(error);
+        self.out.push_with_search(error, Box::new(search));
     }
 
     fn unknown_field(&mut self, (adt, variant): VariantId, field: Ident) {
@@ -249,13 +250,12 @@ impl<'p> Lowerer<'_, 'p> {
         let ty = self.adts.all[adt].variant_name(variant, names);
         let wanted = names.get(field.name);
         let message = format!("`{ty}` has no field `{wanted}`");
-        let mut error = Diagnostic::error(Code::E0311, field.span, message);
+        let error = Diagnostic::error(Code::E0311, field.span, message);
         let known = adts.all[adt].variants[variant as usize].fields.iter();
         let (tree, module) = (self.tree, self.types.module);
-        let visible = known.filter(|field| tree.can_use(module, adts.all[adt].module, field.is_pub));
+        let visible = known.filter(move |field| tree.can_use(module, adts.all[adt].module, field.is_pub));
         let visible = visible.filter_map(|field| field.name).map(|name| names.get(name.name));
-        error.help = self.suggester.closest(wanted, visible).map(|meant| format!("did you mean `{meant}`?"));
-        self.out.push(error);
+        self.out.push_unknown(error, wanted, visible);
     }
 
     pub(super) fn wrong_count(&mut self, (adt, variant): VariantId, given: usize, at: Span) {

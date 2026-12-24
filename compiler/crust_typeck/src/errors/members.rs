@@ -2,7 +2,7 @@
 
 use crust_diagnostics::{Code, Diagnostic};
 use crust_hir::{AdtKind, Shape};
-use crust_resolve::FnId;
+use crust_resolve::{FnId, Search};
 use crust_source::{Ident, Interner, Span};
 
 use super::arrays::instead_in_c;
@@ -11,21 +11,29 @@ use crate::infer::Look;
 use crate::members::{Builtin, FoundFunction, Member, Separator};
 use crate::types::{Adt, Type, TypeId, TypeStore};
 
-impl Checker<'_> {
+/// The help for a mistake, if it is known without a search.
+fn known<'a>(help: impl Into<Option<String>>) -> Search<'a> {
+    let help = help.into();
+    Box::new(|_| help)
+}
+
+impl<'a> Checker<'a> {
     pub fn no_such_field(&mut self, ty: TypeId, name: Ident) {
         let shown = self.names.get(name.name);
         let help = match self.find_visible_function(ty, name) {
-            _ if self.find_builtin(ty, name.name).is_some() => Some(format!("call it with `{shown}()`")),
+            _ if self.find_builtin(ty, name.name).is_some() => known(format!("call it with `{shown}()`")),
             FoundFunction::Usable(function) if self.program.fns[function].has_receiver => {
-                Some(format!("call it with `{shown}()`"))
+                known(format!("call it with `{shown}()`"))
             }
-            FoundFunction::Usable(function) => Some(self.how_to_call(function)),
+            FoundFunction::Usable(function) => known(self.how_to_call(function)),
             FoundFunction::Broken | FoundFunction::Missing => match self.infer.look(ty) {
-                Look::Known(Type::Tuple(parts)) => numbered_fields(self.infer.types.list(parts).len()),
+                Look::Known(Type::Tuple(parts)) => known(numbered_fields(self.infer.types.list(parts).len())),
                 Look::Known(Type::Adt(adt)) => match self.infer.types.adt(adt) {
-                    Adt { kind: AdtKind::Enum, .. } => Some("a `match` gives the fields of a variant".into()),
+                    Adt { kind: AdtKind::Enum, .. } => {
+                        known("a `match` gives the fields of a variant".to_string())
+                    }
                     Adt { variants, .. } if variants[0].shape == Shape::Tuple => {
-                        numbered_fields(variants[0].fields.len())
+                        known(numbered_fields(variants[0].fields.len()))
                     }
                     _ => self.similar_member(ty, name, Separator::Dot),
                 },
@@ -37,9 +45,9 @@ impl Checker<'_> {
 
     pub fn no_such_method(&mut self, ty: TypeId, name: Ident) {
         let help = match self.find_visible_function(ty, name) {
-            FoundFunction::Usable(function) => Some(self.how_to_call(function)),
+            FoundFunction::Usable(function) => known(self.how_to_call(function)),
             _ if self.has_visible_field(ty, name) => {
-                Some("it is a field: write it without parentheses".into())
+                known("it is a field: write it without parentheses".to_string())
             }
             _ => self.similar_member(ty, name, Separator::Dot),
         };
@@ -48,7 +56,7 @@ impl Checker<'_> {
 
     pub fn no_such_function(&mut self, ty: TypeId, name: Ident) {
         let help = if self.has_visible_field(ty, name) {
-            Some(format!("it is a field: use it on a value, as in `a.{}`", self.names.get(name.name)))
+            known(format!("it is a field: use it on a value, as in `a.{}`", self.names.get(name.name)))
         } else {
             self.similar_member(ty, name, Separator::Colons)
         };
@@ -77,7 +85,7 @@ impl Checker<'_> {
     }
 
     /// Reports a member that a type doesn't have, unless it may be in an `impl` block that couldn't be read.
-    fn missing_member(&mut self, ty: TypeId, what: &str, name: Ident, help: Option<String>) {
+    fn missing_member(&mut self, ty: TypeId, what: &str, name: Ident, help: Search<'a>) {
         if let Look::Known(Type::Adt(adt)) = self.infer.look(ty) {
             let module = &self.program.modules.modules[self.program.adts[adt].module];
             if self.program.lost[module.library].may_have(name.name) {
@@ -85,9 +93,7 @@ impl Checker<'_> {
             }
         }
         let message = format!("{} has no {what} `{}`", self.describe(ty), self.names.get(name.name));
-        let mut error = Diagnostic::error(Code::E0311, name.span, message);
-        error.help = help;
-        self.out.push(error);
+        self.out.push_with_search(Diagnostic::error(Code::E0311, name.span, message), help);
     }
 
     /// Explains how to call a function that isn't a method.
@@ -105,31 +111,31 @@ impl Checker<'_> {
         }
     }
 
-    fn similar_member(&mut self, ty: TypeId, name: Ident, after: Separator) -> Option<String> {
-        let (names, members) = (self.names, self.members);
+    fn similar_member(&mut self, ty: TypeId, name: Ident, after: Separator) -> Search<'a> {
+        let (program, names, members, module) = (self.program, self.names, self.members, self.body.module);
         let written = names.get(name.name);
-        let meant = match self.infer.look(ty) {
-            Look::Known(Type::Adt(adt)) => {
-                let visible = members.visible(self.program, self.body.module, adt, after);
-                let known = visible.map(|name| names.get(name));
-                let meant = self.suggester.closest(written, known)?;
-                let definition = self.infer.types.adt(adt);
-                if after == Separator::Colons && definition.kind == AdtKind::Enum {
-                    return Some(self.program.name_in(self.body.module, adt, names).did_you_mean(meant));
+        match self.infer.look(ty) {
+            Look::Known(Type::Adt(adt)) => Box::new(move |suggester| {
+                let visible = members.visible(program, module, adt, after);
+                let meant = suggester.closest(written, visible.map(|name| names.get(name)))?;
+                if after == Separator::Colons && program.adts[adt].kind == AdtKind::Enum {
+                    return Some(program.name_in(module, adt, names).did_you_mean(meant));
                 }
-                Some(meant)
-            }
+                Some(format!("did you mean `{meant}`?"))
+            }),
             Look::Known(ty) => {
-                let closest = self.suggester.closest(written, Builtin::of(ty).map(Builtin::name));
-                let all: Vec<_> = Builtin::of(ty).map(|known| format!("`{}()`", known.name())).collect();
-                if let (None, [others @ .., last]) = (closest, &all[..]) {
-                    return Some(format!("it has {} and {last}", others.join(", ")));
-                }
-                closest
+                let all: Vec<_> = Builtin::of(ty).map(Builtin::name).collect();
+                Box::new(move |suggester| match (suggester.closest(written, all.iter().copied()), &all[..]) {
+                    (Some(meant), _) => Some(format!("did you mean `{meant}`?")),
+                    (None, [others @ .., last]) => {
+                        let others: Vec<_> = others.iter().map(|name| format!("`{name}()`")).collect();
+                        Some(format!("it has {} and `{last}()`", others.join(", ")))
+                    }
+                    (None, []) => None,
+                })
             }
-            Look::Open(_) => None,
-        };
-        meant.map(|meant| format!("did you mean `{meant}`?"))
+            Look::Open(_) => known(None),
+        }
     }
 }
 

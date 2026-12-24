@@ -17,6 +17,9 @@ const GROUP: usize = 80_000;
 /// More threads than this don't make anything faster, since they wait for each other when they need memory.
 const MOST_THREADS: usize = 8;
 
+/// The most that `CRUST_THREADS` can ask for. Starting thousands of threads takes longer than any work.
+const MOST_WANTED: usize = 256;
+
 /// How many threads work at the same time, at most: the variable `CRUST_THREADS`, or else the number of processors.
 pub fn thread_count() -> usize {
     let processors = || thread::available_parallelism().map_or(1, usize::from).min(MOST_THREADS);
@@ -24,7 +27,8 @@ pub fn thread_count() -> usize {
 }
 
 fn wanted_threads() -> Option<usize> {
-    std::env::var("CRUST_THREADS").ok()?.parse().ok().filter(|count| *count > 0)
+    let count: usize = std::env::var("CRUST_THREADS").ok()?.parse().ok()?;
+    (count > 0).then_some(count.min(MOST_WANTED))
 }
 
 /// Runs `work` on every item, and returns the results in the order of the items.

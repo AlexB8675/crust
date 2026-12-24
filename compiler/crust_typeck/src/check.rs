@@ -2,7 +2,7 @@
 
 use crust_diagnostics::Diagnostics;
 use crust_hir::{self as hir, BinaryOp, ExprId, ExprKind, LocalId, Program, TypeRefId, UnaryOp};
-use crust_resolve::{AdtId, ConstId, FnId, StaticId, Suggester};
+use crust_resolve::{AdtId, ConstId, Findings, FnId, StaticId, Suggester};
 use crust_source::{IdVec, Interner, Span, Symbol};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -91,7 +91,7 @@ pub fn check(program: &Program, names: &Interner, out: &mut Diagnostics) -> Type
         members: &members,
         constants: &constants,
     };
-    let bodies = check_bodies(all, &signatures, out);
+    let bodies = check_bodies(all, &signatures, &mut suggester, out);
     // The new types get their ids here, one function after the other, so that these are always the same.
     let mut take_in = |(body, added)| (body, types.absorb(added));
     let bodies = bodies.into_iter().map(|body| body.map(&mut take_in)).collect();
@@ -111,23 +111,26 @@ pub fn check(program: &Program, names: &Interner, out: &mut Diagnostics) -> Type
 fn check_bodies(
     all: Globals,
     signatures: &IdVec<FnId, Signature>,
+    suggester: &mut Suggester,
     out: &mut Diagnostics,
 ) -> Vec<Option<(BodyTypes, Added)>> {
     let program = all.program;
     let functions = program.fns.iter().zip(signatures.iter());
-    out.map(
+    Findings::map(
         functions,
         |(function, _)| function.span.length(),
-        |(function, signature), out| {
+        |(function, signature)| {
             let because = match function.ret {
                 Some(ty) => Because::Declared(program.type_span(ty)),
                 None => Because::NoReturnType(function.name.span),
             };
             let ret = Expected { ty: signature.ret, because };
-            let mut suggester = Suggester::for_one_of(program.fns.len());
-            let body = function.body.as_ref()?;
-            Some(Checker::new(all, &signature.params, ret, body, &mut suggester, out).body())
+            let Some(body) = &function.body else { return Default::default() };
+            let (types, findings) = Checker::new(all, &signature.params, ret, body).body();
+            (Some(types), findings)
         },
+        suggester,
+        out,
     )
 }
 
@@ -339,14 +342,13 @@ pub(crate) struct Globals<'a> {
 pub(crate) struct Checker<'a> {
     pub program: &'a Program,
     pub names: &'a Interner,
-    pub out: &'a mut Diagnostics,
+    pub out: Findings<'a>,
     pub param_count: usize,
     pub body: &'a hir::Body,
     pub infer: Inference<'a>,
     signatures: Option<&'a IdVec<FnId, Signature>>,
     pub members: &'a Members,
     pub constants: &'a Constants,
-    pub suggester: &'a mut Suggester,
     ret: Expected,
     /// `Error` until an expression has been checked.
     exprs: IdVec<ExprId, TypeId>,
@@ -371,14 +373,7 @@ pub(crate) struct Checker<'a> {
 }
 
 impl<'a> Checker<'a> {
-    pub fn new(
-        globals: Globals<'a>,
-        params: &[TypeId],
-        ret: Expected,
-        body: &'a hir::Body,
-        suggester: &'a mut Suggester,
-        out: &'a mut Diagnostics,
-    ) -> Self {
+    pub fn new(globals: Globals<'a>, params: &[TypeId], ret: Expected, body: &'a hir::Body) -> Self {
         let Globals { program, names, types, signatures, members, constants } = globals;
         let mut infer = Inference::new(types);
         let mut param_types = params.iter();
@@ -389,14 +384,13 @@ impl<'a> Checker<'a> {
         Self {
             program,
             names,
-            out,
+            out: Findings::default(),
             param_count: params.len(),
             body,
             infer,
             signatures,
             members,
             constants,
-            suggester,
             ret,
             exprs,
             locals,
@@ -428,7 +422,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Checks the body and returns the types of its expressions and variables.
-    pub fn body(mut self) -> (BodyTypes, Added) {
+    pub fn body(mut self) -> ((BodyTypes, Added), Findings<'a>) {
         self.expr(self.body.root, Some(self.ret));
         // In a constant, the address of a temporary value is no constant, which is a different error.
         if !self.is_constant() {
@@ -452,10 +446,8 @@ impl<'a> Checker<'a> {
         }
         self.finish_patterns();
         let Self { exprs, locals, members_used: members, adjustments, array_pointers, patterns, .. } = self;
-        (
-            BodyTypes { exprs, locals, members, adjustments, array_pointers, patterns },
-            self.infer.types.finish(),
-        )
+        let types = BodyTypes { exprs, locals, members, adjustments, array_pointers, patterns };
+        ((types, self.infer.types.finish()), self.out)
     }
 
     /// The final type of the expression or variable at `at`. Reports the first one that is too deep.

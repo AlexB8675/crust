@@ -3,6 +3,8 @@
 mod common;
 
 use std::fmt::Write;
+use std::fs;
+use std::path::Path;
 use std::process::Command;
 
 use common::{Random, folder, mixed_up, side_by_side, text, write_files};
@@ -15,8 +17,8 @@ struct Writer<'a> {
 }
 
 impl Writer<'_> {
-    /// All files of a project, as [`write_files`] wants them.
-    fn project(random: &mut Random) -> String {
+    /// The files of a project, each with its path and its text. Some projects have a library.
+    fn project(random: &mut Random) -> Vec<(String, String)> {
         let count = 1 + random.below(30);
         let mut paths: Vec<String> = Vec::new();
         for index in 0..count {
@@ -24,16 +26,33 @@ impl Writer<'_> {
             let folder = paths.get(parent).map_or(String::new(), |parent| format!("{parent}/"));
             paths.push(format!("{folder}m{index}"));
         }
+        let has_library = random.below(3) == 0;
         let mut writer = Writer { random, paths };
         let last = count - 1;
         let first = writer.path(last);
-        let mut out =
-            format!("// src/main.crust\nuse {first}::f{last};\nfn main() -> i32 {{ f{last}(3) }}\n");
-        for index in 0..count {
-            let module = writer.module(index);
-            write!(out, "// src/{}.crust\n{module}", writer.paths[index]).unwrap();
+        let (mut uses, mut statement) = (format!("use {first}::f{last};\n"), String::new());
+        let mut files = Vec::new();
+        if has_library {
+            uses += "use base::Pair;\n";
+            statement = format!("    let pair: Pair = Pair::new({last});\n");
+            files.extend([
+                ("crust.toml".to_string(), "name = \"example\"\nlibraries = [\"base\"]\n".to_string()),
+                ("base/crust.toml".into(), "name = \"base\"\n".into()),
+                ("base/src/lib.crust".into(), "pub use inner::Pair;\npub const ONE: usize = 1;\n".into()),
+                (
+                    "base/src/inner.crust".into(),
+                    "use ONE;\npub struct Pair { a: i32, b: [u8; ONE + 1] }\n\
+                     impl Pair { pub fn new(a: i32) -> Pair { Pair { a, b: [2; ONE + 1] } } }\n"
+                        .into(),
+                ),
+            ]);
         }
-        out
+        let main = format!("{uses}fn main() -> i32 {{\n{statement}    f{last}(3)\n}}\n");
+        files.push(("src/main.crust".into(), main));
+        for index in 0..count {
+            files.push((format!("src/{}.crust", writer.paths[index]), writer.module(index)));
+        }
+        files
     }
 
     fn path(&self, index: usize) -> String {
@@ -82,9 +101,13 @@ impl S{index} {{
         let mut out = String::new();
         for name in 0..self.random.below(6) {
             let ty = self.ty(2);
-            match self.random.below(5) {
+            match self.random.below(6) {
                 0 => writeln!(out, "    let v{name}: *const {ty} = 8usize as *const {ty};"),
                 1 => writeln!(out, "    let v{name} = (a, [a; C{index}], &T{index}[..]);"),
+                4 => writeln!(
+                    out,
+                    "    let v{name}: *const [u8; C{index} + {name}] = 8usize as *const [u8; {name} + C{index}];"
+                ),
                 2 => writeln!(out, "    if a > {name} {{ return f{other}(a - 1); }}"),
                 3 => writeln!(
                     out,
@@ -113,6 +136,18 @@ impl S{index} {{
     }
 }
 
+/// What `crust` prints for a project. `threads` is `None` for the number that it chooses itself.
+fn run(project: &Path, args: &[&str], threads: Option<&str>) -> (Option<i32>, String, String) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_crust"));
+    command.current_dir(project).args(args).env_remove("CRUST_THREADS");
+    let output = command.envs(threads.map(|threads| ("CRUST_THREADS", threads))).output().unwrap();
+    (output.status.code(), text(&output.stdout), text(&output.stderr))
+}
+
+fn joined(files: &[(String, String)]) -> String {
+    files.iter().map(|(path, text)| format!("// {path}\n{text}\n")).collect()
+}
+
 #[test]
 fn output_does_not_depend_on_threads() {
     let tests = folder("threads");
@@ -120,38 +155,73 @@ fn output_does_not_depend_on_threads() {
         let mut random = Random(seed as u64);
         let mut files = Writer::project(&mut random);
         let is_wrong = seed % 2 == 1;
-        if is_wrong {
-            // The lines with the paths stay as they are.
-            let mut parts: Vec<String> = files.split_inclusive(".crust\n").map(String::from).collect();
-            for _ in 0..1 + random.below(3) {
-                let part = 1 + random.below(parts.len() - 1);
-                let end = parts[part].rfind("// src/").unwrap_or(parts[part].len());
-                let rest = parts[part].split_off(end);
-                parts[part] = mixed_up(&mut random, &parts[part]) + "\n" + &rest;
+        for _ in 0..if is_wrong { 1 + random.below(3) } else { 0 } {
+            let chosen = random.below(files.len());
+            let (path, text) = &mut files[chosen];
+            if path.ends_with(".crust") {
+                *text = mixed_up(&mut random, text);
             }
-            files = parts.concat();
         }
-        let project = write_files(&tests.join(seed.to_string()), &files);
-        let run = |dump: &str, threads: &str| {
-            let mut command = Command::new(env!("CARGO_BIN_EXE_crust"));
-            command.env("CRUST_THREADS", threads).current_dir(&project).args(["check", dump]);
-            let output = command.output().unwrap();
-            (output.status.code(), text(&output.stdout), text(&output.stderr))
-        };
-        for dump in ["--dump=mir", "--dump=llvm-ir"] {
-            let [one, three, many] = ["1", "3", "32"].map(|threads| run(dump, threads));
+        let project = write_files(&tests.join(seed.to_string()), &joined(&files));
+        if seed % 20 == 1 {
+            // This is no text, so the file can't be read.
+            let path = project.join(&files.last().unwrap().0);
+            fs::write(&path, [&fs::read(&path).unwrap()[..], b"// \xff"].concat()).unwrap();
+        }
+        // Enough of them show what the first stages do, which is also in the results of the last ones.
+        let first = ["--dump=ast", "--dump=hir"].into_iter().filter(|_| seed % 5 < 2);
+        let mut errors = String::new();
+        for dump in first.chain(["--dump=mir", "--dump=llvm-ir"]) {
+            let run = |threads| run(&project, &["check", dump], Some(threads));
+            let [one, three, many] = ["1", "3", "32"].map(run);
             assert!(one == three && one == many, "{dump} of {}", project.display());
             assert!(matches!(one.0, Some(0 | 1)), "{}: {}", project.display(), one.2);
             assert!(is_wrong || one.0 == Some(0), "{}: {}", project.display(), one.2);
-            if one.0 != Some(0) {
-                return one.2;
+            errors = one.2;
+            if one.0 != Some(0) && dump == "--dump=mir" {
+                break;
             }
         }
-        String::new()
+        if seed % 20 == 0 {
+            let build = |threads| {
+                assert_eq!(run(&project, &["build"], Some(threads)).0, Some(0));
+                fs::read(project.join("build/debug/example.exe")).unwrap()
+            };
+            assert!(build("1") == build("32"), "the program of {}", project.display());
+        }
+        errors
     });
     // Enough of them must have mistakes, and in different stages.
     let errors =
         |code: &str| results.iter().filter(|errors| errors.contains(&format!("error[{code}"))).count();
     let counts = ["E01", "E02", "E03"].map(errors);
     assert!(counts.iter().all(|count| *count >= 5), "{counts:?}");
+}
+
+/// Without `CRUST_THREADS`, only a large project is divided, and into other groups.
+#[test]
+fn a_large_project_has_the_same_output_by_default() {
+    let tests = folder("threads_large");
+    side_by_side(2, |seed| {
+        let mut random = Random(1_000 + seed as u64);
+        let mut files = Writer::project(&mut random);
+        for (index, (path, text)) in files.iter_mut().enumerate() {
+            if !path.starts_with("src/m") {
+                continue;
+            }
+            for line in 0..200 {
+                writeln!(text, "fn long{line}(a: i32) -> i32 {{ let b = [a; {line}]; (a * {line}, b).0 }}")
+                    .unwrap();
+                if seed == 1 && line % 7 == index % 7 {
+                    writeln!(text, "fn wrong{line}() {{ logn{line}({line}); }}").unwrap();
+                }
+            }
+        }
+        let text = joined(&files);
+        assert!(text.len() > 200_000, "{}", text.len());
+        let project = write_files(&tests.join(seed.to_string()), &text);
+        let [one, chosen] = [Some("1"), None].map(|threads| run(&project, &["check", "--dump=mir"], threads));
+        assert!(one == chosen);
+        assert_eq!(one.0, Some(seed as i32), "{}", one.2);
+    });
 }

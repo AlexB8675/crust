@@ -44,6 +44,7 @@ in a module can write a type of another one. `items.rs` collects what each modul
 | `Definitions` | What every module defines and brings in. Nothing changes in it while bodies are resolved, so each module can be resolved on its own. |
 | `AdtNames`, `AdtName` | The names that structs and enums have in each module, and which `use` line is missing if a module has none for a type. Help must not lead to the next error. |
 | `Lost` | From the parser: the names in the parts of a file that couldn't be read. |
+| `Findings` | The errors in one module or function. The help of some is still missing, because it takes a search for similar names. |
 | `Step` | One name in a `use` line, and where it leads once that is known. |
 | `Scopes` | The variables visible at one point of a function. |
 
@@ -93,9 +94,13 @@ remove or replace, or of neighbours to swap. A name is suggested when at most a 
 change. A variant with exactly this name comes first, with its enum in front. Locals come before functions, and the
 one defined first wins a tie, and of several modules the nearest one. Names that are private where the unknown one
 is written are never suggested. If another module has a `pub` item with exactly this name, the help is the `use`
-line to add. The type checker uses the same search for members. The work for this is limited: after about 50 million
-compared letters in a program, further unknown names get no suggestion. Every module, and in the type checker every
-function, has an equal part of this, so it doesn't matter in which order they are done.
+line to add. The type checker uses the same search for members.
+
+The work for this is limited: after about 50 million compared letters in one stage, further unknown names get no
+suggestion. Modules and functions are checked side by side, so they don't search themselves, or it would depend on
+the threads which one still can. Each returns its `Findings`: errors, some of them with a note what to search. The
+searches follow for one part after the other, in the order of the source, which is also the order in which errors
+are printed. For this, a name keeps a copy of the variables around it, of the last 1,000 at most.
 
 An unknown name is reported once per function, however often it is used. If it is called, it is reported
 once per file, since the most likely mistake is a single missing declaration.

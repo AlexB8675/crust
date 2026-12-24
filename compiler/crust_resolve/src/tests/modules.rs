@@ -565,3 +565,17 @@ fn only_the_program_has_the_c_function_main() {
         assert_eq!((code, &text[..]), (E0201, "the C function `main` is where the program starts"));
     }
 }
+
+#[test]
+fn suggestions_dont_get_worse_with_more_modules() {
+    let many: String = (0..3_000).map(|index| format!("fn function_number_{index}() {{ }}\n")).collect();
+    let last = many + "fn f() { function_numbr_1(); }";
+    let names: Vec<String> = (0..300).map(|index| format!("a{index}")).collect();
+    let mut files: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), "fn g() { }")).collect();
+    files.extend([("main", ""), ("z", &last)]);
+    let mut project = project(&files);
+    project.resolve();
+    let errors = project.out.into_sorted();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].help.as_deref(), Some("did you mean `function_number_1`?"));
+}

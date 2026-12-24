@@ -182,8 +182,8 @@ impl<'a> Work<'a, '_> {
             constants: &self.constants,
         };
         let errors_before = self.out.error_count();
-        let checker = Checker::new(globals, &[], expected, body, self.suggester, self.out);
-        let (types, added) = checker.body();
+        let ((types, added), findings) = Checker::new(globals, &[], expected, body).body();
+        findings.report(self.suggester, self.out);
         let types = types.translate(&self.types.absorb(added));
         if self.out.error_count() > errors_before {
             return None;

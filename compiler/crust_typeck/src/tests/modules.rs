@@ -199,3 +199,13 @@ fn a_c_function_has_the_same_types_everywhere() {
         assert_eq!(codes(second, first), [E0322], "{second} {first}");
     }
 }
+
+#[test]
+fn a_type_can_have_thousands_of_methods() {
+    let methods: String = (0..3_000).map(|index| format!("fn method_number_{index}(self) {{ }}\n")).collect();
+    let source = format!("struct S {{ }} impl S {{ {methods} }} fn f(s: S) {{ s.method_numbr_1(); }}");
+    let (.., out) = check_files(&[("", &source)]);
+    let errors = out.into_sorted();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].help.as_deref(), Some("did you mean `method_number_1`?"));
+}

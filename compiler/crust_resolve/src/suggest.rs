@@ -2,12 +2,9 @@
 
 /// Longer names are never compared, because the comparison takes time proportional to both lengths.
 const LONGEST: usize = 64;
-/// How many pairs of letters are compared for one program, which takes about 0.1 seconds. Every unknown name is
+/// How many pairs of letters are compared for one stage of the compiler, which takes about 0.1 seconds. Every unknown name is
 /// compared with every other name, so a large file with many mistakes would take minutes without a limit.
 const MOST_WORK: usize = 50_000_000;
-
-/// The same for each of many modules or functions. It is enough to compare a name with a few thousand others.
-const LEAST_WORK: usize = 500_000;
 
 /// Finds similar names, until the work that it may do is used up.
 pub struct Suggester {
@@ -21,12 +18,6 @@ impl Default for Suggester {
 }
 
 impl Suggester {
-    /// For one of `count` parts of a program that are checked at the same time. They can't share the work of a single
-    /// suggester, because then the results would depend on which one comes first.
-    pub fn for_one_of(count: usize) -> Self {
-        Self { work_left: (MOST_WORK / count.max(1)).max(LEAST_WORK) }
-    }
-
     /// The candidate closest to `wanted`, if one is close enough to be a likely typo.
     ///
     /// Two names are close when at most a third of the longer one has to change. The first candidate wins a tie.

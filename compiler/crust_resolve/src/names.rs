@@ -6,9 +6,12 @@ use crust_syntax::ast::{NodeId, Path};
 use crust_syntax::{PrimitiveType, primitive};
 
 use crate::bodies::Resolver;
-use crate::imports::{did_you_mean, private_entry, visible_names};
+use crate::imports::{private_entry, visible_names};
 use crate::items::{Entry, Target};
 use crate::{AdtId, ModuleId, Resolution};
+
+/// How many variables an unknown name is compared with. Each such name needs a copy of them.
+const MOST_LOCALS: usize = 1_000;
 
 /// What a path is used as.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -184,9 +187,8 @@ impl<'a> Resolver<'a> {
         } else if can_be_type && wanted != Wanted::Type {
             self.unknown_owner(name, wanted);
         } else {
-            let modules = self.modules();
-            let meant = self.suggester.closest(self.known.names.get(name.name), modules);
-            self.unknown(wanted.code(), "module", name, did_you_mean(meant));
+            let error = self.unknown(wanted.code(), "module", name);
+            self.out.push_unknown(error, self.known.names.get(name.name), self.modules());
         }
         Target::ERROR
     }
@@ -209,9 +211,8 @@ impl<'a> Resolver<'a> {
         if !self.reported.insert((None, name.name)) {
             return;
         }
-        let candidates = self.modules().chain(self.types());
-        let meant = known_type(shown).or_else(|| self.suggester.closest(shown, candidates));
-        self.unknown(wanted.code(), "name", name, did_you_mean(meant));
+        let error = self.unknown(wanted.code(), "name", name);
+        self.push_unknown_type(error, shown, self.modules().chain(self.types()));
     }
 
     /// Finds a name in another module.
@@ -246,10 +247,9 @@ impl<'a> Resolver<'a> {
         }
         let shown = known.names.get(name.name);
         let message = format!("there is no `{shown}` in `{}`", path(owner));
-        let mut error = Diagnostic::error(wanted.code(), name.span, message).label("not found");
+        let error = Diagnostic::error(wanted.code(), name.span, message).label("not found");
         let visible = visible_names(known, self.module, owner).map(|name| known.names.get(name));
-        error.help = did_you_mean(self.suggester.closest(shown, visible));
-        self.out.push(error);
+        self.out.push_unknown(error, shown, visible);
         Target::ERROR
     }
 
@@ -263,9 +263,21 @@ impl<'a> Resolver<'a> {
         if self.suggest_other(Code::E0202, "type", name, is_adt) {
             return;
         }
-        let types = self.types();
-        let meant = known_type(shown).or_else(|| self.suggester.closest(shown, types));
-        self.unknown(Code::E0202, "type", name, did_you_mean(meant));
+        let error = self.unknown(Code::E0202, "type", name);
+        self.push_unknown_type(error, shown, self.types());
+    }
+
+    /// Reports an unknown name that can be one from another language.
+    fn push_unknown_type(
+        &mut self,
+        error: Diagnostic,
+        shown: &'a str,
+        possible: impl Iterator<Item = &'a str> + Send + 'a,
+    ) {
+        match known_type(shown) {
+            Some(meant) => self.out.push(error.help(format!("did you mean `{meant}`?"))),
+            None => self.out.push_unknown(error, shown, possible),
+        }
     }
 
     /// The names of the types that can be used in this module.
@@ -277,18 +289,15 @@ impl<'a> Resolver<'a> {
         PrimitiveType::ALL.iter().map(|ty| ty.name()).chain(adts)
     }
 
-    fn unknown(&mut self, code: Code, what: &str, name: Ident, help: Option<String>) {
+    fn unknown(&self, code: Code, what: &str, name: Ident) -> Diagnostic {
         let message = format!("unknown {what} `{}`", self.shown(name));
-        let mut diagnostic = Diagnostic::error(code, name.span, message).label("not found");
-        diagnostic.help = help;
-        self.out.push(diagnostic);
+        Diagnostic::error(code, name.span, message).label("not found")
     }
 
     /// Reports a name that needs a `use`, once in each module.
     fn missing_use(&mut self, code: Code, what: &str, name: Ident, path: &str) {
         if self.missing_uses.insert((None, name.name)) {
-            let message = format!("unknown {what} `{}`", self.shown(name));
-            let error = Diagnostic::error(code, name.span, message).label("not found");
+            let error = self.unknown(code, what, name);
             self.out.push(error.help(format!("add `use {path};`")));
         }
     }
@@ -312,7 +321,8 @@ impl<'a> Resolver<'a> {
         }
         if let Some(owner) = owner {
             let help = known.adt_name(self.module, owner).did_you_mean(self.shown(name));
-            self.unknown(code, what, name, Some(help));
+            let error = self.unknown(code, what, name);
+            self.out.push(error.help(help));
         }
         owner.is_some()
     }
@@ -375,11 +385,12 @@ impl<'a> Resolver<'a> {
         let known = self.known;
         let contents = &known.contents[self.module];
         let is_module = |name: &Symbol| contents.entries[name].target.what == "module";
-        let items = contents.names.iter().copied().filter(|name| !is_module(name));
-        let visible = self.scopes.names().chain(items);
-        let meant = visible.map(|name| known.names.get(name));
-        let meant = self.suggester.closest(known.names.get(name.name), meant);
-        self.unknown(Code::E0200, "name", name, did_you_mean(meant));
+        let items = contents.names.iter().copied().filter(move |name| !is_module(name));
+        // The scopes change until the search, so it needs a copy.
+        let locals = self.scopes.last_names(MOST_LOCALS);
+        let visible = locals.into_iter().chain(items).map(|name| known.names.get(name));
+        let error = self.unknown(Code::E0200, "name", name);
+        self.out.push_unknown(error, known.names.get(name.name), visible);
     }
 }
 

@@ -9,6 +9,7 @@ use crust_syntax::ast::UseTree;
 
 use rustc_hash::FxHashSet;
 
+use crate::findings::did_you_mean;
 use crate::items::{Definition, Definitions, Entry, Target};
 use crate::visibility::private;
 use crate::{ModuleId, Resolution, Suggester};
@@ -326,10 +327,6 @@ impl Imports {
         }
         did_you_mean(meant)
     }
-}
-
-pub(crate) fn did_you_mean(meant: Option<&str>) -> Option<String> {
-    meant.map(|meant| format!("did you mean `{meant}`?"))
 }
 
 /// The error for a name that `module` can't use, because it is private in another one. `entry` is what that one has under

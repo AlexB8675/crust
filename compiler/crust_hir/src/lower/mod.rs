@@ -8,8 +8,8 @@ mod types;
 
 use crust_diagnostics::{Code, Diagnostic, Diagnostics};
 use crust_resolve::{
-    AdtId, Container, ModuleId, ModuleTree, PrimitiveType, Resolution, Resolutions, Suggester, functions,
-    primitive,
+    AdtId, Container, Findings, ModuleId, ModuleTree, PrimitiveType, Resolution, Resolutions, Suggester,
+    functions, primitive,
 };
 use crust_source::{Id, IdVec, Ident, Interner, Span, Symbol, parallel};
 use crust_syntax::ast::{self, File, FnItem, GlobalItem, NodeId, Receiver, ReceiverKind, Stmt, TypeExpr};
@@ -40,13 +40,12 @@ pub fn lower(
         .flat_map(|(module, file)| crust_resolve::statics(file).map(move |item| (module, item)))
         .collect();
 
-    let count = fns.len() + consts.len() + statics.len();
-    let shared = Shared { tree, resolutions, names, adts: &adts, count };
+    let shared = Shared { tree, resolutions, names, adts: &adts };
+    let suggester = &mut Suggester::default();
     let mut merger = Merger { refs: Vec::new(), lengths: adts.lengths.clone(), adts: &adts };
     let weight = |(_, item, _): &(ModuleId, &FnItem, Container)| item.span.length();
-    let fns = out.map(fns, weight, |(module, item, container), out| {
-        shared.lower(module, out, |lowerer| lowerer.function(item, container))
-    });
+    let work = |(module, item, container)| shared.lower(module, |lowerer| lowerer.function(item, container));
+    let fns = Findings::map(fns, weight, work, suggester, out);
     let fns: Vec<_> = fns.into_iter().map(|lowered| merger.take_in(lowered)).collect();
     let fns = parallel::map(
         fns,
@@ -56,12 +55,13 @@ pub fn lower(
             function
         },
     );
-    let consts = shared.globals(consts, &mut merger, out);
-    let statics = shared.globals(statics, &mut merger, out);
+    let consts = shared.globals(consts, &mut merger, suggester, out);
+    let statics = shared.globals(statics, &mut merger, suggester, out);
     // There can be lengths inside of lengths, so that these get more.
     let mut lengths = IdVec::new();
     while let Some(&(module, length)) = merger.lengths.get(lengths.len()) {
-        let lowered = shared.lower(module, out, |lowerer| lowerer.value(length));
+        let (lowered, findings) = shared.lower(module, |lowerer| lowerer.value(length));
+        findings.report(suggester, out);
         let (mut body, shift) = merger.take_in(lowered);
         shift.body(&mut body);
         lengths.push(body);
@@ -75,38 +75,35 @@ pub fn lower(
 }
 
 /// What lowering each function and each constant needs. Nothing in it changes, so that they don't depend on each other.
-struct Shared<'a, 'p> {
-    tree: &'a ModuleTree,
+struct Shared<'p> {
+    tree: &'p ModuleTree,
     resolutions: &'p Resolutions,
     names: &'p Interner,
-    adts: &'a Adts<'p>,
-    /// How many functions and constants there are.
-    count: usize,
+    adts: &'p Adts<'p>,
 }
 
-impl<'p> Shared<'_, 'p> {
+impl<'p> Shared<'p> {
     fn lower<T>(
         &self,
         module: ModuleId,
-        out: &mut Diagnostics,
         work: impl FnOnce(Lowerer<'_, 'p>) -> T,
-    ) -> Lowered<'p, T> {
+    ) -> (Lowered<'p, T>, Findings<'p>) {
+        let mut out = Findings::default();
         let first = (self.adts.refs.len(), self.adts.lengths.len());
         let mut types = TypeLowerer::new(self.resolutions, self.names, module, first);
         let item = work(Lowerer {
             tree: self.tree,
             names: self.names,
-            out,
+            out: &mut out,
             types: &mut types,
             adts: self.adts,
-            suggester: &mut Suggester::for_one_of(self.count),
             locals: IdVec::new(),
             exprs: IdVec::new(),
             local_ids: FxHashMap::default(),
             in_loop: false,
             has_foreign_variable: false,
         });
-        Lowered { item, refs: types.refs, lengths: types.lengths }
+        (Lowered { item, refs: types.refs, lengths: types.lengths }, out)
     }
 
     /// Lowers constants or global variables, one after the other. There are few, compared to functions.
@@ -114,10 +111,12 @@ impl<'p> Shared<'_, 'p> {
         &self,
         items: Vec<(ModuleId, &'p GlobalItem)>,
         merger: &mut Merger<'_, 'p>,
+        suggester: &mut Suggester,
         out: &mut Diagnostics,
     ) -> IdVec<I, Global> {
         let lower = |(module, item)| {
-            let lowered = self.lower(module, out, |lowerer| lowerer.global(item));
+            let (lowered, findings) = self.lower(module, |lowerer| lowerer.global(item));
+            findings.report(suggester, out);
             let (mut global, shift) = merger.take_in(lowered);
             shift.global(&mut global);
             global
@@ -128,12 +127,11 @@ impl<'p> Shared<'_, 'p> {
 
 /// Lowers one function, or the value of a constant.
 struct Lowerer<'a, 'p> {
-    tree: &'a ModuleTree,
-    names: &'a Interner,
-    out: &'a mut Diagnostics,
+    tree: &'p ModuleTree,
+    names: &'p Interner,
+    out: &'a mut Findings<'p>,
     types: &'a mut TypeLowerer<'p>,
-    adts: &'a Adts<'p>,
-    suggester: &'a mut Suggester,
+    adts: &'p Adts<'p>,
     locals: IdVec<LocalId, Local>,
     exprs: IdVec<ExprId, Expr>,
     /// The local that each parameter and each variable in a pattern became.

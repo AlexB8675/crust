@@ -131,11 +131,18 @@ fn many_files() {
 #[ignore = "only a release build gives useful numbers"]
 fn error_speed() {
     let lines = |line: fn(usize) -> String| (0..20_000).map(line).collect::<String>();
+    let methods = lines(|index| format!("fn method_number_{index}(*const self) {{ }}\n"));
+    let calls = lines(|index| format!("fn work_{index}(s: S) {{ s.method_numbr_{index}(); }}\n"));
+    let fields = lines(|index| format!("field_number_{index}: i32, "));
+    let lengths =
+        lines(|index| format!("let a{index} = [0u8; {{ let s = S {{ field_numbr_1: 1 }}; 1 }}];\n"));
     let programs = [
         ("one missing function", lines(|index| format!("fn work_{index}() {{ missing_one(); }}\n"))),
         ("misspelled names", lines(|index| format!("fn work_{index}() {{ wrok_{index}(); }}\n"))),
         ("one long line", format!("fn f() {{ {} }}", lines(|index| format!("unknown_{index}; ")))),
         ("broken statements", lines(|index| format!("fn work_{index}() {{ let = ; ) }}\n"))),
+        ("misspelled methods", format!("struct S {{ }} impl S {{ {methods} }}\n{calls}")),
+        ("misspelled fields in lengths", format!("struct S {{ {fields} }}\nfn f() {{ {lengths} }}")),
     ];
     for (name, source) in programs {
         let mut session = Session::default();
@@ -149,7 +156,7 @@ fn error_speed() {
         assert!(time < Duration::from_secs(1) && length < 200_000);
     }
 
-    // The limit for the work on suggestions is for the whole program, not for each file.
+    // All files together have one limit for the work on suggestions.
     let wrong: String =
         (0..1_000).map(|index| format!("fn work_{index}() {{ wrok_{index}(); }}\n")).collect();
     let files = (0..50).map(|index| format!("// src/m{index}.crust\n{wrong}"));

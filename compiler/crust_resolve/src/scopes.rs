@@ -45,8 +45,9 @@ impl Scopes {
         self.visible.get(&name).copied()
     }
 
-    /// The names in the open scopes, in the order they were defined.
-    pub fn names(&self) -> impl Iterator<Item = Symbol> {
-        self.defined.iter().map(|(ident, _)| ident.name)
+    /// The names in the open scopes, in the order they were defined. There are at most `most`, the last ones.
+    pub fn last_names(&self, most: usize) -> Vec<Symbol> {
+        let first = self.defined.len().saturating_sub(most);
+        self.defined[first..].iter().map(|(ident, _)| ident.name).collect()
     }
 }
