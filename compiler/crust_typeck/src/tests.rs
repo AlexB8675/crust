@@ -8,6 +8,8 @@ use crust_syntax::{lex, parse};
 
 use crate::{Typed, check};
 
+mod constants;
+
 struct Checked {
     /// The name and final type of every variable, in order.
     locals: Vec<(String, String)>,
@@ -165,7 +167,8 @@ fn number_edges() {
     let bad = "fn f() { 2147483648; -129i8; 300u8; 18446744073709551616u64; }";
     assert_eq!(codes(bad), [E0308; 4]);
     assert_eq!(codes("fn f() { 1e400; 1e39f32; 1e39; 3.4e38f32; }"), [E0308, E0308]);
-    assert_eq!(codes("fn f() { -(128i8); -(-128i8); }"), [], "the value is checked where it is negated");
+    assert_eq!(codes("fn f() { -(128i8); }"), [], "the value is checked where it is negated");
+    assert_eq!(codes("fn f() { -(-128i8); }"), [E0319]);
     assert_eq!(codes("fn f(a: i8) { a - 128; }"), [E0308]);
 }
 
@@ -926,7 +929,7 @@ fn broken_arrays_cause_no_more_errors() {
         ("fn f(a: [i32; 2]) { a[1..2].foo(); }", E0100),
         ("fn f(a: [i32; 2]) { let x: str = a[1..2]; }", E0100),
         ("fn f(a: [i32; 2], n: usize) { let b = [0; n]; b.len() + b[0]; }", E0310),
-        ("fn f(a: [i32; 1 + 1]) { a.foo; a[0] == \"\"; } fn g() { f(1); }", E0310),
+        ("fn f(a: [i32; true]) { a.foo; a[0] == \"\"; } fn g() { f(1); }", E0300),
         ("fn f() { let a = [x, 1, true]; let b: str = a; }", E0200),
         ("fn f() { let a = 'ab'; a.foo(); }", E0004),
         ("fn f() { let a = []; a.len(); a[0].x; }", E0304),

@@ -3,7 +3,7 @@ use crust_diagnostics::{Code, Diagnostic, Diagnostics};
 use crust_expand::expand;
 use crust_hir::lower;
 use crust_resolve::{FnId, resolve};
-use crust_source::{Id, Interner, SourceMap};
+use crust_source::{Id, IdVec, Interner, SourceMap};
 use crust_syntax::{lex, parse, with_deep_stack};
 use crust_typeck::{TypeId, Typed, check};
 
@@ -636,12 +636,14 @@ fn a_value_in_an_array_is_checked_and_used_in_place() {
             ],
         ),
         (
-            "fn f(a: [i32; 3]) -> i32 { a[3] }",
+            // Type checking reports this where it could run.
+            "fn f(a: [i32; 3]) { if 1 > 2 { a[3]; } }",
             &[
-                "_2 = 3_usize;",
-                "_3 = _2 < 3_usize;",
-                "assert _3, \"index _2 is out of bounds for length 3_usize\" -> bb1;",
-                "_0 = _1[_2];",
+                "_2 = 1_i32 > 2_i32;",
+                "if _2 -> bb1 else bb2;",
+                "_3 = 3_usize;",
+                "_4 = _3 < 3_usize;",
+                "assert _4, \"index _3 is out of bounds for length 3_usize\" -> bb2;",
             ],
         ),
         ("fn f(p: *[i32; 3]) { p[1] = 5; }", &["(*_1)[1] = 5_i32;"]),
@@ -1203,4 +1205,103 @@ fn the_verifier_knows_enums_and_switches() {
         let problem = problem(change);
         assert!(problem.contains(want), "{problem}");
     }
+}
+
+const GLOBALS: &str = "struct P { x: i32, y: (bool, char) } enum E { No, Yes(i32) }
+    impl P { fn grow(*self) { self.x += 1; } fn x(*const self) -> i32 { self.x } fn new() -> P { P1 } }
+    const N: usize = 3; const DEBUG: bool = false; const NAME: str = \"a\"; const HALF: f32 = 0.1;
+    const P1: P = P { x: 1, y: (true, 'a') }; const LIST: [i32; N] = [1, 2, 3];
+    const BYTES: *const u8 = c\"b\"; const PORT: *u8 = 4096 as *u8;
+    static mut COUNT: i32 = 0; static TABLE: [E; 2] = [E::No, E::Yes(2)]; static mut CURRENT: P = P1;
+    static ZEROS: [f32; 1000] = [0.5; 1000]; static AT: *const E = &TABLE[1]; const PART: *const [E] = &TABLE[1..]; ";
+
+#[test]
+fn values_of_globals_are_printed() {
+    let text = mir(GLOBALS, RELEASE);
+    let globals: Vec<_> = text.lines().take_while(|line| !line.is_empty()).collect();
+    assert_eq!(
+        globals,
+        [
+            "const N: usize = 3;",
+            "const DEBUG: bool = false;",
+            "const NAME: str = \"a\";",
+            "const HALF: f32 = 0.1;",
+            "const P1: P = P(1, (true, 'a'));",
+            "const LIST: [i32; 3] = [1, 2, 3];",
+            "const BYTES: *const u8 = c\"b\";",
+            "const PORT: *u8 = 4096;",
+            "const PART: *const [E] = slice(&TABLE[1], 1);",
+            "static mut COUNT: i32 = 0;",
+            "static TABLE: [E; 2] = [No, Yes(2)];",
+            "static mut CURRENT: P = P(1, (true, 'a'));",
+            "static ZEROS: [f32; 1000] = [0.5; 1000];",
+            "static AT: *const E = &TABLE[1];",
+        ]
+    );
+}
+
+#[test]
+fn a_very_long_value_is_cut() {
+    let mut source = String::from("struct S0; const C0: S0 = S0;");
+    for index in 1..100 {
+        let last = index - 1;
+        source += &format!(
+            "struct S{index}(S{last}, S{last}); const C{index}: S{index} = S{index}(C{last}, C{last});"
+        );
+    }
+    let text = mir(&source, RELEASE);
+    assert!(text.len() < 200_000, "{}", text.len());
+    assert!(text.contains('…'));
+}
+
+#[test]
+fn simple_constants_are_used_like_literals() {
+    let code = |body: &str| blocks(&format!("{GLOBALS} fn f(i: usize) {{ {body} }}"), RELEASE);
+    assert_in_order(&code("let a = i + N;"), &["_2 = _1 + 3_usize;"]);
+    assert_in_order(&code("let a = HALF;"), &["_2 = 0.1_f32;"]);
+    assert_in_order(&code("let a = NAME; let b = BYTES;"), &["_2 = \"a\";", "_3 = c\"b\";"]);
+    assert_in_order(&code("let a = LIST.len();"), &["_2 = 3_usize;"]);
+    let skipped = code("if DEBUG { i / 0; } while DEBUG { } if DEBUG && i > 1 { } ");
+    assert_eq!(skipped, "    bb0: {\n        return;\n    }\n");
+}
+
+#[test]
+fn globals_are_used_through_their_address() {
+    let code = |body: &str| blocks(&format!("{GLOBALS} fn f(i: usize) {{ {body} }}"), RELEASE);
+    assert_in_order(&code("COUNT = 2;"), &["_2 = &COUNT;", "(*_2) = 2_i32;"]);
+    assert_in_order(&code("COUNT += 2;"), &["_2 = &COUNT;", "(*_2) = (*_2) + 2_i32;"]);
+    assert_in_order(&code("let a = P1.y.1;"), &["_3 = &P1;", "_2 = (*_3).1.1;"]);
+    assert_in_order(&code("let a = LIST[1];"), &["_3 = &LIST;", "_2 = (*_3)[1];"]);
+    assert_in_order(&code("let a = LIST[i];"), &["_3 = &LIST;", "assert _4", "_2 = (*_3)[_1];"]);
+    assert_in_order(&code("let a = &CURRENT.y;"), &["_3 = &CURRENT;", "_2 = &(*_3).1;"]);
+    assert_in_order(&code("let a = &CURRENT;"), &["_3 = &CURRENT;", "_2 = _3;"]);
+    assert_in_order(&code("let a = PORT;"), &["_3 = &PORT;", "_2 = (*_3);"]);
+    // The function could still read the variable while it writes its result.
+    assert_in_order(&code("CURRENT = P::new();"), &["_2 = P::new()", "_3 = &CURRENT;", "(*_3) = _2;"]);
+}
+
+#[test]
+fn a_method_can_only_change_a_copy_of_a_constant() {
+    let code = |body: &str| blocks(&format!("{GLOBALS} fn f() {{ {body} }}"), RELEASE);
+    assert_in_order(&code("P1.grow();"), &["_1 = &P1;", "_2 = (*_1);", "_3 = &_2;", "P::grow(_3)"]);
+    assert_in_order(&code("P1.x();"), &["_1 = &P1;", "P::x(_1)"]);
+    assert_in_order(&code("CURRENT.grow();"), &["_1 = &CURRENT;", "P::grow(_1)"]);
+}
+
+#[test]
+fn the_verifier_checks_the_values_of_globals() {
+    use crust_typeck::ConstValue;
+    for value in [
+        ConstValue::Bool(true),
+        ConstValue::Aggregate { variant: 0, fields: [ConstValue::Int(1)].into() },
+        ConstValue::Aggregate { variant: 1, fields: [ConstValue::Int(1), ConstValue::Unit].into() },
+        ConstValue::Aggregate { variant: 0, fields: [ConstValue::Int(1 << 40), ConstValue::Unit].into() },
+    ] {
+        let mut built = unsimplified("struct P { x: i32, y: () } static A: P = P { x: 1, y: () };", RELEASE);
+        built.program.statics.iter_mut().for_each(|global| global.value = value.clone());
+        assert!(verify(&built.program, &built.typed.types).is_err(), "{value:?}");
+    }
+    let mut built = unsimplified("static A: i32 = 1; fn f() -> i32 { A }", RELEASE);
+    built.program.statics = IdVec::new();
+    assert!(verify(&built.program, &built.typed.types).is_err());
 }

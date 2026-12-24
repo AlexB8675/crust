@@ -766,7 +766,9 @@ fn mistakes_in_patterns_and_matches_are_one_error() {
         ("fn f() { let V::A(..) = t; }", rest),
         ("fn f() { let 1..9 = t; }", range),
         ("fn f() { let 1.. = t; }", range),
-        ("fn f() { let 1..=x + 1 = t; }", range),
+        ("fn f() { let 1..=x + 1 = t; }", ""),
+        ("fn f() { let MIN.. = t; }", range),
+        ("fn f() { let MIN..=match = t; }", range),
         ("fn f() { let [a, b] = t; }", "arrays and slices can't be taken apart yet; use `a[0]`"),
         ("fn f() { let c\"a\" = t; }", "write `\"a\"`, and match a `str`"),
         ("fn f() { let P { x: } = t; }", ""),
@@ -831,4 +833,95 @@ fn deeply_nested_patterns_are_one_error() {
     let source =
         format!("fn f() {{ {}1{} }} fn g() {{ }}", "match v { _ => ".repeat(50_000), " }".repeat(50_000));
     assert_eq!(codes(&source), [E0105]);
+}
+
+#[test]
+fn constants_and_globals() {
+    assert_eq!(
+        tree("const N: usize = 2 + 2; pub static T: [u8; N] = [1; N]; static mut COUNT: i32 = 0;"),
+        "(const N (type usize) (+ 2 2))\n\
+         (pub static T (type [u8; N]) (repeat 1 N))\n\
+         (static mut COUNT (type i32) 0)\n"
+    );
+    for (source, want) in [
+        ("MIN..=MAX", "(..= MIN MAX)"),
+        ("-1..=MAX", "(..= (neg 1) MAX)"),
+        ("(MIN..=5 | MAX, _)", "(tuple (| (..= MIN 5) MAX) _)"),
+    ] {
+        assert_eq!(pattern(source), want, "{source}");
+    }
+}
+
+#[test]
+fn mistakes_in_constants_are_one_error() {
+    let outside = "constants and global variables belong outside of functions";
+    for (source, want) in [
+        ("const N = 4;", "write its type, as in `const N: i32 = 4;`"),
+        ("static N = 4;", "write its type, as in `static N: i32 = 4;`"),
+        ("static mut N = 4;", "write its type, as in `static mut N: i32 = 4;`"),
+        ("const N: i32;", "a constant needs a value, as in `const N: i32 = 4;`"),
+        ("static mut N: i32;", "a global variable needs a value, as in `static mut N: i32 = 4;`"),
+        ("const mut N: i32 = 4;", "a constant can't change; write `static mut` for a global variable"),
+        ("const: i32 = 4;", ""),
+        ("const N i32 = 4;", ""),
+        ("const N: = 4;", ""),
+        ("const N: i32 = ;", ""),
+        ("const N: i32 = 4 + ;", ""),
+        ("const N: [i32; 2] = [1 2];", ""),
+        ("const N: i32 = 4 5;", ""),
+        ("const match: i32 = 4;", "`match` is a keyword; use another name"),
+        ("const fn f() -> i32 { 4 }", "functions can't run while the program is compiled; write `fn` alone"),
+        ("let N: i32 = 4;", "write `const` for a constant, or `static mut` for a global variable"),
+        ("fn f() -> i32 { const N: i32 = 4; N }", outside),
+        ("fn f() { static mut N: i32 = 4; N = 5; }", outside),
+        ("fn f() { let const = 4; }", "`const` is a keyword; use another name"),
+        (
+            "impl P { const N: i32 = 4; fn f() { } }",
+            "constants and global variables belong outside of blocks",
+        ),
+        (
+            "extern \"C\" { static N: i32; fn f(); }",
+            "constants and global variables belong outside of blocks",
+        ),
+    ] {
+        let source = format!("{source} fn g() {{ }}");
+        let errors = parsed(&source).errors;
+        assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+        assert_eq!(errors[0].code, E0100, "{source}");
+        assert_eq!(errors[0].help.as_deref().unwrap_or_default(), want, "{source}");
+        assert_eq!(functions(&source).last().unwrap(), "g", "{source}");
+    }
+    assert_eq!(codes("const N: i32 = 4\nfn f() { }"), [E0101]);
+    assert_eq!(codes("const N: i32 = 4\nconst M: i32 = 5;"), [E0101]);
+    assert_eq!(codes("fn f() { let a = 1;\nconst N: i32 = 4;\nfn g() { }"), [E0102]);
+    assert_eq!(codes("fn f() { let a: *const = 1; g(*const); }"), [E0100, E0100], "part of a type");
+}
+
+/// A constant in a function is still known in the rest of the file, so that nothing complains about its name.
+#[test]
+fn a_constant_in_a_function_is_kept() {
+    let tree = parsed("fn f() { const N: i32 = 4; N } fn g() { const N: i32 = 5; }").tree;
+    assert_eq!(tree, "(fn f () (block (tail N)))\n(fn g () (block (tail error)))\n(const N (type i32) 4)\n");
+}
+
+#[test]
+fn a_constant_that_is_nested_too_deeply_is_one_error() {
+    let deep = |open: &str, middle: &str, close: &str| {
+        format!(
+            "fn f() {{ 1; }} const N: i32 = {}{middle}{}; fn g() {{ }}",
+            open.repeat(5_000),
+            close.repeat(5_000)
+        )
+    };
+    for source in [
+        deep("(", "1", ")"),
+        deep("-", "1", ""),
+        deep("{ 1; ", "1", " }"),
+        deep("", "1", " + 1"),
+        deep("(", "", ""),
+        deep("[1, ", "", ""),
+    ] {
+        assert_eq!(codes(&source), [E0105], "{:.60}", source);
+        assert_eq!(with_deep_stack(|| functions(&source)), ["f", "g"], "{:.60}", source);
+    }
 }

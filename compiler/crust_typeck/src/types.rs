@@ -1,10 +1,11 @@
 //! The types of the language.
 
-use crust_hir::{AdtKind, Program, Shape, TypeRefId, TypeRefKind};
+use crust_hir::{AdtKind, Length, Program, Shape, TypeRefId, TypeRefKind};
 use crust_resolve::{AdtId, PrimitiveType};
 use crust_source::{Id, IdVec, Ident, Interner};
 use rustc_hash::FxHashMap;
 
+use crate::constants::Lengths;
 use crate::overlay::{Added, Remap};
 
 crust_source::define_id!(
@@ -171,6 +172,23 @@ impl Type {
     }
 }
 
+impl From<IntType> for TypeId {
+    fn from(ty: IntType) -> Self {
+        match ty {
+            IntType::I8 => TypeId::I8,
+            IntType::I16 => TypeId::I16,
+            IntType::I32 => TypeId::I32,
+            IntType::I64 => TypeId::I64,
+            IntType::Isize => TypeId::ISIZE,
+            IntType::U8 => TypeId::U8,
+            IntType::U16 => TypeId::U16,
+            IntType::U32 => TypeId::U32,
+            IntType::U64 => TypeId::U64,
+            IntType::Usize => TypeId::USIZE,
+        }
+    }
+}
+
 impl From<PrimitiveType> for TypeId {
     fn from(ty: PrimitiveType) -> Self {
         match ty {
@@ -193,28 +211,42 @@ impl From<PrimitiveType> for TypeId {
     }
 }
 
-/// The type that a type written in the source stands for.
-pub(crate) fn written_type(program: &Program, id: TypeRefId, types: &mut impl TypeStore) -> TypeId {
+/// The type that a type written in the source stands for. An array whose length isn't known has an error.
+pub(crate) fn written_type(
+    program: &Program,
+    lengths: &Lengths,
+    id: TypeRefId,
+    types: &mut impl TypeStore,
+) -> TypeId {
+    let mut part = |id| written_type(program, lengths, id, types);
     let ty = match &program.types[id].kind {
         TypeRefKind::Primitive(ty) => return (*ty).into(),
         TypeRefKind::Unit => return TypeId::UNIT,
         TypeRefKind::Error => return TypeId::ERROR,
         TypeRefKind::Adt(adt) => Type::Adt(*adt),
-        TypeRefKind::Pointer { mutable, to } => {
-            Type::Pointer { to: written_type(program, *to, types), mutable: *mutable }
+        TypeRefKind::Pointer { mutable, to } => Type::Pointer { to: part(*to), mutable: *mutable },
+        TypeRefKind::Slice { mutable, of } => Type::Slice { of: part(*of), mutable: *mutable },
+        TypeRefKind::Array { of, len } => {
+            let of = part(*of);
+            let Some(len) = known_length(lengths, *len) else { return TypeId::ERROR };
+            Type::Array { of, len }
         }
-        TypeRefKind::Slice { mutable, of } => {
-            Type::Slice { of: written_type(program, *of, types), mutable: *mutable }
-        }
-        TypeRefKind::Array { of, len } => Type::Array { of: written_type(program, *of, types), len: *len },
         TypeRefKind::Tuple(parts) => {
-            let parts: Vec<_> = parts.iter().map(|part| written_type(program, *part, types)).collect();
+            let parts: Vec<_> = parts.iter().map(|id| part(*id)).collect();
             Type::Tuple(types.intern_list(&parts))
         }
     };
     let ty = types.intern(ty);
     // The parser has reported those that are deeper.
     if types.depth(ty) > MAX_TYPE_DEPTH { TypeId::ERROR } else { ty }
+}
+
+/// The number that a length stands for. `None` after an error.
+pub(crate) fn known_length(lengths: &Lengths, len: Length) -> Option<u64> {
+    match len {
+        Length::Known(len) => Some(len),
+        Length::Calculated(id) => lengths[id],
+    }
 }
 
 /// How many types can be inside each other. Later stages walk through them recursively.

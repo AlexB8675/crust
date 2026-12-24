@@ -4,7 +4,7 @@ use crust_source::{Id, Interner, SourceMap};
 use crust_syntax::ast::{Block, Expr, ExprKind, File, Item, NodeId, Pattern, PatternKind, Stmt};
 use crust_syntax::{lex, parse};
 
-use crate::{AdtId, Resolution, Resolutions, resolve};
+use crate::{AdtId, ConstId, Resolution, Resolutions, resolve};
 
 struct Resolved {
     file: File,
@@ -420,4 +420,72 @@ fn names_after_a_broken_pattern_are_quiet() {
 fn a_method_is_not_a_function_or_main() {
     assert_eq!(resolved("struct P; impl P { fn main() { } }").resolutions.main, None);
     assert_eq!(codes("struct P; impl P { fn f() { f(); } }"), [E0200]);
+}
+
+#[test]
+fn constants_and_globals_are_known_everywhere() {
+    for source in [
+        "fn f() -> i32 { A + B } const A: i32 = 1; static B: i32 = 2;",
+        "const A: i32 = B; const B: i32 = 2; static mut C: [i32; A] = [B; A];",
+        "struct P { a: [i32; N] } enum V { A([i32; N]) } fn f(a: *[i32; N]) -> [i32; N] { *a } const N: usize = 2;",
+        "impl P { fn f() { N = 1; } } struct P; static mut N: i32 = 2;",
+        "const A: i32 = 1; fn f(A: i32) { A; }",
+        "const A: i32 = { let x = 1; x };",
+    ] {
+        assert_eq!(codes(source), [], "{source}");
+    }
+    let resolved = resolved("const A: i32 = 1; static B: i32 = A; const C: i32 = A;");
+    let Item::Static(item) = &resolved.file.items[1] else { panic!("the second item is a `static`") };
+    let resolutions = resolved.resolutions;
+    assert_eq!(resolutions.names[&item.value.id], Resolution::Const(ConstId::from_index(0)));
+    assert_eq!((resolutions.consts.len(), resolutions.statics.len()), (2, 1));
+}
+
+#[test]
+fn mistakes_with_constants_are_one_error() {
+    for (source, want, help) in [
+        ("const A: i32 = 1; const A: i32 = 2; fn f() { A; }", E0201, None),
+        ("const A: i32 = 1; static A: i32 = 2;", E0201, None),
+        ("fn A() { } const A: i32 = 1;", E0201, None),
+        ("const i32: i32 = 1; fn f(a: i32) { }", E0201, None),
+        ("const A: i32 = nope + nope;", E0200, None),
+        ("const A: nope = 1;", E0202, None),
+        ("const A: i32 = 1; fn f(a: A) { }", E0202, None),
+        ("const LIMIT: i32 = 1; fn f() { LIMT; }", E0200, Some("did you mean `LIMIT`?")),
+        ("static LIMIT: i32 = 1; const A: i32 = LIMT;", E0200, Some("did you mean `LIMIT`?")),
+        ("static A: i32 = 1; fn f() { match 1 { A => 1, _ => 2 }; }", E0310, Some("compare it with `==`")),
+        ("static A: i32 = 1; fn f() { let A = 2; A; }", E0310, Some("compare it with `==`")),
+        ("fn f() { match 1 { 0..=nope => 1, _ => 2 }; }", E0200, None),
+    ] {
+        let errors = resolved(source).errors;
+        assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+        assert_eq!((errors[0].code, errors[0].help.as_deref()), (want, help), "{source}");
+    }
+    let message = |source| resolved(source).errors[0].message.clone();
+    assert_eq!(message("const A: i32 = 1; fn f(a: A) { }"), "expected a type, found the constant `A`");
+    assert_eq!(
+        message("static A: i32 = 1; fn f(a: A) { }"),
+        "expected a type, found the global variable `A`"
+    );
+    assert_eq!(codes("const A: i32 = nope; const B: i32 = nope;"), [E0200, E0200]);
+}
+
+#[test]
+fn the_name_of_a_constant_in_a_pattern_is_not_a_variable() {
+    let resolved = resolved(
+        "fn f(n: i32) { match n { A => 1, B | 3 => 2, A..=B => 3, mut A => A, c => c }; } const A: i32 = 1; const B: i32 = 2;",
+    );
+    assert_eq!(resolved.errors.len(), 0, "{:?}", resolved.errors);
+    let Stmt::Expr(Expr { kind: ExprKind::Match { arms, .. }, .. }) = &body(&resolved.file).stmts[0] else {
+        panic!("the first statement is a `match`")
+    };
+    let resolution = |id| resolved.resolutions.names.get(&id).copied();
+    let constant = |index| Some(Resolution::Const(ConstId::from_index(index)));
+    assert_eq!(resolution(variable(&arms[0].pattern)), constant(0));
+    let PatternKind::Or(alternatives) = &arms[1].pattern.kind else { panic!("`B | 3`") };
+    assert_eq!(resolution(variable(&alternatives[0])), constant(1));
+    let PatternKind::Range { from, to } = &arms[2].pattern.kind else { panic!("`A..=B`") };
+    assert_eq!((resolution(from.id), resolution(to.id)), (constant(0), constant(1)));
+    assert_eq!(resolution(variable(&arms[3].pattern)), None, "`mut` makes a new variable");
+    assert_eq!(resolution(variable(&arms[4].pattern)), None);
 }

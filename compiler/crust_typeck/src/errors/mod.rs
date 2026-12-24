@@ -2,20 +2,22 @@
 
 mod arrays;
 mod changes;
+mod constants;
 mod members;
 mod patterns;
 
 pub use changes::{VariableKind, change_of_immutable};
+pub(crate) use constants::{needs_itself, not_constant};
 pub(crate) use members::not_for_c;
 
 use crust_diagnostics::{Code, Diagnostic};
-use crust_hir::{self as hir, ExprId, ExprKind, LocalId};
+use crust_hir::{ExprId, ExprKind};
 use crust_resolve::FnId;
 use crust_source::{Ident, Span};
 
 use crate::check::{Because, Checker, Expected, Needs, larger_type};
 use crate::infer::{Kind, Look};
-use crate::pointers::Access;
+use crate::pointers::{Access, Variable};
 use crate::types::{MAX_TYPE_DEPTH, Type, TypeId, TypeStore};
 
 impl Checker<'_> {
@@ -102,45 +104,39 @@ impl Checker<'_> {
         let (from, to) = (self.pointer(found), self.pointer(expected));
         if let (Some((from, false)), Some((to, true))) = (from, to)
             && let ExprKind::AddressOf(place) = self.body.exprs[id].kind
-            && let Access::Variable(local) = self.access(place)
+            && let Access::Variable(variable) = self.access(place)
             && self.infer.could_unify(from, to)
         {
-            return Some(self.how_to_make_mutable(local));
+            return Some(self.how_to_make_mutable(variable));
         }
-        let variable = match self.body.exprs[id].kind {
-            ExprKind::Local(local) => Some((local, self.names.get(self.body.locals[local].name.name))),
-            _ => None,
-        };
+        let variable = self.named_variable(id);
         match (from, to, variable) {
             (Some(_), Some(_), _) => Some(self.conversion(id, expected)),
             (Some((to, _)), None, _) if self.infer.could_unify(to, expected) => Some(match variable {
-                Some((_, name)) => format!("write `*{name}` for the value it points to"),
+                Some(_) => format!("write `*{}` for the value it points to", self.name_or(id, "")),
                 None => "write `*` in front of it for the value it points to".into(),
             }),
-            (None, Some((to, needs_mutable)), Some((local, _))) if self.infer.could_unify(found, to) => {
-                Some(self.how_to_take_address(local, needs_mutable))
+            (None, Some((to, needs_mutable)), Some(variable)) if self.infer.could_unify(found, to) => {
+                Some(self.how_to_take_address(id, variable, needs_mutable))
             }
             _ => None,
         }
     }
 
-    fn how_to_take_address(&mut self, local: LocalId, needs_mutable: bool) -> String {
-        let hir::Local { name, mutable, .. } = self.body.locals[local];
-        let name = self.names.get(name.name);
-        match mutable || !needs_mutable {
+    /// Suggests `&` for the variable that `id` names.
+    fn how_to_take_address(&mut self, id: ExprId, variable: Variable, needs_mutable: bool) -> String {
+        let name = self.name_or(id, "");
+        match self.can_change(variable) || !needs_mutable {
             true => format!("take its address with `&{name}`"),
-            false => format!("{}, and take its address with `&{name}`", self.how_to_make_mutable(local)),
+            false => format!("{}, and take its address with `&{name}`", self.how_to_make_mutable(variable)),
         }
     }
 
     fn conversion(&mut self, id: ExprId, to: TypeId) -> String {
         let to = self.name_of(to);
-        match self.body.exprs[id].kind {
-            ExprKind::Local(local) => {
-                let name = self.names.get(self.body.locals[local].name.name);
-                format!("convert it with `{name} as {to}`")
-            }
-            _ => format!("convert it with `as {to}`"),
+        match self.name_or(id, "").as_str() {
+            "" => format!("convert it with `as {to}`"),
+            name => format!("convert it with `{name} as {to}`"),
         }
     }
 

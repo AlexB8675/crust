@@ -114,7 +114,7 @@ impl Parser<'_> {
     /// Reads the length in the brackets at `open`. If it is nested too deeply, only the brackets are skipped, since
     /// there may be no function body around them.
     fn array_length(&mut self, open: usize) -> Expr {
-        let body = std::mem::replace(&mut self.recovery.body, open);
+        let body = self.recovery.body.replace(open);
         let gave_up = self.recovery.gave_up;
         let len = self.expression();
         self.recovery.body = body;

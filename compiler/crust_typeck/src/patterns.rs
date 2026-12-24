@@ -3,10 +3,12 @@
 use crust_hir::{self as hir, AdtKind, ExprId, ExprKind, LocalId, TypeRefId, UnaryOp};
 use crust_source::{Ident, Span, Symbol};
 
+use crate::calculate::fits;
 use crate::check::{Because, Checker, Expected};
+use crate::constants::ConstValue;
 use crate::coverage::Coverage;
 use crate::infer::{Kind, Look};
-use crate::types::{FloatType, MAX_TYPE_DEPTH, Type, TypeId, TypeStore, written_type};
+use crate::types::{FloatType, MAX_TYPE_DEPTH, Type, TypeId, TypeStore};
 
 /// A pattern whose types are known. Every pointer that is followed on the way to a part of the value is explicit.
 #[derive(Clone, Debug)]
@@ -143,7 +145,7 @@ impl<'a> Checker<'a> {
         init: Option<ExprId>,
     ) {
         let declared = ty.map(|ty| Expected {
-            ty: written_type(self.program, ty, &mut self.infer.types),
+            ty: self.written_type(ty),
             because: Because::Declared(self.program.type_span(ty)),
         });
         let found = init.map(|init| (init, self.expr(init, declared)));
@@ -342,10 +344,19 @@ impl<'a> Checker<'a> {
         false
     }
 
+    /// Checks a literal or a constant.
     fn literal_pattern(&mut self, literal: ExprId, matched: Matched) -> bool {
         let found = self.expr(literal, None);
         if found == TypeId::ERROR {
             return false;
+        }
+        if let ExprKind::Const(id) = self.body.exprs[literal].kind {
+            let constants = self.constants;
+            let Some(value) = &constants.consts[id].value else { return false };
+            if let Some(reason) = self.why_not_a_pattern(value, found) {
+                self.constant_as_pattern(literal, id, reason);
+                return false;
+            }
         }
         let fits = self.infer.unify(found, matched.ty);
         if !fits {
@@ -359,7 +370,33 @@ impl<'a> Checker<'a> {
         match self.body.exprs[literal].kind {
             ExprKind::Unary { operand, .. } => self.has_neighbours(operand),
             ExprKind::Int { .. } | ExprKind::Char(_) => true,
+            ExprKind::Const(id) => {
+                let ty = self.infer.types.get(self.constants.consts[id].ty);
+                matches!(ty, Type::Int(_) | Type::Char)
+            }
             _ => false,
+        }
+    }
+
+    /// What keeps a constant from being a pattern.
+    fn why_not_a_pattern(&self, value: &ConstValue, ty: TypeId) -> Option<&'static str> {
+        let types = &self.infer.types;
+        match (types.get(ty), value) {
+            (Type::Array { .. }, _) => Some("there are no patterns for arrays"),
+            (Type::Pointer { .. } | Type::Slice { .. }, _) => Some("there are no patterns for addresses"),
+            (_, ConstValue::Float(value)) if value.is_nan() => {
+                Some("nothing is equal to this, not even itself")
+            }
+            (Type::Tuple(list), ConstValue::Aggregate { fields, .. }) => {
+                let mut parts = fields.iter().zip(types.list(list));
+                parts.find_map(|(value, ty)| self.why_not_a_pattern(value, *ty))
+            }
+            (Type::Adt(adt), ConstValue::Aggregate { variant, fields }) => {
+                let known = &types.adt(adt).variants[*variant as usize].fields;
+                let mut parts = fields.iter().zip(known);
+                parts.find_map(|(value, field)| self.why_not_a_pattern(value, field.ty))
+            }
+            _ => None,
         }
     }
 
@@ -485,17 +522,12 @@ impl<'a> Checker<'a> {
     ) -> Option<PatternKind> {
         let known = self.infer.types.get(ty);
         Some(match &pattern.kind {
-            hir::PatternKind::Literal(literal) => match (self.whole_number(*literal, known), known) {
-                (Some(value), _) => PatternKind::Range(value, value),
-                (None, Type::Str) => match self.body.exprs[*literal].kind {
-                    ExprKind::Str(text) => PatternKind::Text(text),
-                    _ => return None,
-                },
-                (None, Type::Float(ty)) => PatternKind::Float(self.float(*literal, ty)?),
-                _ => return None,
-            },
+            hir::PatternKind::Literal(literal) => {
+                self.value_pattern(&self.literal_value(*literal, known)?, ty, pattern.span)?
+            }
             hir::PatternKind::Range(from, to) => {
-                PatternKind::Range(self.whole_number(*from, known)?, self.whole_number(*to, known)?)
+                let [from, to] = [*from, *to].map(|end| whole_number(&self.literal_value(end, known)?));
+                PatternKind::Range(from?, to?)
             }
             hir::PatternKind::Tuple(parts) => {
                 let types = match known {
@@ -523,32 +555,73 @@ impl<'a> Checker<'a> {
         })
     }
 
-    /// The number that a literal in a pattern stands for, if that is a whole number and fits its type.
-    fn whole_number(&self, literal: ExprId, ty: Type) -> Option<i128> {
-        let value = match self.body.exprs[literal].kind {
-            ExprKind::Int { value, .. } => i128::try_from(value).ok()?,
-            ExprKind::Unary { op: UnaryOp::Neg, operand } => match self.body.exprs[operand].kind {
-                ExprKind::Int { value, .. } => -i128::try_from(value).ok()?,
-                _ => return None,
-            },
-            ExprKind::Char(value) => return Some(value as i128),
-            ExprKind::Bool(value) => return Some(value.into()),
-            _ => return None,
+    /// The pattern that a constant value stands for.
+    fn value_pattern(&self, value: &ConstValue, ty: TypeId, span: Span) -> Option<PatternKind> {
+        let types = &self.infer.types;
+        let parts = |values: &[ConstValue], types: &mut dyn Iterator<Item = TypeId>| {
+            let parts = (0..).zip(values).zip(types).map(|((index, value), ty)| {
+                Some((index, Pattern { kind: self.value_pattern(value, ty, span)?, span }))
+            });
+            parts.collect::<Option<Vec<_>>>()
         };
-        matches!(ty, Type::Int(ty) if (ty.min()..=ty.max()).contains(&value)).then_some(value)
+        Some(match (value, types.get(ty)) {
+            (ConstValue::Float(value), _) => PatternKind::Float(*value),
+            (ConstValue::Str(text), _) => PatternKind::Text(*text),
+            (ConstValue::Unit, _) => PatternKind::Fields(Vec::new()),
+            (ConstValue::Aggregate { fields, .. }, Type::Tuple(list)) => {
+                PatternKind::Fields(parts(fields, &mut types.list(list).iter().copied())?)
+            }
+            (ConstValue::Aggregate { variant, fields }, Type::Adt(adt)) => {
+                let definition = types.adt(adt);
+                let known = &definition.variants[*variant as usize].fields;
+                let fields = parts(fields, &mut known.iter().map(|field| field.ty))?;
+                match definition.kind {
+                    AdtKind::Struct => PatternKind::Fields(fields),
+                    AdtKind::Enum => PatternKind::Variant { variant: *variant, fields },
+                }
+            }
+            _ => {
+                let value = whole_number(value)?;
+                PatternKind::Range(value, value)
+            }
+        })
     }
 
-    fn float(&self, literal: ExprId, ty: FloatType) -> Option<f64> {
-        match self.body.exprs[literal].kind {
-            ExprKind::Float { value, .. } => {
+    /// The value of a literal in a pattern, if it fits the type.
+    fn literal_value(&self, literal: ExprId, ty: Type) -> Option<ConstValue> {
+        let (literal, is_negated) = match self.body.exprs[literal].kind {
+            ExprKind::Unary { op: UnaryOp::Neg, operand } => (operand, true),
+            _ => (literal, false),
+        };
+        match (&self.body.exprs[literal].kind, ty) {
+            (ExprKind::Int { value, .. }, Type::Int(ty)) => {
+                let value = i128::try_from(*value).ok()?;
+                let value = if is_negated { -value } else { value };
+                fits(value, ty).then_some(ConstValue::Int(value))
+            }
+            (ExprKind::Float { value, .. }, Type::Float(ty)) => {
                 let value = match ty {
                     FloatType::F32 => value.as_f32.into(),
                     FloatType::F64 => value.as_f64,
                 };
-                value.is_finite().then_some(value)
+                let value = if is_negated { -value } else { value };
+                value.is_finite().then_some(ConstValue::Float(value))
             }
-            ExprKind::Unary { op: UnaryOp::Neg, operand } => self.float(operand, ty).map(|value| -value),
+            (ExprKind::Bool(value), _) => Some(ConstValue::Bool(*value)),
+            (ExprKind::Char(value), _) => Some(ConstValue::Char(*value)),
+            (ExprKind::Str(text), _) => Some(ConstValue::Str(*text)),
+            (ExprKind::Const(id), _) => self.constants.consts[*id].value.clone(),
             _ => None,
         }
+    }
+}
+
+/// A value that has neighbours, as a number. `false` and `true` are 0 and 1.
+fn whole_number(value: &ConstValue) -> Option<i128> {
+    match *value {
+        ConstValue::Int(value) => Some(value),
+        ConstValue::Char(value) => Some(value as i128),
+        ConstValue::Bool(value) => Some(value.into()),
+        _ => None,
     }
 }

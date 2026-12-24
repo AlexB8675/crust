@@ -53,6 +53,11 @@ impl Resolver<'_> {
                     Some(item @ Resolution::Adt(adt)) if !mutable && self.unit_structs.contains(&adt) => {
                         self.result.names.insert(*id, item);
                     }
+                    Some(item @ Resolution::Const(_)) if !mutable => _ = self.result.names.insert(*id, item),
+                    Some(Resolution::Static(_)) if !mutable => {
+                        self.global_as_pattern(*name);
+                        self.result.names.insert(*id, Resolution::Error);
+                    }
                     _ => self.variable(*name, *id, found),
                 }
             }
@@ -71,7 +76,8 @@ impl Resolver<'_> {
             }
             PatternKind::Or(alternatives) => self.alternatives(alternatives, found),
             PatternKind::Error => found.is_incomplete = true,
-            PatternKind::Any | PatternKind::Literal(_) | PatternKind::Range { .. } => {}
+            PatternKind::Range { from, to } => self.exprs([&**from, to]),
+            PatternKind::Any | PatternKind::Literal(_) => {}
         }
     }
 
@@ -122,6 +128,12 @@ impl Resolver<'_> {
         }
         found.is_incomplete |= first.is_incomplete;
         first.all.into_iter().for_each(|(name, id)| self.variable(name, id, found));
+    }
+
+    fn global_as_pattern(&mut self, name: Ident) {
+        let message = format!("the global variable `{}` can't be a pattern", self.names.get(name.name));
+        let error = Diagnostic::error(Code::E0310, name.span, message).label("not a constant");
+        self.out.push(error.help("compare it with `==`"));
     }
 
     /// Reports a new variable that has the name of a variant.

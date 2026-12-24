@@ -3,6 +3,7 @@
 //! See `docs/compiler/codegen.md`.
 
 mod calls;
+mod constants;
 mod function;
 mod llvm;
 mod memory;
@@ -13,11 +14,12 @@ mod tests;
 use std::fmt;
 use std::path::Path;
 
-use crust_mir as mir;
+use crust_mir::{self as mir, GlobalId};
 use crust_resolve::FnId;
 use crust_source::{IdVec, Interner, SourceMap};
 use crust_typeck::{Layouts, TypeId, Types};
 
+use constants::Globals;
 use llvm::Session;
 pub use llvm::llvm_version;
 use runtime::Runtime;
@@ -43,6 +45,8 @@ pub struct Input<'a> {
     pub program: &'a mir::Program,
     /// The functions to generate, `main` first.
     pub functions: &'a [FnId],
+    /// The global variables to generate, and the constants that are in memory.
+    pub globals: &'a [GlobalId],
     pub types: &'a Types,
     pub layouts: &'a Layouts,
     pub names: &'a Interner,
@@ -85,7 +89,8 @@ fn generate(input: &Input, options: &Options) -> Result<Session, CodegenError> {
     for id in input.functions {
         functions[*id] = Some(calls::declare(&session, input, &input.program.fns[*id]));
     }
-    let mut module = Module { session: &session, input, functions, runtime: Runtime::default() };
+    let globals = constants::define(&session, input);
+    let mut module = Module { session: &session, input, functions, globals, runtime: Runtime::default() };
     for id in input.functions {
         if let Some(body) = &input.program.fns[*id].body {
             function::define(&mut module, *id, body);
@@ -105,6 +110,7 @@ struct Module<'a> {
     session: &'a Session,
     input: &'a Input<'a>,
     functions: IdVec<FnId, Option<llvm::Function>>,
+    globals: Globals,
     runtime: Runtime,
 }
 

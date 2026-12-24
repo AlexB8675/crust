@@ -1,7 +1,7 @@
 use crust_diagnostics::Code::*;
 use crust_diagnostics::{Code, Diagnostic, Diagnostics};
 use crust_expand::expand;
-use crust_resolve::{AdtId, PrimitiveType, resolve};
+use crust_resolve::{AdtId, ConstId, PrimitiveType, StaticId, resolve};
 use crust_source::{Id, IdVec, Interner, SourceMap, Span, Symbol};
 use crust_syntax::{lex, parse};
 
@@ -217,7 +217,8 @@ fn program(kinds: Vec<ExprKind>) -> Program {
     let field = || Field { name: Some(name), ty };
     let variants = vec![Variant { name, shape: Shape::Named, fields: vec![field(), field()] }];
     adts.push(Adt { kind: AdtKind::Struct, name, variants });
-    Program { fns, adts, types, main: None }
+    let (consts, statics, lengths) = (IdVec::new(), IdVec::new(), IdVec::new());
+    Program { fns, adts, consts, statics, lengths, types, main: None }
 }
 
 #[test]
@@ -233,6 +234,12 @@ fn the_verifier_rejects_broken_programs() {
     for (kinds, want) in [
         (vec![ExprKind::Local(LocalId::from_index(9))], "_9"),
         (vec![ExprKind::Fn(crust_resolve::FnId::from_index(4))], "function 4"),
+        (vec![ExprKind::Const(ConstId::from_index(4))], "constant 4"),
+        (vec![ExprKind::Static(StaticId::from_index(4))], "static 4"),
+        (
+            vec![unit(), ExprKind::Repeat { value: id(0), len: Length::Calculated(LengthId::from_index(4)) }],
+            "length 4",
+        ),
         (vec![ExprKind::Return(Some(id(7)))], "expression 7"),
         (vec![ExprKind::Break], "outside a loop"),
         (vec![unit(), ExprKind::Block { stmts: vec![id(0), id(0)], tail: None }], "two parents"),
@@ -322,6 +329,16 @@ fn the_verifier_rejects_types_that_do_not_exist() {
         change(&mut program, missing);
         let error = verify(&program).expect_err(&format!("change {index}"));
         assert!(error.contains("type 3"), "{error}");
+    }
+    for is_static in [false, true] {
+        let mut program = program(vec![unit()]);
+        let body = program.fns.iter_mut().next().unwrap().body.take().unwrap();
+        let global = Global { name: some_name(), mutable: false, ty: missing, body };
+        match is_static {
+            true => _ = program.statics.push(global),
+            false => _ = program.consts.push(global),
+        }
+        assert!(verify(&program).unwrap_err().contains("type 3"));
     }
     let mut itself = program(vec![unit()]);
     let to = TypeRefId::from_index(1);
@@ -691,24 +708,83 @@ fn a_range_only_makes_a_slice() {
 }
 
 #[test]
-fn lengths_are_numbers_for_now() {
-    assert_eq!(codes("fn f(a: [i32; 0x10usize]) { [1; 1_000]; }"), []);
+fn constants_and_globals() {
+    assert_eq!(
+        hir("const N: usize = 2 + 2; static mut T: [i32; N] = [1; N]; pub static P: *const i32 = &T[0]; \
+             fn f() -> usize { T = [0; 8 / N]; N }"),
+        "\
+const N: usize = 2 + 2;
+static mut T: [i32; N] = [1; N];
+static P: *const i32 = &T[0];
+
+fn f() -> usize {
+    T = [0; 8 / N];
+    N
+}
+"
+    );
+    let codes_and_help = |source| {
+        let error = errors(source).remove(0);
+        (error.code, error.help.unwrap_or_default())
+    };
+    let help = "a constant can't change; write `static mut` for a global variable";
+    assert_eq!(codes_and_help("const A: i32 = 1; fn f() { A = 2; }"), (E0100, help.into()));
+    assert_eq!(codes_and_help("const A: i32 = 1; fn f() { A += 2; }"), (E0100, help.into()));
+    assert_eq!(codes("const A: i32 = 1; fn f() { let A; }"), [E0100]);
+    assert_eq!(codes("const A: i32 = 1; fn f() { let A: i32; }"), [E0100]);
+    assert_eq!(codes("static A: i32 = 1; fn f() { let A; }"), [E0310]);
+}
+
+#[test]
+fn lengths_are_constants() {
+    assert_eq!(
+        hir("struct P { a: [i32; N * 2] } const N: usize = 1; \
+             fn f(a: *[[u8; 0x10usize]; { 4 }]) { [a; [1; [2].len()].len()]; let b: [u8; (N)]; }"),
+        "\
+struct P { a: [i32; N * 2] }
+const N: usize = 1;
+
+fn f(a: *[[u8; 16]; {
+    4
+}]) -> () {
+    [a; [1; [2].len()].len()];
+    let b: [u8; N];
+}
+"
+    );
+    // The variables of a function don't exist while the program is compiled.
     for source in [
         "fn f(n: usize) { [0; n]; }",
-        "fn f(a: [i32; 2 + 2]) { }",
-        "fn f(a: *[[i32; 1.5]]) { }",
-        "fn f() { [0; -1]; }",
+        "fn f(n: usize) { [0; 2 * n + n]; }",
+        "fn f(n: usize) { let n = 1; let a: [i32; n]; }",
+        "fn f(n: usize) { [0; [0; n].len()]; }",
     ] {
         assert_eq!(codes(source), [E0310], "{source}");
     }
-    for (source, message, help) in [
-        ("struct S([i32; 3u8]);", "the length of an array must be a `usize`", Some("write `3`")),
-        ("fn f() { [0; 18446744073709551616]; }", "`18446744073709551616` is too large for a length", None),
-    ] {
-        let error = errors(source).remove(0);
-        assert_eq!((error.code, &*error.message, error.help.as_deref()), (E0310, message, help), "{source}");
-    }
+    assert_eq!(codes("fn f() { [0; { let n = 1; n }]; }"), [], "type checking reports this");
+    let error = errors("fn f(count: usize) { [0; count]; }").remove(0);
+    assert_eq!(error.message, "the value of `count` isn't known while the program is compiled");
     // What is wrong with these has been reported.
     assert_eq!(codes("fn f() { [0; n]; }"), [E0200]);
     assert_eq!(codes("fn f(a: [i32; 1 +]) { }"), [E0100]);
+    assert_eq!(codes("fn f() { [0; { break; 1 }]; }"), [E0203]);
+}
+
+#[test]
+fn constants_in_patterns() {
+    let constants = "const A: i32 = 1; const B: i32 = 2; ";
+    let source = "fn f(n: i32) -> () {
+    match n {
+        A => 1,
+        -5..=A | 7 => 2,
+        A..=B | B => 3,
+        c => c,
+    };
+}
+";
+    assert!(hir(&format!("{constants}{source}")).ends_with(source));
+    for source in ["fn f(n: i32) { match 1 { 0..=n => 1, _ => 2 }; }", "fn f(n: i32) { let n..=5 = 1; }"] {
+        assert_eq!(codes(source), [E0310], "{source}");
+    }
+    assert_eq!(codes("fn f(n: i32) { match 1 { 0..=f => 1, _ => 2 }; }"), [E0310]);
 }

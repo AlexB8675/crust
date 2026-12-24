@@ -1,9 +1,9 @@
 //! The data structures of the MIR.
 
 use crust_hir::{AdtKind, BinaryOp, UnaryOp};
-use crust_resolve::FnId;
+use crust_resolve::{ConstId, FnId, StaticId};
 use crust_source::{Id, IdVec, Ident, Interner, Span, Symbol};
-use crust_typeck::{Signature, Type, TypeId, Types};
+use crust_typeck::{ConstValue, Signature, Type, TypeId, Types};
 
 crust_source::define_id!(
     /// The memory for one value in a [`Body`]. `_0` is the return value, then come the parameters.
@@ -25,7 +25,26 @@ impl BlockId {
 
 pub struct Program {
     pub fns: IdVec<FnId, Function>,
+    pub consts: IdVec<ConstId, Global>,
+    pub statics: IdVec<StaticId, Global>,
     pub main: Option<FnId>,
+}
+
+/// A constant or a global variable.
+pub struct Global {
+    pub name: Ident,
+    /// Whether it is a `static mut`.
+    pub mutable: bool,
+    pub ty: TypeId,
+    /// Its value when the program starts.
+    pub value: ConstValue,
+}
+
+/// A [`Global`] that is in memory. Functions use simple constants as [`Operand`]s instead.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum GlobalId {
+    Const(ConstId),
+    Static(StaticId),
 }
 
 pub struct Function {
@@ -73,6 +92,15 @@ pub enum Projection {
     Element(u32),
     /// To the value of an array whose number is in this slot. A check that it exists comes before.
     Index(Slot),
+}
+
+impl Program {
+    pub fn global(&self, id: GlobalId) -> &Global {
+        match id {
+            GlobalId::Const(id) => &self.consts[id],
+            GlobalId::Static(id) => &self.statics[id],
+        }
+    }
 }
 
 impl Function {
@@ -170,6 +198,7 @@ pub enum Rvalue {
     Cast(Operand, TypeId),
     /// The address of an array can also be used as that of its first value.
     AddressOf(Place),
+    AddressOfGlobal(GlobalId),
     /// The number of the variant that an enum is, as a `u32`.
     VariantOf(Place),
     /// Moves a pointer by a number of values, which is an `isize` or a `usize`.
@@ -435,7 +464,7 @@ impl Rvalue {
                 visit(left);
                 visit(right);
             }
-            Rvalue::AddressOf(_) | Rvalue::VariantOf(_) => {}
+            Rvalue::AddressOf(_) | Rvalue::AddressOfGlobal(_) | Rvalue::VariantOf(_) => {}
         }
     }
 }

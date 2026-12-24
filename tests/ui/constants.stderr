@@ -1,0 +1,168 @@
+error[E0310]: the result of a function isn't known while the program is compiled
+ --> constants.crust:7:23
+  |
+7 | const ORIGIN: Point = make();
+  |                       ^^^^^^ not a constant
+
+error[E0300]: expected `usize`, found `i32`
+ --> constants.crust:9:20
+  |
+9 | const NAMES: [str; COUNT] = [""; COUNT];
+  |                    ^^^^^ this is `i32`
+  |
+  = help: convert it with `COUNT as usize`
+
+error[E0300]: expected `usize`, found `i32`
+ --> constants.crust:9:34
+  |
+9 | const NAMES: [str; COUNT] = [""; COUNT];
+  |                                  ^^^^^ this is `i32`
+  |
+  = help: convert it with `COUNT as usize`
+
+error[E0310]: the value of `FIRST` needs itself
+  --> constants.crust:10:22
+   |
+10 | const FIRST: usize = SECOND + 1;
+   |                      ^^^^^^ `FIRST` needs `SECOND`
+11 | const SECOND: usize = FIRST - 1;
+   |                       ----- `SECOND` needs `FIRST`
+
+error[E0310]: the value of `LIMIT` isn't known while the program is compiled
+  --> constants.crust:13:25
+   |
+12 | static LIMIT: i32 = 10;
+   |        ----- a global variable
+13 | static mut TOTAL: i32 = LIMIT;
+   |                         ^^^^^ not a constant
+   |
+   = help: write `const LIMIT` if nothing needs its address
+
+error[E0300]: expected `u8`, found `str`
+  --> constants.crust:14:20
+   |
+14 | static WRONG: u8 = "a";
+   |               -- expected `u8` because of this
+   |                    ^^^ this is `str`
+
+error[E0310]: a constant value can't have variables in it
+  --> constants.crust:15:21
+   |
+15 | const PART: i32 = { let x = 1; x };
+   |                     ^^^^^^^^^ not a constant
+
+error[E0100]: expected `:`, found `=`
+  --> constants.crust:16:15
+   |
+16 | const NO_TYPE = 3;
+   |               ^
+   |
+   = help: write its type, as in `const N: i32 = 4;`
+
+error[E0100]: expected `=`, found `;`
+  --> constants.crust:17:25
+   |
+17 | static mut NO_VALUE: i32;
+   |                         ^
+   |
+   = help: a global variable needs a value, as in `static mut N: i32 = 4;`
+
+error[E0200]: unknown name `Grid_SIZE`
+  --> constants.crust:19:27
+   |
+19 | struct Grid { cells: [u8; Grid_SIZE] }
+   |                           ^^^^^^^^^ not found
+
+error[E0310]: the value of `n` isn't known while the program is compiled
+  --> constants.crust:22:18
+   |
+22 |     let a: [i32; n];
+   |                  ^ not a constant
+   |
+   = help: only a constant can be used here, such as `const N: usize = 4;`
+
+error[E0300]: expected `usize`, found `i32`
+  --> constants.crust:23:18
+   |
+23 |     let b: [i32; LIMIT];
+   |                  ^^^^^ this is `i32`
+   |
+   = help: convert it with `LIMIT as usize`
+
+error[E0310]: the result of a function isn't known while the program is compiled
+  --> constants.crust:24:17
+   |
+24 |     let c = [0; make().x];
+   |                 ^^^^^^ not a constant
+
+error[E0100]: this can't be assigned to
+  --> constants.crust:30:5
+   |
+30 |     COUNT = 6;
+   |     ^^^^^
+   |
+   = help: a constant can't change; write `static mut` for a global variable
+
+error[E0100]: this can't be assigned to
+  --> constants.crust:31:5
+   |
+31 |     COUNT += 1;
+   |     ^^^^^
+   |
+   = help: a constant can't change; write `static mut` for a global variable
+
+error[E0307]: `LIMIT` can't be changed
+  --> constants.crust:32:5
+   |
+12 | static LIMIT: i32 = 10;
+   |        ----- declared here without `mut`
+32 |     LIMIT = 11;
+   |     ^^^^^ changed here
+   |
+   = help: write `static mut LIMIT`
+
+error[E0300]: expected `*i32`, found `*const i32`
+  --> constants.crust:33:12
+   |
+27 | fn change(p: *i32) { }
+   |              ---- expected `*i32` because of this
+33 |     change(&LIMIT);
+   |            ^^^^^^ this is `*const i32`
+   |
+   = help: write `static mut LIMIT`
+
+error[E0313]: `-2147483648..=4` is not covered
+  --> constants.crust:34:9
+   |
+ 8 | const COUNT: i32 = 5;
+   |       ----- `COUNT` is a constant
+34 |     let COUNT = 7;
+   |         ^^^^^ this must fit every value
+   |
+   = help: use another name for a new variable
+
+error[E0310]: the global variable `LIMIT` can't be a pattern
+  --> constants.crust:36:9
+   |
+36 |         LIMIT => 1,
+   |         ^^^^^ not a constant
+   |
+   = help: compare it with `==`
+
+error[E0100]: expected a statement, found `const`
+  --> constants.crust:44:5
+   |
+44 |     const INSIDE: i32 = 1;
+   |     ^^^^^
+   |
+   = help: constants and global variables belong outside of functions
+
+error[E0316]: this points to a value that is gone after this statement
+  --> constants.crust:45:16
+   |
+45 |     let kept = &COUNT;
+   |                ^^^^^^ each use of a constant is a new value
+   |
+   = help: only a global variable has an address that stays: write `static COUNT`
+
+21 errors

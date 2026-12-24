@@ -11,8 +11,8 @@ mod tests;
 use crust_diagnostics::{Code, Diagnostic, Diagnostics};
 use crust_source::{IdVec, Ident, Interner, Span, Symbol};
 use crust_syntax::ast::{
-    Block, EnumItem, Expr, ExprKind, FieldItem, File, FnItem, ImplItem, Item, NodeId, Path, Shape, Stmt,
-    StructItem, TypeExpr,
+    Block, EnumItem, Expr, ExprKind, FieldItem, File, FnItem, GlobalItem, ImplItem, Item, NodeId, Path,
+    Shape, Stmt, StructItem, TypeExpr,
 };
 pub use crust_syntax::{PrimitiveType, primitive};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -30,6 +30,16 @@ crust_source::define_id!(
     pub struct AdtId
 );
 
+crust_source::define_id!(
+    /// A constant, numbered in source order.
+    pub struct ConstId
+);
+
+crust_source::define_id!(
+    /// A global variable, numbered in source order.
+    pub struct StaticId
+);
+
 /// What a name refers to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Resolution {
@@ -37,6 +47,8 @@ pub enum Resolution {
     Local(NodeId),
     Fn(FnId),
     Adt(AdtId),
+    Const(ConstId),
+    Static(StaticId),
     /// Nothing, or something with an error of its own. Either way it has been reported.
     Error,
 }
@@ -44,6 +56,8 @@ pub enum Resolution {
 pub struct Resolutions {
     pub fns: IdVec<FnId, Ident>,
     pub adts: IdVec<AdtId, Ident>,
+    pub consts: IdVec<ConstId, Ident>,
+    pub statics: IdVec<StaticId, Ident>,
     /// What each name refers to, by the id of the expression, type or pattern it is written in. For `P::new`,
     /// this is `P`. Built-in types are left out, and so are the names of new variables.
     pub names: FxHashMap<NodeId, Resolution>,
@@ -53,7 +67,6 @@ pub struct Resolutions {
 
 /// Resolves every name in a file, and checks that every type exists.
 pub fn resolve(file: &File, names: &Interner, out: &mut Diagnostics) -> Resolutions {
-    let (fns, adts, answers) = (IdVec::new(), IdVec::new(), FxHashMap::default());
     let mut resolver = Resolver {
         names,
         out,
@@ -67,7 +80,14 @@ pub fn resolve(file: &File, names: &Interner, out: &mut Diagnostics) -> Resoluti
         reported: FxHashSet::default(),
         reported_calls: FxHashSet::default(),
         suggester: Suggester::default(),
-        result: Resolutions { fns, adts, names: answers, main: None },
+        result: Resolutions {
+            fns: IdVec::new(),
+            adts: IdVec::new(),
+            consts: IdVec::new(),
+            statics: IdVec::new(),
+            names: FxHashMap::default(),
+            main: None,
+        },
     };
     for item in &file.items {
         resolver.declare(item);
@@ -93,7 +113,7 @@ pub fn functions(file: &File) -> impl Iterator<Item = (&FnItem, Container<'_>)> 
             Item::Fn(function) => (std::slice::from_ref(function), Container::File),
             Item::Extern(block) => (&block.fns[..], Container::Extern),
             Item::Impl(block) => (&block.fns[..], Container::Impl(block)),
-            Item::Struct(_) | Item::Enum(_) | Item::Error(_) => (&[][..], Container::File),
+            _ => (&[][..], Container::File),
         };
         functions.iter().map(move |function| (function, container))
     })
@@ -115,11 +135,27 @@ pub fn adts(file: &File) -> impl Iterator<Item = AdtItem<'_>> {
     })
 }
 
-/// A function or a type of the file.
+/// The constants of a file in source order, which is the order of their [`ConstId`]s.
+pub fn consts(file: &File) -> impl Iterator<Item = &GlobalItem> {
+    file.items.iter().filter_map(|item| match item {
+        Item::Const(item) => Some(item),
+        _ => None,
+    })
+}
+
+/// The global variables of a file in source order, which is the order of their [`StaticId`]s.
+pub fn statics(file: &File) -> impl Iterator<Item = &GlobalItem> {
+    file.items.iter().filter_map(|item| match item {
+        Item::Static(item) => Some(item),
+        _ => None,
+    })
+}
+
+/// A function, a type, a constant or a global variable of the file.
 struct KnownItem {
     /// Where it was first defined.
     name: Ident,
-    /// `"function"`, `"struct"` or `"enum"`
+    /// `"function"`, `"struct"`, `"enum"`, `"constant"` or `"global variable"`
     what: &'static str,
     /// What its name refers to.
     resolution: Resolution,
@@ -128,7 +164,7 @@ struct KnownItem {
 struct Resolver<'a> {
     names: &'a Interner,
     out: &'a mut Diagnostics,
-    /// Every function and type of the file.
+    /// Everything that has a name in the file.
     items: FxHashMap<Symbol, KnownItem>,
     /// The names in `items`, in source order.
     item_names: Vec<Symbol>,
@@ -141,7 +177,7 @@ struct Resolver<'a> {
     /// What `Self` stands for, inside an `impl` block.
     self_type: Option<Resolution>,
     scopes: Scopes,
-    /// The unknown names already reported in this function.
+    /// The unknown names already reported in this function or constant.
     reported: FxHashSet<Symbol>,
     /// The unknown functions already reported in this file. They are probably missing just once.
     reported_calls: FxHashSet<Symbol>,
@@ -163,6 +199,14 @@ impl Resolver<'_> {
             Item::Impl(block) => {
                 block.fns.iter().for_each(|function| _ = self.result.fns.push(function.name));
             }
+            Item::Const(item) => {
+                let id = self.result.consts.push(item.name);
+                self.define("constant", item.name, Resolution::Const(id), false);
+            }
+            Item::Static(item) => {
+                let id = self.result.statics.push(item.name);
+                self.define("global variable", item.name, Resolution::Static(id), false);
+            }
             Item::Struct(item) => {
                 let id = self.declare_type("struct", item.name, item.is_broken);
                 if item.shape == Shape::Unit {
@@ -182,13 +226,7 @@ impl Resolver<'_> {
 
     fn declare_type(&mut self, what: &'static str, name: Ident, is_broken: bool) -> AdtId {
         let id = self.result.adts.push(name);
-        if primitive(self.names.get(name.name)).is_some() {
-            let message = format!("`{}` is a built-in type", self.names.get(name.name));
-            self.out.push(Diagnostic::error(Code::E0201, name.span, message));
-            self.items.entry(name.name).or_insert(KnownItem { name, what, resolution: Resolution::Error });
-        } else {
-            self.define(what, name, Resolution::Adt(id), is_broken);
-        }
+        self.define(what, name, Resolution::Adt(id), is_broken);
         id
     }
 
@@ -207,6 +245,13 @@ impl Resolver<'_> {
 
     /// Makes the name of an item known. One that is broken or defined twice is an error wherever it is used.
     fn define(&mut self, what: &'static str, name: Ident, resolution: Resolution, is_broken: bool) {
+        // A function is only used where a type can't be.
+        if primitive(self.names.get(name.name)).is_some() && !matches!(resolution, Resolution::Fn(_)) {
+            let message = format!("`{}` is a built-in type", self.names.get(name.name));
+            self.out.push(Diagnostic::error(Code::E0201, name.span, message));
+            self.items.entry(name.name).or_insert(KnownItem { name, what, resolution: Resolution::Error });
+            return;
+        }
         if let Some(known) = self.items.get_mut(&name.name) {
             known.resolution = Resolution::Error;
             let (first, is_same_kind) = (known.name.span, known.what == what);
@@ -232,6 +277,11 @@ impl Resolver<'_> {
             Item::Fn(function) => self.function(function),
             Item::Extern(block) => block.fns.iter().for_each(|function| self.function(function)),
             Item::Struct(item) => self.fields(&item.fields),
+            Item::Const(item) | Item::Static(item) => {
+                self.reported.clear();
+                self.ty(&item.ty);
+                self.expr(&item.value);
+            }
             Item::Enum(item) => item.variants.iter().for_each(|variant| self.fields(&variant.fields)),
             Item::Impl(block) => {
                 self.ty(&block.ty);
@@ -347,8 +397,8 @@ impl Resolver<'_> {
             self.out.push(error.help("write the name of the type"));
             return;
         }
-        if let Some(KnownItem { resolution: Resolution::Fn(_), .. }) = self.items.get(&ident.name) {
-            let message = format!("expected a type, found the function `{name}`");
+        if let Some(KnownItem { what, .. }) = self.items.get(&ident.name) {
+            let message = format!("expected a type, found the {what} `{name}`");
             self.out.push(Diagnostic::error(Code::E0202, ident.span, message));
             return;
         }

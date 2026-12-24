@@ -1,13 +1,15 @@
 //! Checks function bodies: finds the type of each expression and compares it with what is needed there.
 
 use crust_diagnostics::Diagnostics;
-use crust_hir::{self as hir, BinaryOp, ExprId, ExprKind, LocalId, Program, UnaryOp};
-use crust_resolve::{FnId, Suggester};
+use crust_hir::{self as hir, BinaryOp, ExprId, ExprKind, LocalId, Program, TypeRefId, UnaryOp};
+use crust_resolve::{ConstId, FnId, StaticId, Suggester};
 use crust_source::{IdVec, Interner, Span};
 use rustc_hash::FxHashMap;
 
 use crate::adts;
+use crate::constants::{self, Constants, Global, Lengths};
 use crate::errors::not_for_c;
+use crate::evaluate::Evaluator;
 use crate::infer::{Inference, Kind, Look};
 use crate::layout::Layouts;
 use crate::members::{Adjustment, Member, Members};
@@ -46,7 +48,7 @@ impl BodyTypes {
     }
 
     /// Replaces the ids of an overlay with those of the `Types` that took it in.
-    fn translate(mut self, remap: &Remap) -> Self {
+    pub(crate) fn translate(mut self, remap: &Remap) -> Self {
         let addresses = self.adjustments.values_mut().filter_map(|adjustment| adjustment.address.as_mut());
         let pointers = self.array_pointers.values_mut();
         let all = self.exprs.iter_mut().chain(self.locals.iter_mut()).chain(addresses).chain(pointers);
@@ -62,28 +64,60 @@ pub struct Typed {
     pub signatures: IdVec<FnId, Signature>,
     /// `None` for `extern` functions.
     pub bodies: IdVec<FnId, Option<BodyTypes>>,
+    pub consts: IdVec<ConstId, Global>,
+    pub statics: IdVec<StaticId, Global>,
 }
 
-/// Checks a whole program: all type definitions and signatures first, then each body on its own.
+/// Checks a whole program: all type definitions, constants and signatures first, then each body on its own.
 pub fn check(program: &Program, names: &Interner, out: &mut Diagnostics) -> Typed {
     let mut types = Types::default();
-    let adts = adts::define(program, &mut types, names, out);
-    let signatures = program.fns.iter().map(|function| signature(program, function, &mut types)).collect();
     let members = Members::new(program);
     let mut suggester = Suggester::default();
+    let (constants, values) = constants::define(program, names, &mut types, &members, &mut suggester, out);
+    let adts = adts::sorted(program, &types, names, out);
+    let lengths = &constants.lengths;
+    let signature = |function| signature(program, lengths, function, &mut types);
+    let signatures: IdVec<_, _> = program.fns.iter().map(signature).collect();
     let mut bodies = IdVec::new();
-    for function in program.fns.iter() {
+    for (function, signature) in program.fns.iter().zip(signatures.iter()) {
         let body = function.body.as_ref();
         bodies.push(body.map(|body| {
-            let all = Globals { program, names, types: &types, signatures: &signatures, members: &members };
-            let checker = Checker::new(all, function, body, &mut suggester, out);
+            let all = Globals {
+                program,
+                names,
+                types: &types,
+                signatures: Some(&signatures),
+                members: &members,
+                constants: &constants,
+            };
+            let because = match function.ret {
+                Some(ty) => Because::Declared(program.type_span(ty)),
+                None => Because::NoReturnType(function.name.span),
+            };
+            let ret = Expected { ty: signature.ret, because };
+            let checker = Checker::new(all, &signature.params, ret, body, &mut suggester, out);
             let (result, added) = checker.body();
-            result.translate(&types.absorb(added))
+            let known = result.translate(&types.absorb(added));
+            let (types, constants) = (&types, &constants);
+            let mut evaluator = Evaluator {
+                program,
+                names,
+                types,
+                constants,
+                body,
+                known: &known,
+                out,
+                is_constant: false,
+                cast: None,
+            };
+            evaluator.value(body.root);
+            known
         }));
     }
     let layouts = Layouts::compute(&types, &adts);
-    let typed = Typed { types, layouts, signatures, bodies };
-    check_sizes(program, &typed, names, out);
+    let Constants { consts, statics, .. } = constants;
+    let typed = Typed { types, layouts, signatures, bodies, consts, statics };
+    check_sizes(program, &typed, &values, names, out);
     check_types_for_c(program, &typed, names, out);
     typed
 }
@@ -107,10 +141,10 @@ fn check_types_for_c(program: &Program, typed: &Typed, names: &Interner, out: &m
     }
 }
 
-fn signature(program: &Program, function: &hir::Function, types: &mut Types) -> Signature {
-    let params = function.params.iter().map(|(_, ty)| written_type(program, *ty, types)).collect();
-    let ret = function.ret.map_or(TypeId::UNIT, |ty| written_type(program, ty, types));
-    Signature { params, ret }
+fn signature(program: &Program, lengths: &Lengths, function: &hir::Function, types: &mut Types) -> Signature {
+    let mut known = |ty| written_type(program, lengths, ty, types);
+    let params = function.params.iter().map(|(_, ty)| known(*ty)).collect();
+    Signature { params, ret: function.ret.map_or(TypeId::UNIT, known) }
 }
 
 /// The type that is needed somewhere, and why.
@@ -214,26 +248,29 @@ enum Later {
     },
 }
 
-/// What checking a function needs to know about the rest of the program.
+/// What checking a body needs to know about the rest of the program.
 #[derive(Clone, Copy)]
-struct Globals<'a> {
-    program: &'a Program,
-    names: &'a Interner,
-    types: &'a Types,
-    signatures: &'a IdVec<FnId, Signature>,
-    members: &'a Members,
+pub(crate) struct Globals<'a> {
+    pub program: &'a Program,
+    pub names: &'a Interner,
+    pub types: &'a Types,
+    /// `None` for a constant value, which can't call functions.
+    pub signatures: Option<&'a IdVec<FnId, Signature>>,
+    pub members: &'a Members,
+    pub constants: &'a Constants,
 }
 
-/// Checks one function body.
+/// Checks the body of one function, or one constant value.
 pub(crate) struct Checker<'a> {
     pub program: &'a Program,
     pub names: &'a Interner,
     pub out: &'a mut Diagnostics,
-    pub function: &'a hir::Function,
+    pub param_count: usize,
     pub body: &'a hir::Body,
     pub infer: Inference<'a>,
-    pub signatures: &'a IdVec<FnId, Signature>,
+    signatures: Option<&'a IdVec<FnId, Signature>>,
     pub members: &'a Members,
+    pub constants: &'a Constants,
     pub suggester: &'a mut Suggester,
     ret: Expected,
     /// `Error` until an expression has been checked.
@@ -257,38 +294,31 @@ pub(crate) struct Checker<'a> {
 }
 
 impl<'a> Checker<'a> {
-    fn new(
+    pub fn new(
         globals: Globals<'a>,
-        function: &'a hir::Function,
+        params: &[TypeId],
+        ret: Expected,
         body: &'a hir::Body,
         suggester: &'a mut Suggester,
         out: &'a mut Diagnostics,
     ) -> Self {
-        let Globals { program, names, types, signatures, members } = globals;
+        let Globals { program, names, types, signatures, members, constants } = globals;
         let mut infer = Inference::new(types);
-        let mut params = function.params.iter();
-        let mut local = |_| match params.next() {
-            Some((_, ty)) => written_type(program, *ty, &mut infer.types),
-            None => infer.fresh(Kind::Any),
-        };
-        let locals = body.locals.iter().map(&mut local).collect();
-        let ret = match function.ret {
-            Some(ty) => Expected {
-                ty: written_type(program, ty, &mut infer.types),
-                because: Because::Declared(program.type_span(ty)),
-            },
-            None => Expected { ty: TypeId::UNIT, because: Because::NoReturnType(function.name.span) },
-        };
+        let mut param_types = params.iter();
+        let locals = body.locals.iter();
+        let locals = locals.map(|_| param_types.next().copied().unwrap_or_else(|| infer.fresh(Kind::Any)));
+        let locals = locals.collect();
         let exprs = body.exprs.iter().map(|_| TypeId::ERROR).collect();
         Self {
             program,
             names,
             out,
-            function,
+            param_count: params.len(),
             body,
             infer,
             signatures,
             members,
+            constants,
             suggester,
             ret,
             exprs,
@@ -306,10 +336,26 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether this is a constant value, and not the body of a function.
+    pub fn is_constant(&self) -> bool {
+        self.signatures.is_none()
+    }
+
+    pub fn signature(&self, function: FnId) -> &'a Signature {
+        &self.signatures.expect("constants can't call functions")[function]
+    }
+
+    pub fn written_type(&mut self, ty: TypeRefId) -> TypeId {
+        written_type(self.program, &self.constants.lengths, ty, &mut self.infer.types)
+    }
+
     /// Checks the body and returns the types of its expressions and variables.
-    fn body(mut self) -> (BodyTypes, Added) {
+    pub fn body(mut self) -> (BodyTypes, Added) {
         self.expr(self.body.root, Some(self.ret));
-        self.check_kept_addresses(self.body.root);
+        // In a constant, the address of a temporary value is no constant, which is a different error.
+        if !self.is_constant() {
+            self.check_kept_addresses(self.body.root);
+        }
         self.decide_counts();
         self.find_unknown_arrays();
         self.find_unknown_locals();
@@ -464,6 +510,8 @@ impl<'a> Checker<'a> {
             ExprKind::Str(_) => TypeId::STR,
             ExprKind::CStr(_) => self.infer.types.intern(Type::Pointer { to: TypeId::U8, mutable: false }),
             ExprKind::Local(local) => self.locals[*local],
+            ExprKind::Const(constant) => self.constants.consts[*constant].ty,
+            ExprKind::Static(variable) => self.constants.statics[*variable].ty,
             ExprKind::Fn(function) => {
                 self.function_as_value(id, *function);
                 TypeId::ERROR
@@ -486,7 +534,7 @@ impl<'a> Checker<'a> {
             ExprKind::Index { base, index } => self.index(*base, *index),
             ExprKind::Slice { base, from, to } => self.slice(id, *base, *from, *to),
             ExprKind::Cast { value, ty } => {
-                let to = written_type(self.program, *ty, &mut self.infer.types);
+                let to = self.written_type(*ty);
                 self.cast(*value, to)
             }
             ExprKind::Call { callee, args } => self.call(id, *callee, args),
@@ -636,6 +684,9 @@ impl<'a> Checker<'a> {
         self.check_can_change(place);
         let because = match self.body.exprs[place].kind {
             ExprKind::Local(local) => Because::Variable(self.body.locals[local].name.span),
+            ExprKind::Static(variable) => {
+                Because::Declared(self.program.type_span(self.program.statics[variable].ty))
+            }
             _ => Because::Place(place),
         };
         let expected = (ty != TypeId::NEVER).then_some(Expected { ty, because });
@@ -778,7 +829,7 @@ impl<'a> Checker<'a> {
     /// parameter gets the value on the left side of a `.`, which isn't in `args`.
     pub fn arguments(&mut self, id: ExprId, function: FnId, args: &[ExprId], is_method: bool) -> TypeId {
         let first = usize::from(is_method);
-        let signature = &self.signatures[function];
+        let signature = self.signature(function);
         let written = &self.program.fns[function].params[first..];
         let count_fits = args.len() == written.len();
         for (index, &arg) in args.iter().enumerate() {

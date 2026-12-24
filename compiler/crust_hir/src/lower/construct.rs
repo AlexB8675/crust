@@ -9,9 +9,9 @@ use super::Lowerer;
 use super::types::VariantId;
 use crate::hir::*;
 
-impl Lowerer<'_, '_> {
+impl<'p> Lowerer<'_, 'p> {
     /// The struct or variant that a path refers to, if it is one.
-    pub(super) fn known_variant(&self, node: NodeId, path: &ast::Path) -> Option<VariantId> {
+    pub(super) fn known_variant(&self, node: NodeId, path: &'p ast::Path) -> Option<VariantId> {
         let adt = self.types.adt(node)?;
         match self.adts.all[adt].kind {
             AdtKind::Struct => path.prefix.is_empty().then_some((adt, 0)),
@@ -22,7 +22,7 @@ impl Lowerer<'_, '_> {
 
     /// The struct or variant that a path must refer to. Reports it if there is none, unless that has been reported.
     /// `wanted` is what the path would be then: a value or a pattern.
-    pub(super) fn variant(&mut self, node: NodeId, path: &ast::Path, wanted: &str) -> Option<VariantId> {
+    pub(super) fn variant(&mut self, node: NodeId, path: &'p ast::Path, wanted: &str) -> Option<VariantId> {
         let adt = self.types.adt(node)?;
         let known = self.known_variant(node, path);
         if known.is_none() && path.prefix.is_empty() {
@@ -38,7 +38,7 @@ impl Lowerer<'_, '_> {
         &mut self,
         variant: Option<VariantId>,
         name: Span,
-        fields: &[FieldValue],
+        fields: &'p [FieldValue],
         span: Span,
     ) -> ExprKind {
         let values: Vec<_> = fields.iter().map(|field| self.expr(&field.value)).collect();
@@ -104,8 +104,8 @@ impl Lowerer<'_, '_> {
     pub(super) fn tuple_struct(
         &mut self,
         (adt, variant): VariantId,
-        callee: &ast::Expr,
-        args: &[ast::Expr],
+        callee: &'p ast::Expr,
+        args: &'p [ast::Expr],
     ) -> ExprKind {
         let values: Vec<_> = args.iter().map(|arg| self.expr(arg)).collect();
         let definition = &self.adts.all[adt].variants[variant as usize];

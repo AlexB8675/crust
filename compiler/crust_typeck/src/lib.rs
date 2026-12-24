@@ -4,13 +4,17 @@
 
 mod adts;
 mod arrays;
+mod calculate;
 mod check;
+mod constants;
 mod convert;
 mod coverage;
 mod errors;
+mod evaluate;
 mod infer;
 pub mod layout;
 mod members;
+mod order;
 mod overlay;
 mod patterns;
 mod pointers;
@@ -20,6 +24,7 @@ mod tests;
 mod types;
 
 pub use check::{BodyTypes, Signature, Typed, check};
+pub use constants::{Address, ConstValue, Global, Step};
 pub use errors::{VariableKind, change_of_immutable};
 pub use layout::{Layout, Layouts, Scalar, Tag, ValueKind};
 pub use members::{Adjustment, Builtin, Member};

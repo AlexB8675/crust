@@ -7,6 +7,7 @@ use crust_codegen::{Input, Options, Profile, emit_ir, emit_object};
 use crust_diagnostics::{Code, Diagnostic, Diagnostics, Severity, render};
 use crust_expand::Expanded;
 use crust_mir::{self as mir, BuildOptions};
+use crust_mono::Reachable;
 use crust_resolve::FnId;
 use crust_source::{FileId, Interner, SourceMap, Span};
 use crust_typeck::{Layouts, TypeId, Typed, Types};
@@ -193,9 +194,10 @@ fn generate<T>(
 ) -> Result<T, BuildError> {
     let Checked { program, types, layouts } = checked;
     let main = find_main(checked, file, &mut session.diagnostics).ok_or(BuildError::Program)?;
-    let functions = crust_mono::reachable(program, main);
+    let Reachable { functions, globals } = crust_mono::reachable(program, main);
     let (names, sources) = (&session.names, &session.sources);
-    let input = Input { program, functions: &functions, types, layouts, names, sources };
+    let (functions, globals) = (&functions, &globals);
+    let input = Input { program, functions, globals, types, layouts, names, sources };
     emit(&input, &Options { profile: request.profile, cpu: request.cpu.clone() }).map_err(tool)
 }
 

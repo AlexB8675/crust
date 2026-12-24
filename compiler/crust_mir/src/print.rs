@@ -1,14 +1,25 @@
 //! Prints MIR as text, for tests and `--dump=mir`.
 
 use crust_source::{Id, Interner};
-use crust_typeck::{Type, TypeId, Types};
+use crust_typeck::{ConstValue, Step, Type, TypeId, Types};
 
 use crate::mir::*;
 
-/// Prints every function, separated by empty lines.
+/// Longer values of constants and global variables end with `…`.
+const LONGEST_VALUE: usize = 1_000;
+
+/// Prints the constants and global variables, then every function, separated by empty lines.
 pub fn print_mir(program: &Program, types: &Types, names: &Interner) -> String {
     let printer = Printer { program, types, names };
-    program.fns.iter().map(|function| printer.function(function)).collect::<Vec<_>>().join("\n")
+    let consts = program.consts.iter().map(|global| printer.global("const", global));
+    let statics = program
+        .statics
+        .iter()
+        .map(|global| printer.global(if global.mutable { "static mut" } else { "static" }, global));
+    let globals: String = consts.chain(statics).collect();
+    let functions = program.fns.iter().map(|function| printer.function(function));
+    let parts = (!globals.is_empty()).then_some(globals).into_iter().chain(functions);
+    parts.collect::<Vec<_>>().join("\n")
 }
 
 /// Turns the parts of a program into text. The graph printer uses it too.
@@ -21,6 +32,78 @@ pub(crate) struct Printer<'a> {
 impl Printer<'_> {
     fn ty(&self, id: TypeId) -> String {
         self.types.name(id, self.names)
+    }
+
+    fn global(&self, keyword: &str, global: &Global) -> String {
+        let mut value = String::new();
+        self.value(&global.value, global.ty, &mut value);
+        format!("{keyword} {}: {} = {value};\n", self.names.get(global.name.name), self.ty(global.ty))
+    }
+
+    /// Adds the value of a constant to `out`, until that is too long.
+    fn value(&self, value: &ConstValue, ty: TypeId, out: &mut String) {
+        if out.len() > LONGEST_VALUE {
+            if !out.ends_with('…') {
+                out.push('…');
+            }
+            return;
+        }
+        let known = self.types.get(ty);
+        match value {
+            ConstValue::Int(value) => *out += &value.to_string(),
+            ConstValue::Float(value) if ty == TypeId::F32 => *out += &format!("{:?}", *value as f32),
+            ConstValue::Float(value) => *out += &format!("{value:?}"),
+            ConstValue::Bool(value) => *out += &value.to_string(),
+            ConstValue::Char(value) => *out += &format!("{value:?}"),
+            ConstValue::Str(text) => *out += &format!("{:?}", self.names.get(*text)),
+            ConstValue::CStr(text) => *out += &format!("c{:?}", self.names.get(*text)),
+            ConstValue::Unit => *out += "()",
+            ConstValue::Repeat { value, len } => {
+                let Type::Array { of, .. } = known else { unreachable!("only arrays repeat a value") };
+                out.push('[');
+                self.value(value, of, out);
+                *out += &format!("; {len}]");
+            }
+            ConstValue::Address(address) => {
+                *out += &format!("&{}", self.names.get(self.program.statics[address.of].name.name));
+                for step in &address.path {
+                    *out += &match step {
+                        Step::Field(_, index) => format!(".{index}"),
+                        Step::Values(_, count) => format!("[{count}]"),
+                    };
+                }
+            }
+            ConstValue::Slice { start, len } => {
+                *out += "slice(";
+                self.value(start, ty, out);
+                *out += &format!(", {len})");
+            }
+            ConstValue::Aggregate { variant, fields } => {
+                let (open, types, close): (_, Vec<_>, _) = match known {
+                    Type::Array { of, .. } => ("[".into(), vec![of; fields.len()], "]"),
+                    Type::Tuple(parts) => ("(".into(), self.types.list(parts).to_vec(), ")"),
+                    Type::Adt(adt) => {
+                        let adt = self.types.adt(adt);
+                        let known = &adt.variants[*variant as usize];
+                        let name = self.names.get(known.name.name);
+                        if fields.is_empty() {
+                            return *out += name;
+                        }
+                        (format!("{name}("), known.fields.iter().map(|field| field.ty).collect(), ")")
+                    }
+                    _ => unreachable!("{known:?} has no parts"),
+                };
+                *out += &open;
+                for (index, (field, ty)) in fields.iter().zip(types).enumerate() {
+                    if out.ends_with('…') {
+                        break;
+                    }
+                    *out += if index > 0 { ", " } else { "" };
+                    self.value(field, ty, out);
+                }
+                *out += close;
+            }
+        }
     }
 
     fn function(&self, function: &Function) -> String {
@@ -127,6 +210,9 @@ impl Printer<'_> {
             }
             Rvalue::Cast(value, ty) => format!("{} as {}", operand(value), self.ty(*ty)),
             Rvalue::AddressOf(place) => format!("&{}", self.place(body, *place)),
+            Rvalue::AddressOfGlobal(id) => {
+                format!("&{}", self.names.get(self.program.global(*id).name.name))
+            }
             Rvalue::VariantOf(place) => format!("variant({})", self.place(body, *place)),
             Rvalue::Offset { pointer, by } => format!("offset({}, {})", operand(pointer), operand(by)),
             Rvalue::Distance(left, right) => format!("distance({}, {})", operand(left), operand(right)),

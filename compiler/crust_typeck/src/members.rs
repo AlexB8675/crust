@@ -8,7 +8,7 @@ use rustc_hash::FxHashMap;
 use crate::check::{Because, Checker, Expected};
 use crate::infer::{Kind, Look};
 use crate::pointers::Access;
-use crate::types::{Type, TypeId, TypeStore, written_type};
+use crate::types::{Type, TypeId, TypeStore};
 
 /// What a name after a `.` or `::` refers to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -218,9 +218,14 @@ impl Checker<'_> {
                 return TypeId::ERROR;
             }
         };
+        if self.is_constant() {
+            self.call_in_constant(id);
+            self.arguments_of_unknown(args);
+            return TypeId::ERROR;
+        }
         self.members_used.insert(id, Member::Function(function));
 
-        let receiver = self.signatures[function].params[0];
+        let receiver = self.signature(function).params[0];
         let mut adjustment = Adjustment { derefs: owner.derefs, address: None };
         if let Type::Pointer { mutable, .. } = self.infer.types.get(receiver) {
             adjustment.address = Some(receiver);
@@ -234,7 +239,7 @@ impl Checker<'_> {
 
     /// Finds the function that `P::new` refers to. Reports it if there is none.
     pub fn type_member(&mut self, id: ExprId, ty: TypeRefId, name: Ident) -> Option<FnId> {
-        let ty = written_type(self.program, ty, &mut self.infer.types);
+        let ty = self.written_type(ty);
         match self.find_function(ty, name.name) {
             FoundFunction::Usable(function) => {
                 self.members_used.insert(id, Member::Function(function));
@@ -258,6 +263,10 @@ impl Checker<'_> {
             owner = Owner { ty: self.infer.shallow(to), derefs: owner.derefs + 1 };
         }
         match self.infer.look(owner.ty) {
+            _ if self.is_constant() && owner.derefs > 0 => {
+                self.follows_pointer_in_constant(base);
+                Err(TypeId::ERROR)
+            }
             Look::Known(Type::Error | Type::Never) => Err(owner.ty),
             Look::Open(Kind::Any | Kind::Diverging) => {
                 self.not_known_yet(base, "its type is needed here", "Point");
@@ -315,8 +324,8 @@ impl Checker<'_> {
             Access::Pointer { pointer, last, mutable: false } => {
                 self.changed_through_const(base, label, pointer, last);
             }
-            Access::Variable(local) if !self.body.locals[local].mutable => {
-                self.change_of_immutable(base, label, local);
+            Access::Variable(variable) if !self.can_change(variable) => {
+                self.change_of_immutable(base, label, variable);
             }
             _ => {}
         }

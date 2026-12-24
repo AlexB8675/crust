@@ -1,6 +1,6 @@
 use crust_diagnostics::Diagnostics;
 use crust_mir::BuildOptions;
-use crust_resolve::FnId;
+use crust_mono::Reachable;
 use crust_source::{Interner, SourceMap};
 use crust_syntax::PrimitiveType;
 use crust_typeck::{Layouts, Types};
@@ -12,7 +12,7 @@ const SUM: &str = include_str!("../../../tests/run/sum.crust");
 
 struct Compiled {
     program: crust_mir::Program,
-    functions: Vec<FnId>,
+    reachable: Reachable,
     types: Types,
     layouts: Layouts,
     names: Interner,
@@ -23,7 +23,8 @@ impl Compiled {
     fn input(&self) -> Input<'_> {
         Input {
             program: &self.program,
-            functions: &self.functions,
+            functions: &self.reachable.functions,
+            globals: &self.reachable.globals,
             types: &self.types,
             layouts: &self.layouts,
             names: &self.names,
@@ -47,8 +48,8 @@ fn compile(source: &str, profile: Profile) -> Compiled {
     let mut program = crust_mir::build(&hir, &typed, BuildOptions { overflow_checks: profile == Debug });
     program.fns.iter_mut().filter_map(|function| function.body.as_mut()).for_each(crust_mir::simplify);
     assert_eq!(crust_mir::verify(&program, &typed.types), Ok(()));
-    let functions = crust_mono::reachable(&program, program.main.unwrap());
-    Compiled { program, functions, types: typed.types, layouts: typed.layouts, names, sources }
+    let reachable = crust_mono::reachable(&program, program.main.unwrap());
+    Compiled { program, reachable, types: typed.types, layouts: typed.layouts, names, sources }
 }
 
 fn options(profile: Profile) -> Options {
@@ -672,4 +673,93 @@ fn enums_cost_nothing_when_optimized() {
         }}"
     );
     assert_contains(&ir(&source, Release), &["ret i32 16"]);
+}
+
+/// The lines of the module that declare globals of the program.
+fn globals(source: &str) -> Vec<String> {
+    let ir = ir(source, Debug);
+    ir.lines().filter(|line| line.starts_with("@crust.")).map(String::from).collect()
+}
+
+#[test]
+fn globals_have_the_right_content() {
+    let given = "extern \"C\" { fn use_it(p: *const u8); } struct P { small: u8, large: u32 }
+        enum E { No, Yes(u16) } enum Maybe { Empty, There(*const i32) }";
+    for (global, expected) in [
+        ("static X: i32 = 7;", "internal constant i32 7, align 4"),
+        ("static mut X: i32 = -7;", "internal global i32 -7, align 4"),
+        ("static X: f32 = 0.5;", "internal constant float 5.000000e-01, align 4"),
+        ("static X: bool = true;", "internal constant i8 1, align 1"),
+        ("static mut X: [i32; 1000] = [0; 1000];", "internal global [4000 x i8] zeroinitializer, align 4"),
+        ("static X: [u16; 3] = [1, 2, 258];", r#"internal constant [6 x i8] c"\01\00\02\00\02\01", align 2"#),
+        ("static X: [u8; 7] = [65; 7];", r#"internal constant [7 x i8] c"AAAAAAA", align 1"#),
+        // The larger field comes first.
+        ("static X: P = P { small: 1, large: 2 };", r#"[8 x i8] c"\02\00\00\00\01\00\00\00", align 4"#),
+        ("static X: [E; 2] = [E::Yes(3), E::No];", r#"[8 x i8] c"\01\00\03\00\00\00\00\00", align 2"#),
+        ("static X: (i64, ()) = (1, ());", "internal constant i64 1, align 8"),
+        ("static mut X: () = ();", "internal global [1 x i8] zeroinitializer, align 1"),
+        ("static X: *const i32 = &Y; static Y: i32 = 1;", "internal constant ptr @crust.Y, align 8"),
+        (
+            "static X: [*const i32; 2] = [&Y[1]; 2]; static Y: [i32; 2] = [1, 2];",
+            "constant <{ ptr, ptr }> <{ ptr getelementptr inbounds nuw (i8, ptr @crust.Y, i64 4), ptr getelementptr \
+             inbounds nuw (i8, ptr @crust.Y, i64 4) }>, align 8",
+        ),
+        (
+            "static X: *const [i32] = &Y[1..]; static Y: [i32; 3] = [1; 3];",
+            r#"<{ ptr getelementptr inbounds nuw (i8, ptr @crust.Y, i64 4), [8 x i8] c"\02\00\00\00\00\00\00\00" }>"#,
+        ),
+        ("static X: Maybe = Maybe::There(&Y); static Y: i32 = 1;", "internal constant ptr @crust.Y, align 8"),
+        ("static X: Maybe = Maybe::Empty;", "internal constant [8 x i8] zeroinitializer, align 8"),
+        (
+            "static X: *const X2 = &Y; struct X2(*const *const X2); static Y: X2 = X2(&X);",
+            "constant ptr @crust.Y",
+        ),
+        ("const X: [u8; 3] = [1, 2, 3];", r#"private unnamed_addr constant [3 x i8] c"\01\02\03", align 1"#),
+    ] {
+        let source =
+            format!("{given} {global} fn main() {{ let i = 0; let p = &X as *const u8; use_it(p); }}");
+        let source =
+            if global.starts_with("const") { source.replace("&X as *const u8", "&X[i]") } else { source };
+        let source = source.replace("let p = &X[i]; use_it(p);", "use_it(&X[i]);");
+        let found = globals(&source);
+        let line = found.iter().find(|line| line.starts_with("@crust.X = "));
+        assert!(line.is_some_and(|line| line.contains(expected)), "{global}: {found:#?}");
+    }
+}
+
+#[test]
+fn texts_in_globals_are_constants() {
+    let source = "static A: str = \"abc\"; static B: *const u8 = c\"de\";
+        fn main() { let a = A.len(); let b = *B; }";
+    let ir = ir(source, Debug);
+    let text = |content: &str| {
+        let line =
+            ir.lines().find(|line| line.contains(content)).unwrap_or_else(|| panic!("{content} in {ir}"));
+        line.split(' ').next().unwrap().to_string()
+    };
+    let (first, second) = (text("c\"abc\""), text("c\"de\\00\""));
+    let parts = [
+        format!(r#"@crust.A = internal constant <{{ ptr, [8 x i8] }}> <{{ ptr {first}, [8 x i8] c"\03\00"#),
+        format!("@crust.B = internal constant ptr {second}, align 8"),
+    ];
+    assert_contains(&ir, &parts.each_ref().map(String::as_str));
+}
+
+#[test]
+fn unused_globals_are_left_out() {
+    let source = "static A: i32 = 1; static mut B: i32 = 2; const C: [i32; 2] = [1, 2]; const N: i32 = 4;
+        fn unused() -> i32 { B } fn main() -> i32 { A + N }";
+    assert_eq!(globals(source), ["@crust.A = internal constant i32 1, align 4"]);
+}
+
+#[test]
+fn release_knows_what_is_in_constant_globals() {
+    let source = "struct Node { value: i32, next: *const Node }
+        static A: Node = Node { value: 1, next: &B }; static B: Node = Node { value: 2, next: &A };
+        const LIST: [i32; 4] = [1, 2, 3, 4]; static mut NEVER_CHANGED: i32 = 5;
+        fn main() -> i32 { let mut i = 0; let mut sum = 0; while i < LIST.len() { sum += LIST[i]; i += 1; }
+            sum + A.next.next.next.value + NEVER_CHANGED }";
+    let ir = ir(source, Release);
+    assert_contains(&ir, &["ret i32 17"]);
+    assert!(!ir.contains("@crust."), "{ir}");
 }

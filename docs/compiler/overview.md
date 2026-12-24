@@ -8,9 +8,9 @@ A program goes through these stages. Each one is a crate in `compiler/` with a p
 | [Expanding](expand.md) | `crust_expand` | AST | AST without macros |
 | [Resolving names](resolve.md) | `crust_resolve` | AST | What each name stands for |
 | [Lowering to HIR](hir.md) | `crust_hir` | AST and names | A smaller tree with fewer kinds of nodes |
-| [Type checking](typeck.md) | `crust_typeck` | HIR | The type of everything |
+| [Type checking](typeck.md) | `crust_typeck` | HIR | The type of everything, and the value of every constant |
 | [Building MIR](mir.md) | `crust_mir` | HIR and types | Simple steps in blocks, with every check written out |
-| [Choosing functions](mono.md) | `crust_mono` | MIR | The functions that `main` needs |
+| [Choosing functions and globals](mono.md) | `crust_mono` | MIR | What `main` needs |
 | [Generating code](codegen.md) | `crust_codegen` | MIR | An object file, made by LLVM |
 | Linking | `crust_driver` | Object file | The program |
 

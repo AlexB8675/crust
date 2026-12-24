@@ -75,6 +75,7 @@ impl Parser<'_> {
                     None => PatternKind::Error,
                 }
             }
+            TokenKind::Ident(_) if self.starts_range() => self.literal_pattern(),
             TokenKind::Ident(name) => self.path_pattern(name),
             TokenKind::SelfType => self.path_pattern(Symbol::SELF_TYPE),
             TokenKind::And | TokenKind::AndAnd => return self.pointer_pattern(),
@@ -216,7 +217,12 @@ impl Parser<'_> {
         Some(FieldPattern { name, pattern })
     }
 
-    /// Reads a literal, or a range between two of them.
+    /// Whether the name that is next is the first value of a range.
+    fn starts_range(&self) -> bool {
+        matches!(self.tokens[self.position + 1].kind, TokenKind::DotDot | TokenKind::DotDotEqual)
+    }
+
+    /// Reads a literal, or a range between two of them. The ends of a range can also be names of constants.
     fn literal_pattern(&mut self) -> PatternKind {
         let from = self.literal();
         let range = self.peek();
@@ -228,7 +234,7 @@ impl Parser<'_> {
             self.unexpected_with_help("`..=`", Some(help));
         }
         self.advance();
-        if !starts_literal(self.peek().kind) {
+        if !starts_literal(self.peek().kind) && !matches!(self.peek().kind, TokenKind::Ident(_)) {
             if range.kind == TokenKind::DotDotEqual {
                 self.unexpected_with_help("the last value", Some(help));
             }
@@ -242,7 +248,7 @@ impl Parser<'_> {
         }
     }
 
-    /// Reads a literal, which can have a `-` if it is a number.
+    /// Reads a literal, which can have a `-` if it is a number, or the name of a constant.
     fn literal(&mut self) -> Option<Expr> {
         let token = self.advance();
         let span = token.span;
@@ -253,6 +259,7 @@ impl Parser<'_> {
             TokenKind::Str(text) => ExprKind::Str(text),
             TokenKind::True => ExprKind::Bool(true),
             TokenKind::False => ExprKind::Bool(false),
+            TokenKind::Ident(name) => ExprKind::Path(Path { prefix: Vec::new(), name: Ident { name, span } }),
             TokenKind::CStr(text) => {
                 let help = format!("write `{:?}`, and match a `str`", self.names.get(text));
                 self.report(span, "text for C can't be a pattern", &help);

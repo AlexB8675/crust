@@ -23,7 +23,24 @@ pub enum Item {
     Struct(StructItem),
     Enum(EnumItem),
     Impl(ImplItem),
+    /// `const N: usize = 4;`
+    Const(GlobalItem),
+    /// `static TABLE: [u8; 2] = [1, 2];` or `static mut COUNT: i32 = 0;`
+    Static(GlobalItem),
     Error(Span),
+}
+
+impl Item {
+    /// The name that it defines. An `extern` block can define several, and an `impl` block defines none.
+    pub fn name(&self) -> Option<Ident> {
+        match self {
+            Item::Fn(item) => Some(item.name),
+            Item::Struct(item) => Some(item.name),
+            Item::Enum(item) => Some(item.name),
+            Item::Const(item) | Item::Static(item) => Some(item.name),
+            Item::Extern(_) | Item::Impl(_) | Item::Error(_) => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -82,6 +99,18 @@ pub struct VariantItem {
     pub name: Ident,
     pub shape: Shape,
     pub fields: Vec<FieldItem>,
+}
+
+/// A constant or a global variable.
+#[derive(Clone, Debug)]
+pub struct GlobalItem {
+    pub is_pub: bool,
+    /// Whether it is a `static mut`.
+    pub mutable: bool,
+    pub name: Ident,
+    pub ty: TypeExpr,
+    pub value: Expr,
+    pub span: Span,
 }
 
 /// How the fields of a struct or a variant are written.
@@ -195,7 +224,7 @@ pub struct Pattern {
 pub enum PatternKind {
     /// `_`
     Any,
-    /// `name`, which can also be a struct without fields, or `mut name`.
+    /// `name`, which can also be a constant or a struct without fields, or `mut name`.
     Bind {
         id: NodeId,
         mutable: bool,
@@ -203,7 +232,7 @@ pub enum PatternKind {
     },
     /// A number, a character, a text, `true` or `false`.
     Literal(Box<Expr>),
-    /// `from..=to`, between two literals.
+    /// `from..=to`, between two literals or names of constants.
     Range {
         from: Box<Expr>,
         to: Box<Expr>,

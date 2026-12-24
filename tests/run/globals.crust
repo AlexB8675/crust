@@ -1,0 +1,164 @@
+// exit: 0
+
+// Global variables. Each check that fails gives another exit code.
+
+extern "C" {
+    fn exit(code: i32);
+}
+
+fn check(holds: bool, code: i32) {
+    if !holds {
+        exit(code);
+    }
+}
+
+// Counters
+
+static mut COUNT: i32 = 10;
+static mut CALLS: (u8, i64) = (0, -1);
+static mut IS_READY: bool = false;
+
+fn next() -> i32 {
+    COUNT += 1;
+    CALLS.0 += 1;
+    CALLS.1 *= 2;
+    COUNT
+}
+
+fn counters() {
+    check(COUNT == 10 && !IS_READY, 1);
+    IS_READY = true;
+    // The value on the left is read first.
+    check(COUNT + next() * 100 == 1110, 2);
+    let before = COUNT;
+    next();
+    check(before == 11 && COUNT == 12, 3);
+    check(CALLS.0 == 2 && CALLS.1 == -4 && IS_READY, 4);
+}
+
+// A table
+
+const SIZE: usize = 8;
+static SQUARES: [i32; SIZE] = [0, 1, 4, 9, 16, 25, 36, 49];
+static mut CACHE: [i32; SIZE * 1000] = [0; SIZE * 1000];
+
+fn sum(values: *const [i32]) -> i32 {
+    let mut sum = 0;
+    let mut i = 0;
+    while i < values.len() {
+        sum += values[i];
+        i += 1;
+    }
+    sum
+}
+
+fn tables() {
+    check(sum(&SQUARES) == 140 && sum(&SQUARES[2..4]) == 13, 10);
+    check(SQUARES.len() == 8 && SQUARES[COUNT as usize - 5] == 49, 11);
+    check(sum(&CACHE) == 0, 12);
+    let mut i = 0;
+    while i < CACHE.len() {
+        CACHE[i] = i as i32 % 10;
+        i += 1;
+    }
+    check(sum(&CACHE) == 36000 && CACHE[7999] == 9, 13);
+}
+
+// Nodes that point to each other, also to those that come later
+
+struct Node {
+    value: i32,
+    next: Link,
+}
+
+enum Link {
+    End,
+    To(*const Node),
+}
+
+static FIRST: Node = Node { value: 1, next: Link::To(&SECOND) };
+static SECOND: Node = Node { value: 20, next: Link::To(&THIRD) };
+static THIRD: Node = Node { value: 300, next: Link::End };
+
+struct Ring {
+    name: str,
+    next: *Ring,
+}
+
+static mut LEFT: Ring = Ring { name: "left", next: &RIGHT };
+static mut RIGHT: Ring = Ring { name: "right", next: &LEFT };
+
+fn nodes() {
+    let mut sum = 0;
+    let mut node: *const Node = &FIRST;
+    while true {
+        sum += node.value;
+        match node.next {
+            Link::End => break,
+            Link::To(next) => node = next,
+        }
+    }
+    check(sum == 321, 20);
+    check(LEFT.next.name == "right" && LEFT.next.next.name == "left", 21);
+    check(LEFT.next.next as *const Ring == &LEFT as *const Ring, 22);
+    LEFT.next.name = "changed";
+    check(RIGHT.name == "changed" && LEFT.name == "left", 23);
+}
+
+// Changes through pointers
+
+struct Point {
+    x: i32,
+    y: i32,
+    z: i64,
+}
+
+impl Point {
+    fn new(x: i32) -> Point {
+        // `CURRENT` still has its old value while the new one is built.
+        Point { x: x, y: CURRENT.x, z: CURRENT.z + 1 }
+    }
+
+    fn grow(*self, by: i32) {
+        self.x += by;
+        CURRENT.y += by;
+    }
+}
+
+static mut CURRENT: Point = Point { x: 1, y: 2, z: 3 };
+static mut CHOSEN: *i32 = &CURRENT.y;
+static MIDDLE: *const i32 = &SQUARES[4];
+static PART: *const [i32] = &SQUARES[5..];
+
+fn add(p: *i32, n: i32) {
+    *p += n;
+}
+
+fn pointers() {
+    add(&CURRENT.x, 4);
+    check(CURRENT.x == 5, 30);
+    *CHOSEN = 7;
+    check(CURRENT.y == 7, 31);
+    CHOSEN = &CURRENT.x;
+    add(CHOSEN, 1);
+    check(CURRENT.x == 6 && CURRENT.y == 7, 32);
+    CURRENT.grow(10);
+    check(CURRENT.x == 16 && CURRENT.y == 17, 33);
+    CURRENT = Point::new(8);
+    check(CURRENT.x == 8 && CURRENT.y == 16 && CURRENT.z == 4, 34);
+    CURRENT = Point { x: CURRENT.y, y: CURRENT.x, z: 0 };
+    check(CURRENT.x == 16 && CURRENT.y == 8, 35);
+    check(*MIDDLE == 16 && MIDDLE[1] == 25 && PART.len() == 3 && sum(PART) == 110, 36);
+    let all = &CACHE;
+    all[0] = 5;
+    (&all[1..3])[1] = 6;
+    check(CACHE[0] + CACHE[2] == 11, 37);
+}
+
+fn main() -> i32 {
+    counters();
+    tables();
+    nodes();
+    pointers();
+    0
+}

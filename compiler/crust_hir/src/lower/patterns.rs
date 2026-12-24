@@ -24,13 +24,14 @@ pub(super) fn if_let(value: ExprId, pattern: Pattern, then: ExprId, otherwise: O
     ExprKind::Match { value, arms, source: MatchSource::IfLet }
 }
 
-impl Lowerer<'_, '_> {
+impl<'p> Lowerer<'_, 'p> {
     /// Lowers a pattern. Each new variable in it becomes a local.
-    pub(super) fn pattern(&mut self, pattern: &ast::Pattern) -> Pattern {
+    pub(super) fn pattern(&mut self, pattern: &'p ast::Pattern) -> Pattern {
         let span = pattern.span;
         let kind = match &pattern.kind {
             ast::PatternKind::Any => PatternKind::Any,
             ast::PatternKind::Bind { id, mutable, name } => match self.resolutions.names.get(id) {
+                Some(Resolution::Const(id)) => PatternKind::Literal(self.push(ExprKind::Const(*id), span)),
                 Some(Resolution::Adt(adt)) => PatternKind::Adt { adt: *adt, variant: 0, fields: Vec::new() },
                 // An alternative before this one has the same variable.
                 Some(Resolution::Local(first)) => match self.local_ids.get(first) {
@@ -46,7 +47,9 @@ impl Lowerer<'_, '_> {
                 _ => PatternKind::Bind(self.local(*id, Local { name: *name, mutable: *mutable })),
             },
             ast::PatternKind::Literal(literal) => PatternKind::Literal(self.expr(literal)),
-            ast::PatternKind::Range { from, to } => PatternKind::Range(self.expr(from), self.expr(to)),
+            ast::PatternKind::Range { from, to } => {
+                PatternKind::Range(self.range_end(from), self.range_end(to))
+            }
             ast::PatternKind::Pointer(inner) => PatternKind::Pointer(Box::new(self.pattern(inner))),
             ast::PatternKind::Tuple(parts) => PatternKind::Tuple(self.patterns(parts)),
             ast::PatternKind::Or(alternatives) => PatternKind::Or(self.patterns(alternatives)),
@@ -65,14 +68,41 @@ impl Lowerer<'_, '_> {
         Pattern { kind, span }
     }
 
-    /// Reports a `let` without a value whose name turned out not to be a variable.
-    pub(super) fn let_without_value(&mut self, name: Span) {
-        let error = Diagnostic::error(Code::E0100, name, "this isn't a variable, so it needs a value");
-        let error = error.label("the name of a struct without fields");
-        self.out.push(error.help("only a variable can get its value later; use another name for one"));
+    /// Lowers a literal or the name of a constant. Other names are reported.
+    fn range_end(&mut self, end: &'p ast::Expr) -> ExprId {
+        let id = self.expr(end);
+        if let ast::ExprKind::Path(path) = &end.kind
+            && !matches!(self.exprs[id].kind, ExprKind::Const(_) | ExprKind::Error)
+        {
+            self.variable_as_constant(path.name);
+            self.exprs[id].kind = ExprKind::Error;
+        }
+        id
     }
 
-    fn patterns(&mut self, patterns: &[ast::Pattern]) -> Vec<Pattern> {
+    /// Reports a variable or a function where only a constant can be.
+    pub(super) fn variable_as_constant(&mut self, name: Ident) {
+        let shown = self.names.get(name.name);
+        let message = format!("the value of `{shown}` isn't known while the program is compiled");
+        let error = Diagnostic::error(Code::E0310, name.span, message).label("not a constant");
+        self.out.push(error.help("only a constant can be used here, such as `const N: usize = 4;`"));
+    }
+
+    /// Reports the pattern of a `let` without a value if its name turned out not to be a variable.
+    pub(super) fn check_is_variable(&mut self, pattern: &mut Pattern) {
+        let what = match pattern.kind {
+            PatternKind::Adt { .. } => "the name of a struct without fields",
+            PatternKind::Literal(_) => "the name of a constant",
+            _ => return,
+        };
+        let message = "this isn't a variable, so it needs a value";
+        let error = Diagnostic::error(Code::E0100, pattern.span, message).label(what);
+        self.out.push(error.help("only a variable can get its value later; use another name for one"));
+        let inside = Pattern { kind: std::mem::replace(&mut pattern.kind, PatternKind::Any), ..*pattern };
+        pattern.kind = PatternKind::Error(vec![inside]);
+    }
+
+    fn patterns(&mut self, patterns: &'p [ast::Pattern]) -> Vec<Pattern> {
         patterns.iter().map(|pattern| self.pattern(pattern)).collect()
     }
 
@@ -94,8 +124,8 @@ impl Lowerer<'_, '_> {
     fn tuple_struct_pattern(
         &mut self,
         id: ast::NodeId,
-        path: &ast::Path,
-        fields: &[ast::Pattern],
+        path: &'p ast::Path,
+        fields: &'p [ast::Pattern],
         span: Span,
     ) -> PatternKind {
         let variant = self.variant(id, path, "pattern");
@@ -117,8 +147,8 @@ impl Lowerer<'_, '_> {
     fn struct_pattern(
         &mut self,
         id: ast::NodeId,
-        path: &ast::Path,
-        fields: &[ast::FieldPattern],
+        path: &'p ast::Path,
+        fields: &'p [ast::FieldPattern],
         rest: bool,
     ) -> PatternKind {
         let variant = self.variant(id, path, "pattern");

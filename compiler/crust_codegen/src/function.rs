@@ -12,6 +12,7 @@ use crust_typeck::{Layout, Type, TypeId, ValueKind};
 use llvm_sys::{LLVMIntPredicate, LLVMOpcode, LLVMRealPredicate};
 
 use crate::Module;
+use crate::constants::c_text;
 use crate::llvm::{Block, Function, Session, Value};
 use crate::memory::{Loaded, allocate, scalar_type};
 use crate::runtime::RuntimeFunction;
@@ -117,7 +118,7 @@ impl FunctionGenerator<'_, '_> {
                 let text = self.module.input.names.get(*text);
                 return Loaded::Two(self.session.text(text), self.length(text.len()));
             }
-            Operand::CStr(text, _) => self.session.text(&format!("{}\0", self.module.input.names.get(*text))),
+            Operand::CStr(text, _) => c_text(self.session, self.module.input.names.get(*text)),
         };
         Loaded::One(constant)
     }
@@ -177,6 +178,7 @@ impl FunctionGenerator<'_, '_> {
             Rvalue::AddressOf(place) => {
                 self.address(*place, false).expect("a slot whose address is taken has one")
             }
+            Rvalue::AddressOfGlobal(id) => self.module.globals[id],
             Rvalue::VariantOf(place) => self.variant_of(*place),
             Rvalue::Offset { pointer, by } => self.offset(pointer, by),
             Rvalue::Distance(left, right) => self.distance(left, right),

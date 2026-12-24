@@ -31,7 +31,7 @@ pub fn scalar_type(session: &Session, kind: Scalar) -> llvm::Type {
 }
 
 /// The type that a simple value has in memory. It differs only for `bool`, which is a byte there.
-fn memory_type(session: &Session, kind: Scalar) -> llvm::Type {
+pub fn memory_type(session: &Session, kind: Scalar) -> llvm::Type {
     match kind {
         Scalar::Bool => session.int_type(8),
         _ => scalar_type(session, kind),

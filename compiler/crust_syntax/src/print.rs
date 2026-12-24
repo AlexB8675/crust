@@ -5,8 +5,8 @@ use std::fmt::Write;
 use crust_source::{Interner, Symbol};
 
 use crate::ast::{
-    Block, Expr, ExprKind, FieldItem, File, FnItem, Item, Path, Pattern, PatternKind, ReceiverKind, Stmt,
-    TypeExpr, UnaryOp,
+    Block, Expr, ExprKind, FieldItem, File, FnItem, GlobalItem, Item, Path, Pattern, PatternKind,
+    ReceiverKind, Stmt, TypeExpr, UnaryOp,
 };
 
 /// Prints every item of a file. The order of the parentheses shows how operators were grouped.
@@ -63,6 +63,8 @@ impl Printer<'_> {
                 }
                 self.text(")");
             }
+            Item::Const(item) => self.global("const", item),
+            Item::Static(item) => self.global("static", item),
             Item::Impl(item) => {
                 self.text("(impl ");
                 self.ty(&item.ty);
@@ -150,6 +152,18 @@ impl Printer<'_> {
             }
             TypeExpr::Error(_) => self.text("error"),
         }
+    }
+
+    fn global(&mut self, keyword: &str, item: &GlobalItem) {
+        self.text(if item.is_pub { "(pub " } else { "(" });
+        self.text(keyword);
+        self.text(if item.mutable { " mut " } else { " " });
+        self.name(item.name.name);
+        self.text(" (type ");
+        self.ty(&item.ty);
+        self.text(") ");
+        self.expr(&item.value);
+        self.text(")");
     }
 
     fn block(&mut self, block: &Block) {

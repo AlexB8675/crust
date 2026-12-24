@@ -55,6 +55,7 @@ dependencies = [
  "crust_syntax",
  "crust_typeck",
  "llvm-sys",
+ "rustc-hash",
 ]
 
 [[package]]
@@ -131,6 +132,7 @@ dependencies = [
  "crust_source",
  "crust_syntax",
  "crust_typeck",
+ "rustc-hash",
 ]
 
 [[package]]

@@ -1,11 +1,11 @@
 //! Errors about arrays, slices, characters and text.
 
 use crust_diagnostics::{Code, Diagnostic};
-use crust_hir::{ExprId, ExprKind, LocalId};
+use crust_hir::{ExprId, ExprKind};
 
 use crate::check::Checker;
 use crate::infer::{Kind, Look};
-use crate::pointers::Access;
+use crate::pointers::{Access, Variable};
 use crate::types::{IntType, Type, TypeId};
 
 /// Longer texts are left out of suggestions.
@@ -51,11 +51,23 @@ impl Checker<'_> {
         );
     }
 
-    /// The name of a variable, or something else if `id` isn't one.
+    /// The name of a variable or a constant, or something else if `id` isn't one.
     pub fn name_or(&self, id: ExprId, other: &str) -> String {
+        let name = match self.body.exprs[id].kind {
+            ExprKind::Local(local) => self.body.locals[local].name,
+            ExprKind::Static(id) => self.program.statics[id].name,
+            ExprKind::Const(id) => self.program.consts[id].name,
+            _ => return other.into(),
+        };
+        self.names.get(name.name).into()
+    }
+
+    /// The variable that an expression names.
+    pub fn named_variable(&self, id: ExprId) -> Option<Variable> {
         match self.body.exprs[id].kind {
-            ExprKind::Local(local) => self.names.get(self.body.locals[local].name.name).into(),
-            _ => other.into(),
+            ExprKind::Local(local) => Some(Variable::Local(local)),
+            ExprKind::Static(id) => Some(Variable::Static(id)),
+            _ => None,
         }
     }
 
@@ -126,7 +138,7 @@ impl Checker<'_> {
                 Look::Known(Type::Array { of, .. }) if self.infer.could_unify(of, to) => {
                     let variable = match self.body.exprs[id].kind {
                         ExprKind::AddressOf(place) => match self.access(place) {
-                            Access::Variable(local) => Some(local),
+                            Access::Variable(variable) => Some(variable),
                             _ => None,
                         },
                         _ => None,
@@ -142,27 +154,27 @@ impl Checker<'_> {
             (Type::Array { of: from, .. }, Type::Slice { of: to, mutable })
                 if self.infer.could_unify(from, to) =>
             {
-                let ExprKind::Local(local) = self.body.exprs[id].kind else {
+                let Some(variable) = self.named_variable(id) else {
                     return Some("write `&` in front of it for a slice of its values".into());
                 };
-                self.how_to_take_address(local, mutable)
+                self.how_to_take_address(id, variable, mutable)
             }
             _ => return None,
         })
     }
 
     /// The variable that the values in `base` are a part of.
-    fn accessed_variable(&mut self, base: ExprId) -> Option<LocalId> {
+    fn accessed_variable(&mut self, base: ExprId) -> Option<Variable> {
         match self.access_to_values(base) {
-            Access::Variable(local) => Some(local),
+            Access::Variable(variable) => Some(variable),
             _ => None,
         }
     }
 
     /// Suggests a way to be able to change the values that a slice or pointer leads to.
-    fn how_to_change_through(&mut self, id: ExprId, variable: Option<LocalId>, needed: TypeId) -> String {
+    fn how_to_change_through(&mut self, id: ExprId, variable: Option<Variable>, needed: TypeId) -> String {
         match variable {
-            Some(local) => self.how_to_make_mutable(local),
+            Some(variable) => self.how_to_make_mutable(variable),
             None => self.conversion(id, needed),
         }
     }

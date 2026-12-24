@@ -1,6 +1,6 @@
 //! The data structures of the HIR.
 
-use crust_resolve::{AdtId, FnId, PrimitiveType};
+use crust_resolve::{AdtId, ConstId, FnId, PrimitiveType, StaticId};
 use crust_source::{IdVec, Ident, Interner, Span, Symbol};
 pub use crust_syntax::ast::{BinaryOp, Shape, UnaryOp};
 
@@ -19,9 +19,18 @@ crust_source::define_id!(
     pub struct TypeRefId
 );
 
+crust_source::define_id!(
+    /// The length of an array, in [`Program::lengths`].
+    pub struct LengthId
+);
+
 pub struct Program {
     pub fns: IdVec<FnId, Function>,
     pub adts: IdVec<AdtId, Adt>,
+    pub consts: IdVec<ConstId, Global>,
+    pub statics: IdVec<StaticId, Global>,
+    /// The lengths of arrays, except for those that are just a number.
+    pub lengths: IdVec<LengthId, Body>,
     /// Every type written in the program. A type comes after those inside it.
     pub types: IdVec<TypeRefId, TypeRef>,
     pub main: Option<FnId>,
@@ -72,6 +81,24 @@ pub struct Function {
     pub span: Span,
 }
 
+/// A constant or a global variable.
+pub struct Global {
+    pub name: Ident,
+    /// Whether it is a `static mut`.
+    pub mutable: bool,
+    pub ty: TypeRefId,
+    /// Its value.
+    pub body: Body,
+}
+
+/// How many values an array has.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Length {
+    Known(u64),
+    /// It is calculated while the program is compiled.
+    Calculated(LengthId),
+}
+
 /// A type written in the source.
 #[derive(Clone, Debug)]
 pub struct TypeRef {
@@ -97,7 +124,7 @@ pub enum TypeRefKind {
     },
     Array {
         of: TypeRefId,
-        len: u64,
+        len: Length,
     },
     Error,
 }
@@ -105,7 +132,7 @@ pub enum TypeRefKind {
 pub struct Body {
     pub locals: IdVec<LocalId, Local>,
     pub exprs: IdVec<ExprId, Expr>,
-    /// The block of the function.
+    /// The block of a function, or the value of a constant.
     pub root: ExprId,
 }
 
@@ -127,9 +154,9 @@ pub enum PatternKind {
     Any,
     /// A variable. In a [`PatternKind::Or`], each alternative has the same ones.
     Bind(LocalId),
-    /// A number, a character, a text, `true` or `false`, or a number with a `-`.
+    /// A number, a character, a text, `true` or `false`, a number with a `-`, or a constant.
     Literal(ExprId),
-    /// From the first literal to the second one, which is included.
+    /// From the first of two such values to the second one, which is included.
     Range(ExprId, ExprId),
     /// `&p`: a pointer to something that fits `p`.
     Pointer(Box<Pattern>),
@@ -184,6 +211,8 @@ pub enum ExprKind {
     /// Text for C, without the zero byte at its end.
     CStr(Symbol),
     Local(LocalId),
+    Const(ConstId),
+    Static(StaticId),
     Fn(FnId),
     /// `P::new`. Type checking finds out what it is.
     TypeMember {
@@ -203,7 +232,7 @@ pub enum ExprKind {
     /// An array with the same value `len` times.
     Repeat {
         value: ExprId,
-        len: u64,
+        len: Length,
     },
     Field {
         base: ExprId,
@@ -352,7 +381,7 @@ impl ExprKind {
     /// Whether it can be on the left side of an assignment, as far as that is known without types.
     pub fn is_place(&self) -> bool {
         use ExprKind::*;
-        matches!(self, Local(_) | Deref(_) | Index { .. } | Field { .. } | Error)
+        matches!(self, Local(_) | Static(_) | Deref(_) | Index { .. } | Field { .. } | Error)
     }
 
     /// Calls `visit` for each expression directly inside this one, in the order they are evaluated. The literals in
@@ -411,6 +440,8 @@ impl ExprKind {
             | ExprKind::Str(_)
             | ExprKind::CStr(_)
             | ExprKind::Local(_)
+            | ExprKind::Const(_)
+            | ExprKind::Static(_)
             | ExprKind::Fn(_)
             | ExprKind::TypeMember { .. }
             | ExprKind::Break

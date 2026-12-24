@@ -2,13 +2,22 @@
 
 use crust_hir::{AdtKind, BinaryOp, UnaryOp};
 use crust_source::{Id, IdVec};
-use crust_typeck::{IntType, Type, TypeId, Types};
+use crust_typeck::{ConstValue, IntType, Type, TypeId, Types};
 use rustc_hash::FxHashSet;
 
 use crate::mir::*;
 
 /// Checks a program, and describes the first broken rule it finds.
 pub fn verify(program: &Program, types: &Types) -> Result<(), String> {
+    let mut values = Values { program, types, seen: FxHashSet::default() };
+    for (global, what) in program
+        .consts
+        .iter()
+        .map(|global| (global, "constant"))
+        .chain(program.statics.iter().map(|global| (global, "static")))
+    {
+        values.check(&global.value, global.ty).map_err(|problem| format!("{what}: {problem}"))?;
+    }
     for (id, function) in program.fns.iter_enumerated() {
         if let Some(body) = &function.body {
             let verifier = Verifier { program, types, function, body };
@@ -16,6 +25,68 @@ pub fn verify(program: &Program, types: &Types) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Checks the values of constants and global variables.
+struct Values<'a> {
+    program: &'a Program,
+    types: &'a Types,
+    /// The parts that have been checked. The same one can be in several values.
+    seen: FxHashSet<(*const ConstValue, TypeId)>,
+}
+
+impl Values<'_> {
+    fn check(&mut self, value: &ConstValue, ty: TypeId) -> Result<(), String> {
+        let known = self.types.get(ty);
+        let fits = match (value, known) {
+            (ConstValue::Int(value), Type::Int(ty)) => (ty.min()..=ty.max()).contains(value),
+            (ConstValue::Int(value), Type::Pointer { .. }) => u64::try_from(*value).is_ok(),
+            (ConstValue::Float(_), Type::Float(_))
+            | (ConstValue::Bool(_), Type::Bool)
+            | (ConstValue::Char(_), Type::Char)
+            | (ConstValue::Str(_), Type::Str)
+            | (ConstValue::CStr(_), Type::Pointer { .. })
+            | (ConstValue::Unit, Type::Unit) => true,
+            (ConstValue::Address(address), Type::Pointer { .. }) => {
+                address.of.index() < self.program.statics.len()
+            }
+            (ConstValue::Slice { start, .. }, Type::Slice { .. }) => {
+                matches!(**start, ConstValue::Address(_) | ConstValue::Int(_) | ConstValue::CStr(_))
+            }
+            (ConstValue::Repeat { value, len }, Type::Array { of, len: needed }) => {
+                self.part(value, of)?;
+                *len == needed
+            }
+            (ConstValue::Aggregate { variant: 0, fields }, Type::Array { of, len }) => {
+                fields.iter().try_for_each(|field| self.part(field, of))?;
+                fields.len() as u64 == len
+            }
+            (ConstValue::Aggregate { variant: 0, fields }, Type::Tuple(parts)) => {
+                let parts = self.types.list(parts);
+                self.fields(fields, &mut parts.iter().copied())? == parts.len()
+            }
+            (ConstValue::Aggregate { variant, fields }, Type::Adt(adt)) => {
+                let variant = self.types.adt(adt).variants.get(*variant as usize);
+                let variant = variant.ok_or("has a variant that doesn't exist")?;
+                self.fields(fields, &mut variant.fields.iter().map(|field| field.ty))? == variant.fields.len()
+            }
+            _ => false,
+        };
+        ensure(fits, || format!("the value doesn't fit in {known:?}"))
+    }
+
+    fn fields(
+        &mut self,
+        fields: &[ConstValue],
+        types: &mut dyn Iterator<Item = TypeId>,
+    ) -> Result<usize, String> {
+        fields.iter().zip(types).try_for_each(|(field, ty)| self.part(field, ty))?;
+        Ok(fields.len())
+    }
+
+    fn part(&mut self, value: &ConstValue, ty: TypeId) -> Result<(), String> {
+        if self.seen.insert((value, ty)) { self.check(value, ty) } else { Ok(()) }
+    }
 }
 
 struct Verifier<'a> {
@@ -237,6 +308,14 @@ impl Verifier<'_> {
     fn rvalue(&self, value: &Rvalue) -> Result<Found, String> {
         let ty = match value {
             Rvalue::AddressOf(place) => return Ok(Found::PointerTo(self.place(*place)?)),
+            Rvalue::AddressOfGlobal(id) => {
+                let exists = match id {
+                    GlobalId::Const(id) => id.index() < self.program.consts.len(),
+                    GlobalId::Static(id) => id.index() < self.program.statics.len(),
+                };
+                ensure(exists, || format!("{id:?} doesn't exist"))?;
+                return Ok(Found::PointerTo(self.program.global(*id).ty));
+            }
             Rvalue::VariantOf(place) => {
                 let ty = self.place(*place)?;
                 ensure(self.variant_count(ty).is_some(), || {

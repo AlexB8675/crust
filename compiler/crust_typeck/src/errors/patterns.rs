@@ -1,7 +1,7 @@
 //! Errors and warnings about patterns.
 
 use crust_diagnostics::{Code, Diagnostic};
-use crust_hir::{ExprId, ExprKind};
+use crust_hir::{self as hir, ExprId, ExprKind};
 use crust_resolve::AdtId;
 use crust_source::{Ident, Span};
 
@@ -109,7 +109,17 @@ impl Checker<'_> {
                 "write `if let` or `match` instead",
             ),
         };
-        self.out.push(Diagnostic::error(Code::E0313, at, message).label(label).help(help));
+        let mut error = Diagnostic::error(Code::E0313, at, message).label(label).help(help);
+        // This was probably meant to be a new variable.
+        if let ExprKind::Let { pattern, .. } = &expr.kind
+            && let hir::PatternKind::Literal(literal) = pattern.kind
+            && let ExprKind::Const(constant) = self.body.exprs[literal].kind
+        {
+            let name = self.program.consts[constant].name;
+            error = error.also(name.span, format!("`{}` is a constant", self.names.get(name.name)));
+            error.help = Some("use another name for a new variable".into());
+        }
+        self.out.push(error);
     }
 
     /// Warns about each arm and each alternative that no value gets to.

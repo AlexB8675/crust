@@ -24,11 +24,12 @@ impl Parser<'_> {
         let mut stmts = Vec::new();
         let mut tail = None;
         let mut last_is_broken = false;
-        while tail.is_none() && !ends_statements(self.peek().kind) {
+        while tail.is_none() && (self.at_constant(open) || !ends_statements(self.peek().kind)) {
             let (start, errors_before) = (self.position, self.recovery.count);
             match self.peek().kind {
                 TokenKind::Semicolon => _ = self.advance(),
                 TokenKind::Let => stmts.extend(self.let_statement()),
+                TokenKind::Const | TokenKind::Static => self.constant_in_block(),
                 _ => {
                     let (expr, needs_semicolon) = self.statement_expression();
                     if self.at(TokenKind::RightBrace) && !self.has_error_here() {
@@ -89,7 +90,9 @@ impl Parser<'_> {
         let is_name =
             matches!(pattern.kind, PatternKind::Bind { .. } | PatternKind::Any | PatternKind::Error);
         if init.is_none() && !is_name {
-            self.unexpected_with_help("`=`", Some("only a single name can get its value later"));
+            let is_later = self.at(TokenKind::Semicolon);
+            let help = is_later.then_some("only a single name can get its value later");
+            self.unexpected_with_help("`=`", help);
             pattern.kind = PatternKind::Error;
         } else if self.at(TokenKind::Else) {
             self.unexpected_with_help("`;`", Some("write a `match`, or `if let`, for other values"));

@@ -7,29 +7,33 @@ error[E0315]: this can't be changed through a `*const` pointer
   |
   = help: only a `*[i32]` can change what it points to
 
-error[E0310]: the length of an array must be a whole number, written out
+error[E0310]: the value of `n` isn't known while the program is compiled
   --> arrays.crust:12:18
    |
 12 |     let a: [i32; n];
-   |                  ^
+   |                  ^ not a constant
+   |
+   = help: only a constant can be used here, such as `const N: usize = 4;`
 
-error[E0310]: the length of an array must be a whole number, written out
+error[E0310]: the result of a function isn't known while the program is compiled
   --> arrays.crust:13:17
    |
 13 |     let b = [0; length()];
-   |                 ^^^^^^^^
+   |                 ^^^^^^^^ not a constant
 
-error[E0310]: the length of an array must be a whole number, written out
-  --> arrays.crust:14:18
+error[E0305]: `-` doesn't work on `usize`
+  --> arrays.crust:14:19
    |
 14 |     let c: [i32; -1];
-   |                  ^^
+   |                   ^ this is `usize`
+   |
+   = help: `-` works on signed numbers
 
-error[E0310]: the length of an array must be a whole number, written out
+error[E0300]: expected `usize`, found a number with a decimal point
   --> arrays.crust:15:18
    |
 15 |     let d: [i32; 2.0];
-   |                  ^^^
+   |                  ^^^ this is a number with a decimal point
 
 error[E0100]: this type doesn't say how many values it has
   --> arrays.crust:16:12
@@ -39,13 +43,13 @@ error[E0100]: this type doesn't say how many values it has
    |
    = help: write `*const […]` or `*[…]` for a slice, or `[…; 3]` for an array with 3 values
 
-error[E0310]: the length of an array must be a `usize`
+error[E0300]: expected `usize`, found `u8`
   --> arrays.crust:17:17
    |
 17 |     let e = [0; 3u8];
-   |                 ^^^
+   |                 ^^^ this is `u8`
    |
-   = help: write `3`
+   = help: convert it with `as usize`
 
 error[E0100]: expected a type, found `&`
   --> arrays.crust:18:12

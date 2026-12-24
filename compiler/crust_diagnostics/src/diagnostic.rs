@@ -74,6 +74,11 @@ impl Diagnostics {
         self.all.push(diagnostic);
     }
 
+    /// How many errors and warnings there are so far.
+    pub fn count(&self) -> usize {
+        self.all.len()
+    }
+
     /// Whether something was found that is more than a warning.
     pub fn has_errors(&self) -> bool {
         self.all.iter().any(|found| found.code.severity() == Severity::Error)

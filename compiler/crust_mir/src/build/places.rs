@@ -2,7 +2,7 @@
 
 use crust_hir::{BinaryOp, ExprId, ExprKind, UnaryOp};
 use crust_source::Span;
-use crust_typeck::{Member, Type, TypeId};
+use crust_typeck::{Adjustment, Member, Type, TypeId};
 
 use super::{Builder, slot_of};
 use crate::mir::*;
@@ -13,6 +13,12 @@ impl Builder<'_> {
     pub(super) fn place(&mut self, id: ExprId) -> Place {
         match self.body.exprs[id].kind {
             ExprKind::Local(local) => slot_of(local).into(),
+            ExprKind::Static(global) => {
+                self.global(GlobalId::Static(global), self.typed.statics[global].pointer, self.span(id))
+            }
+            ExprKind::Const(constant) if self.constant(id).is_none() => {
+                self.global(GlobalId::Const(constant), self.typed.consts[constant].pointer, self.span(id))
+            }
             ExprKind::Deref(pointer) => {
                 let pointer = self.operand(pointer);
                 self.pointed_to(pointer)
@@ -37,6 +43,26 @@ impl Builder<'_> {
         }
     }
 
+    /// The memory of a constant or a global variable. Its address, which has the type `pointer`, is stored first.
+    fn global(&mut self, id: GlobalId, pointer: TypeId, span: Span) -> Place {
+        let address = self.store(Rvalue::AddressOfGlobal(id), pointer, span);
+        self.pointed_to(address)
+    }
+
+    /// Whether an expression is a constant that is in memory, or a part of one.
+    fn is_in_constant(&self, id: ExprId) -> bool {
+        match self.body.exprs[id].kind {
+            ExprKind::Const(_) => self.constant(id).is_none(),
+            ExprKind::Field { base, .. } => {
+                self.body_types.adjustment(base).derefs == 0 && self.is_in_constant(base)
+            }
+            ExprKind::Index { base, .. } => {
+                matches!(self.types.get(self.type_of(base)), Type::Array { .. }) && self.is_in_constant(base)
+            }
+            _ => false,
+        }
+    }
+
     /// The place whose field or method is used: `base`, or what it leads to after some pointers.
     pub(super) fn member_place(&mut self, base: ExprId) -> Place {
         let derefs = self.body_types.adjustment(base).derefs;
@@ -53,8 +79,17 @@ impl Builder<'_> {
 
     /// What a method gets for `self`. `may_write` says whether its other arguments could change that.
     pub(super) fn receiver(&mut self, base: ExprId, may_write: bool) -> Operand {
-        let (place, span) = (self.member_place(base), self.span(base));
-        let value = match self.body_types.adjustment(base).address {
+        let (mut place, span) = (self.member_place(base), self.span(base));
+        let Adjustment { derefs, address } = self.body_types.adjustment(base);
+        if let Some(pointer) = address
+            && matches!(self.types.get(pointer), Type::Pointer { mutable: true, .. })
+            && derefs == 0
+            && self.is_in_constant(base)
+        {
+            // The method can change its copy, but not the constant.
+            place = self.temporary_with(Rvalue::Use(Operand::Copy(place)), self.type_of(base), span).into();
+        }
+        let value = match address {
             None => Operand::Copy(place),
             Some(ty) => match self.address_of_place(place) {
                 Rvalue::Use(pointer) => pointer,

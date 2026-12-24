@@ -16,11 +16,16 @@ const UNARY: u8 = 11;
 const CALL: u8 = 12;
 const ATOM: u8 = 13;
 
-/// Prints every type and function, with empty lines around functions.
+/// Prints every type, constant, global variable and function, with empty lines around functions.
 pub fn print_hir(program: &Program, names: &Interner) -> String {
     let mut out = String::new();
     for adt in program.adts.iter() {
         print_adt(program, adt, names, &mut out);
+    }
+    for (keyword, global) in program.globals() {
+        let Global { name, ty, body, .. } = global;
+        let (name, ty) = (names.get(name.name), program.type_name(*ty, names));
+        out += &format!("{keyword} {name}: {ty} = {};\n", program.value(body, names));
     }
     for function in program.fns.iter() {
         if !out.is_empty() {
@@ -66,11 +71,7 @@ fn print_function(program: &Program, function: &Function, names: &Interner, out:
     let ret = function.ret.map_or("()".into(), |ty| program.type_name(ty, names));
     *out += &format!("{keyword} {}({params}) -> {ret}", program.function_name(function, names));
     if let Some(body) = &function.body {
-        let locals = local_names(body, names);
-        let mut printer = Printer { program, body, names, locals, indent: 0, out };
-        printer.text(" ");
-        printer.expr(body.root, 0);
-        printer.text("\n");
+        *out += &format!(" {}\n", program.value(body, names));
     } else {
         *out += ";\n";
     }
@@ -97,6 +98,28 @@ impl Program {
         }
     }
 
+    /// Every constant and global variable, with the keywords in front of it.
+    fn globals(&self) -> impl Iterator<Item = (&'static str, &Global)> {
+        let consts = self.consts.iter().map(|global| ("const", global));
+        let keyword = |global: &Global| if global.mutable { "static mut" } else { "static" };
+        consts.chain(self.statics.iter().map(move |global| (keyword(global), global)))
+    }
+
+    /// The outermost expression of a body.
+    fn value(&self, body: &Body, names: &Interner) -> String {
+        let mut out = String::new();
+        let locals = local_names(body, names);
+        Printer { program: self, body, names, locals, indent: 0, out: &mut out }.expr(body.root, 0);
+        out
+    }
+
+    fn length(&self, len: Length, names: &Interner) -> String {
+        match len {
+            Length::Known(len) => len.to_string(),
+            Length::Calculated(id) => self.value(&self.lengths[id], names),
+        }
+    }
+
     /// A type as it is written in the source.
     fn type_name(&self, id: TypeRefId, names: &Interner) -> String {
         match &self.types[id].kind {
@@ -113,7 +136,9 @@ impl Program {
             TypeRefKind::Slice { mutable, of } => {
                 format!("*{}[{}]", if *mutable { "" } else { "const " }, self.type_name(*of, names))
             }
-            TypeRefKind::Array { of, len } => format!("[{}; {len}]", self.type_name(*of, names)),
+            TypeRefKind::Array { of, len } => {
+                format!("[{}; {}]", self.type_name(*of, names), self.length(*len, names))
+            }
             TypeRefKind::Error => "error".into(),
         }
     }
@@ -168,6 +193,8 @@ impl Printer<'_> {
             ExprKind::Str(text) => self.quoted("", *text),
             ExprKind::CStr(text) => self.quoted("c", *text),
             ExprKind::Local(id) => self.local(*id),
+            ExprKind::Const(id) => self.text(self.names.get(self.program.consts[*id].name.name)),
+            ExprKind::Static(id) => self.text(self.names.get(self.program.statics[*id].name.name)),
             ExprKind::Fn(id) => {
                 let name = self.program.function_name(&self.program.fns[*id], self.names);
                 self.text(&name);
@@ -193,6 +220,7 @@ impl Printer<'_> {
             ExprKind::Repeat { value, len } => {
                 self.text("[");
                 self.expr(*value, 0);
+                let len = self.program.length(*len, self.names);
                 self.text(&format!("; {len}]"));
             }
             ExprKind::Field { base, name } => {
@@ -533,6 +561,8 @@ fn precedence(kind: &ExprKind) -> u8 {
         | ExprKind::Str(_)
         | ExprKind::CStr(_)
         | ExprKind::Local(_)
+        | ExprKind::Const(_)
+        | ExprKind::Static(_)
         | ExprKind::Fn(_)
         | ExprKind::TypeMember { .. }
         | ExprKind::Construct { .. }

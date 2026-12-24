@@ -9,10 +9,12 @@ basic forms. It is still a tree and still close to the source, which suits type 
 
 | Type | What it is |
 |---|---|
-| `Program` | Every function, struct and enum, indexed by `FnId` and `AdtId`, and which function is `main`. |
+| `Program` | Every function, struct, enum, constant and global variable, indexed by its id, and which function is `main`. |
+| `Global` | A constant or a global variable, with its type and a `Body` for its value. |
+| `Length`, `LengthId` | The length of an array: a number that is written out, or the number of a `Body` in `Program::lengths` that calculates it. |
 | `Adt`, `Variant`, `Field` | A struct or an enum. A struct has one variant, which has the fields. |
 | `Function` | Name, the type it belongs to, parameters, return type and body. `extern` functions have no body. `self` is an ordinary first parameter. |
-| `Body` | One function's variables and expressions, each in its own array. |
+| `Body` | The variables and expressions of one function or one constant value, each in its own array. |
 | `Expr`, `ExprId` | An expression, and its index in the body. Expressions refer to each other by id. |
 | `Pattern` | What a value is compared with, and the variables it defines. Variants and fields are numbers already. |
 | `Arm` | A pattern, a condition or none, and the expression that runs. |
@@ -39,16 +41,16 @@ Statements are expressions too: a `let` is `ExprKind::Let` with a pattern, and a
 | `Self` | the type of the `impl` block |
 | `*const self` | a parameter called `self` with the type `*const Self` |
 | `&a[1..3]` | `Slice`, with the array and both ends. A missing end stays missing. |
-| `[0; 1000]` | `Repeat`, with the length as a number |
+| `[0; 1000]`, `[0; N * 2]` | `Repeat`, with its `Length` |
 
 It also reports mistakes that need no types:
 
 - `break` or `continue` outside the body of a loop (E0203). A `break` in the condition of a `while` belongs to
   no loop.
-- Assigning to something other than a place (E0100). A place is a variable, `*p`, `p[i]` or `a.b`.
+- Assigning to something other than a place (E0100). A place is a variable, also a global one, `*p`, `p[i]` or
+  `a.b`.
 - A `let` without a value whose name is that of a struct without fields, so that it isn't a variable (E0100).
 - A range anywhere but in `&a[1..3]` (E0100). `a[1..3]` alone would be several values without a fixed size.
-- An array length that isn't a whole number, written out (E0310).
 - A struct, a variant or a pattern for one with a field that is missing or given twice (E0314) or that doesn't exist
   (E0311), or with the wrong number of values (E0301).
 
@@ -63,10 +65,11 @@ What `a.b`, `a.b()` and `Point::new` refer to depends on types, so those stay na
 
 - Every id refers to something that exists. Fields are listed once each, and all of them, in a `Construct`.
 - Every expression has exactly one parent. The root of the body has none.
-- An `Or` pattern has at least two alternatives, and patterns compare only with literals.
+- An `Or` pattern has at least two alternatives, and patterns compare only with literals and constants.
 - `Break` and `Continue` are inside a `Loop`.
-- The left side of an assignment is a `Local`, `Deref`, `Index` or `Field`, or an `Error` that was already
+- The left side of an assignment is a `Local`, `Static`, `Deref`, `Index` or `Field`, or an `Error` that was already
   reported.
+- The body of a constant value has no parameters.
 
 Also, the branches of an `If` are blocks, except when it stands for `&&` or `||`.
 

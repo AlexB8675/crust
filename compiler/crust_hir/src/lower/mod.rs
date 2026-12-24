@@ -8,47 +8,69 @@ mod types;
 use crust_diagnostics::{Code, Diagnostic, Diagnostics};
 use crust_expand::Expanded;
 use crust_resolve::{
-    AdtId, Container, PrimitiveType, Resolution, Resolutions, Suggester, functions, primitive,
+    AdtId, Container, PrimitiveType, Resolution, Resolutions, Suggester, consts, functions, primitive,
+    statics,
 };
 use crust_source::{IdVec, Ident, Interner, Span, Symbol};
-use crust_syntax::ast::{self, FnItem, NodeId, Receiver, ReceiverKind, Stmt, TypeExpr};
+use crust_syntax::ast::{self, FnItem, GlobalItem, NodeId, Receiver, ReceiverKind, Stmt, TypeExpr};
 use rustc_hash::FxHashMap;
 
 use crate::hir::*;
 use patterns::if_let;
 use types::{Adts, TypeLowerer};
 
-/// Lowers every type and function of a file.
+/// Lowers everything that a file defines.
 pub fn lower(
     expanded: &Expanded,
     resolutions: &Resolutions,
     names: &Interner,
     out: &mut Diagnostics,
 ) -> Program {
-    let mut types = TypeLowerer { resolutions, names, refs: IdVec::new(), errors: Vec::new() };
-    let adts = Adts::lower(&expanded.file, &mut types);
-    let mut suggester = Suggester::default();
-    let mut fns = IdVec::new();
-    for (function, container) in functions(&expanded.file) {
-        let lowerer = Lowerer {
-            resolutions,
-            names,
-            out,
-            types: &mut types,
-            adts: &adts,
-            suggester: &mut suggester,
+    let file = &expanded.file;
+    let mut types = TypeLowerer { resolutions, names, refs: IdVec::new(), lengths: Vec::new() };
+    let adts = Adts::lower(file, &mut types);
+    let mut shared = Shared { resolutions, names, out, adts: &adts, suggester: Suggester::default() };
+    let fns = functions(file)
+        .map(|(function, container)| shared.lowerer(&mut types).function(function, container))
+        .collect();
+    let consts = consts(file).map(|item| shared.lowerer(&mut types).global(item)).collect();
+    let statics = statics(file).map(|item| shared.lowerer(&mut types).global(item)).collect();
+    // There can be lengths inside of lengths, so that these get more.
+    let mut lengths = IdVec::new();
+    while let Some(&length) = types.lengths.get(lengths.len()) {
+        lengths.push(shared.lowerer(&mut types).value(length));
+    }
+    Program { fns, adts: adts.all, consts, statics, lengths, types: types.refs, main: resolutions.main }
+}
+
+/// What lowering each function and each constant needs.
+struct Shared<'a> {
+    resolutions: &'a Resolutions,
+    names: &'a Interner,
+    out: &'a mut Diagnostics,
+    adts: &'a Adts,
+    suggester: Suggester,
+}
+
+impl Shared<'_> {
+    fn lowerer<'a, 'p>(&'a mut self, types: &'a mut TypeLowerer<'p>) -> Lowerer<'a, 'p> {
+        Lowerer {
+            resolutions: self.resolutions,
+            names: self.names,
+            out: self.out,
+            types,
+            adts: self.adts,
+            suggester: &mut self.suggester,
             locals: IdVec::new(),
             exprs: IdVec::new(),
             local_ids: FxHashMap::default(),
             in_loop: false,
-        };
-        fns.push(lowerer.function(function, container));
+            has_foreign_variable: false,
+        }
     }
-    types.errors.drain(..).for_each(|error| out.push(error));
-    Program { fns, adts: adts.all, types: types.refs, main: resolutions.main }
 }
 
-/// Lowers one function.
+/// Lowers one function, or the value of a constant.
 struct Lowerer<'a, 'p> {
     resolutions: &'a Resolutions,
     names: &'a Interner,
@@ -61,10 +83,12 @@ struct Lowerer<'a, 'p> {
     /// The local that each parameter and each variable in a pattern became.
     local_ids: FxHashMap<NodeId, LocalId>,
     in_loop: bool,
+    /// Whether the length of an array has used a variable of the function around it. This is reported once.
+    has_foreign_variable: bool,
 }
 
-impl Lowerer<'_, '_> {
-    fn function(mut self, function: &FnItem, container: Container) -> Function {
+impl<'p> Lowerer<'_, 'p> {
+    fn function(mut self, function: &'p FnItem, container: Container<'p>) -> Function {
         let owner = match container {
             Container::Impl(block) => match block.ty {
                 TypeExpr::Name { id, .. } => self.types.adt(id),
@@ -98,6 +122,17 @@ impl Lowerer<'_, '_> {
         }
     }
 
+    fn global(self, item: &'p GlobalItem) -> Global {
+        let ty = self.types.ty(&item.ty);
+        Global { name: item.name, mutable: item.mutable, ty, body: self.value(&item.value) }
+    }
+
+    /// Lowers the value of a constant, or the length of an array.
+    fn value(mut self, value: &'p ast::Expr) -> Body {
+        let root = self.expr(value);
+        Body { locals: self.locals, exprs: self.exprs, root }
+    }
+
     /// The type of `self`, `*self` or `*const self`.
     fn receiver_type(&mut self, receiver: Receiver, owner: Option<AdtId>) -> TypeRefId {
         let span = receiver.span;
@@ -125,13 +160,13 @@ impl Lowerer<'_, '_> {
         suffix.and_then(|suffix| primitive(self.names.get(suffix)))
     }
 
-    fn block(&mut self, block: &ast::Block) -> ExprId {
+    fn block(&mut self, block: &'p ast::Block) -> ExprId {
         let stmts = block.stmts.iter().map(|stmt| self.stmt(stmt)).collect();
         let tail = block.tail.as_ref().map(|tail| self.expr(tail));
         self.push(ExprKind::Block { stmts, tail }, block.span)
     }
 
-    fn stmt(&mut self, stmt: &Stmt) -> ExprId {
+    fn stmt(&mut self, stmt: &'p Stmt) -> ExprId {
         match stmt {
             Stmt::Expr(expr) => self.expr(expr),
             Stmt::Let { pattern, ty, init, span } => {
@@ -139,16 +174,15 @@ impl Lowerer<'_, '_> {
                 let init = init.as_ref().map(|init| self.expr(init));
                 let ty = ty.as_ref().map(|ty| self.types.ty(ty));
                 let mut pattern = self.pattern(pattern);
-                if init.is_none() && matches!(pattern.kind, PatternKind::Adt { .. }) {
-                    self.let_without_value(pattern.span);
-                    pattern.kind = PatternKind::Error(Vec::new());
+                if init.is_none() {
+                    self.check_is_variable(&mut pattern);
                 }
                 self.push(ExprKind::Let { pattern, ty, init }, *span)
             }
         }
     }
 
-    fn expr(&mut self, expr: &ast::Expr) -> ExprId {
+    fn expr(&mut self, expr: &'p ast::Expr) -> ExprId {
         let kind = match &expr.kind {
             ast::ExprKind::Int { value, suffix } => match self.suffix(*suffix) {
                 Some(ty) if ty.is_float() => {
@@ -168,11 +202,7 @@ impl Lowerer<'_, '_> {
             ast::ExprKind::Tuple(values) => ExprKind::Tuple(self.exprs(values)),
             ast::ExprKind::Array(values) => ExprKind::Array(self.exprs(values)),
             ast::ExprKind::Repeat { value, len } => {
-                let value = self.expr(value);
-                match self.types.length(len) {
-                    Some(len) => ExprKind::Repeat { value, len },
-                    None => self.broken(vec![value], expr.span),
-                }
+                ExprKind::Repeat { value: self.expr(value), len: self.types.length(len) }
             }
             ast::ExprKind::Range { from, to, .. } => {
                 self.misplaced_range([from, to].into_iter().flatten().map(|end| &**end), expr.span)
@@ -273,11 +303,11 @@ impl Lowerer<'_, '_> {
         self.push(kind, expr.span)
     }
 
-    fn exprs(&mut self, exprs: &[ast::Expr]) -> Vec<ExprId> {
+    fn exprs(&mut self, exprs: &'p [ast::Expr]) -> Vec<ExprId> {
         exprs.iter().map(|expr| self.expr(expr)).collect()
     }
 
-    fn path(&mut self, node: NodeId, path: &ast::Path, span: Span) -> ExprKind {
+    fn path(&mut self, node: NodeId, path: &'p ast::Path, span: Span) -> ExprKind {
         if let Some(variant) = self.known_variant(node, path) {
             return self.variant_alone(variant, span);
         }
@@ -288,7 +318,17 @@ impl Lowerer<'_, '_> {
             _ => return ExprKind::Error,
         }
         match self.resolutions.names[&node] {
-            Resolution::Local(local) => ExprKind::Local(self.local_ids[&local]),
+            Resolution::Local(local) => match self.local_ids.get(&local) {
+                Some(local) => ExprKind::Local(*local),
+                None => {
+                    if !std::mem::replace(&mut self.has_foreign_variable, true) {
+                        self.variable_as_constant(path.name);
+                    }
+                    ExprKind::Error
+                }
+            },
+            Resolution::Const(id) => ExprKind::Const(id),
+            Resolution::Static(id) => ExprKind::Static(id),
             Resolution::Fn(id) => ExprKind::Fn(id),
             Resolution::Adt(id) => {
                 self.enum_alone(id, "value", span);
@@ -299,7 +339,7 @@ impl Lowerer<'_, '_> {
     }
 
     /// Lowers what stands after `else`. An `else if` gets a block around it, so branches are always blocks.
-    fn else_branch(&mut self, otherwise: &ast::Expr) -> ExprId {
+    fn else_branch(&mut self, otherwise: &'p ast::Expr) -> ExprId {
         let branch = self.expr(otherwise);
         if matches!(otherwise.kind, ast::ExprKind::Block(_)) {
             return branch;
@@ -308,27 +348,28 @@ impl Lowerer<'_, '_> {
     }
 
     /// Lowers the left side of an assignment.
-    fn place(&mut self, place: &ast::Expr) -> ExprId {
+    fn place(&mut self, place: &'p ast::Expr) -> ExprId {
         use ast::ExprKind::*;
         let mut id = None;
+        let mut help = "only variables and what pointers point to can change";
         if matches!(place.kind, Path(_) | Deref(_) | Index { .. } | Field { .. } | Error) {
             let place = self.expr(place);
             if self.exprs[place].kind.is_place() {
                 return place;
             }
             // Only names get here, and nothing is inside them.
-            self.exprs[place].kind = ExprKind::Error;
+            let kind = std::mem::replace(&mut self.exprs[place].kind, ExprKind::Error);
+            if matches!(kind, ExprKind::Const(_)) {
+                help = "a constant can't change; write `static mut` for a global variable";
+            }
             id = Some(place);
         }
-        self.out.push(
-            Diagnostic::error(Code::E0100, place.span, "this can't be assigned to")
-                .help("only variables and what pointers point to can change"),
-        );
+        self.out.push(Diagnostic::error(Code::E0100, place.span, "this can't be assigned to").help(help));
         id.unwrap_or_else(|| self.push(ExprKind::Error, place.span))
     }
 
     /// Lowers the condition of a `while`, which isn't in the loop yet, and then what `body` does, which is.
-    fn loop_parts<T>(&mut self, cond: &ast::Expr, body: impl FnOnce(&mut Self) -> T) -> (ExprId, T) {
+    fn loop_parts<T>(&mut self, cond: &'p ast::Expr, body: impl FnOnce(&mut Self) -> T) -> (ExprId, T) {
         let in_loop = std::mem::replace(&mut self.in_loop, false);
         let cond = self.expr(cond);
         self.in_loop = true;

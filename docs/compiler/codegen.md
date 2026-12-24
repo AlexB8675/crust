@@ -13,6 +13,7 @@ uses LLVM.
 | `function.rs` | The body of one function. |
 | `calls.rs` | How functions get their arguments and return their results. |
 | `memory.rs` | Reading and writing places, and addresses. |
+| `constants.rs` | The content of constants and global variables. |
 | `runtime.rs` | The functions `crust_rt.…`, and the C function `main` where the program starts. What depends on the operating system is only here. |
 | `llvm.rs` | A small layer over LLVM's C interface. It is the only file with `unsafe` code. |
 | `build.rs` | Finds LLVM: in `CRUST_LLVM_DIR`, or else through the `PATH` folder that holds `LLVM-C.dll`. |
@@ -29,6 +30,7 @@ uses LLVM.
 | `switch` | `switch` |
 | `str`, slices | Two values: a `ptr` and an `i64`. |
 | `"text"`, `c"text"` | The address of a constant, and the length. Only the second ends with a zero byte. |
+| `&COUNT`, for a global | `@crust.COUNT` |
 | `[x; n]` | `llvm.memset` if all bytes are the same, as in `[0; 1000]`. Otherwise a loop. |
 | `text_equal(a, b)` | `crust_rt.text_equal`, which compares the lengths and then calls C's `memcmp`. |
 | Block | A block with the same name. A block `start` before them reserves the slots. |
@@ -54,6 +56,17 @@ uses LLVM.
 A temporary value that is passed in memory isn't copied, since nothing else uses it. Copies for arguments get
 lifetime markers, so that they can share their place on the stack. Assignments of values in memory use `memmove`,
 because in `*p = *q` both can be the same. LLVM replaces it where it sees that they can't.
+
+**Constants and global variables.** `constants.rs` writes every value into a list of bytes, at the places that the
+layout says, and remembers where addresses belong. LLVM gets a packed struct of the bytes and the addresses in
+between, such as `<{ ptr @crust.TABLE, [8 x i8] c"\03…" }>` for a slice. Numbers keep their LLVM type, and memory
+full of zeros is `zeroinitializer`, which takes no space in the file.
+
+| Crust | LLVM |
+|---|---|
+| `static mut` | `internal global` |
+| `static` | `internal constant`, which is read-only memory |
+| `const` that is in memory | `private unnamed_addr constant`, so that equal ones can be the same |
 
 **Addresses.** Only where a program reads or writes memory is LLVM told that it exists (`inbounds`). The address
 `&p.x` alone promises nothing about `p`, which may dangle.
@@ -111,7 +124,8 @@ has AVX2. Other names are refused here, because LLVM would end the compiler.
 
 ## Cost
 
-Generating IR is one walk over the MIR. Nearly all the time of a build is spent inside LLVM.
+Generating IR is one walk over the MIR and over the bytes of all globals. Nearly all the time of a build is spent
+inside LLVM.
 
 ## Example
 

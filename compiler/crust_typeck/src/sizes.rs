@@ -1,17 +1,26 @@
 //! Reports types that are too large.
 
 use crust_diagnostics::{Code, Diagnostic, Diagnostics};
-use crust_hir::{ExprKind, PatternKind, Program};
+use crust_hir::{Body, ExprKind, PatternKind, Program};
 use crust_source::{Interner, Span};
 use rustc_hash::FxHashSet;
 
-use crate::check::Typed;
+use crate::check::{BodyTypes, Typed};
+use crate::constants::CheckedBody;
 use crate::layout::MAX_SIZE;
 use crate::types::{Type, TypeId};
 
 /// Reports every type that is too large, once each, where it is first used. A type that is only too large
 /// because of another one inside it isn't reported.
-pub(crate) fn check_sizes(program: &Program, typed: &Typed, names: &Interner, out: &mut Diagnostics) {
+///
+/// `values` are those of constants and global variables, and the lengths of arrays.
+pub(crate) fn check_sizes(
+    program: &Program,
+    typed: &Typed,
+    values: &[CheckedBody],
+    names: &Interner,
+    out: &mut Diagnostics,
+) {
     // This is the case for nearly every program, and needs no walk through all of it.
     if !typed.layouts.any_too_large() {
         return;
@@ -29,6 +38,13 @@ pub(crate) fn check_sizes(program: &Program, typed: &Typed, names: &Interner, ou
         if typed.layouts.is_too_large(whole) && !is_field_too_large {
             checker.report(whole, adt.name.span);
         }
+    }
+    let consts = program.consts.iter().zip(typed.consts.iter());
+    for (global, known) in consts.chain(program.statics.iter().zip(typed.statics.iter())) {
+        checker.find(known.ty, program.type_span(global.ty));
+    }
+    for (body, types) in values {
+        checker.exprs(body, types);
     }
     for (id, function) in program.fns.iter_enumerated() {
         let signature = &typed.signatures[id];
@@ -49,12 +65,7 @@ pub(crate) fn check_sizes(program: &Program, typed: &Typed, names: &Interner, ou
         for (id, local) in body.locals.iter_enumerated() {
             checker.find(types.locals[id], local.name.span);
         }
-        for (id, expr) in body.exprs.iter_enumerated() {
-            checker.find(types.exprs[id], expr.span);
-            if let Some(pointer) = types.array_pointers.get(&id) {
-                checker.find(*pointer, expr.span);
-            }
-        }
+        checker.exprs(body, types);
     }
 }
 
@@ -67,6 +78,15 @@ struct Checker<'a> {
 }
 
 impl Checker<'_> {
+    fn exprs(&mut self, body: &Body, types: &BodyTypes) {
+        for (id, expr) in body.exprs.iter_enumerated() {
+            self.find(types.exprs[id], expr.span);
+            if let Some(pointer) = types.array_pointers.get(&id) {
+                self.find(*pointer, expr.span);
+            }
+        }
+    }
+
     /// Finds a type that is too large in the one used here, also behind a pointer. Structs are reported where
     /// they are defined.
     fn find(&mut self, ty: TypeId, at: Span) {

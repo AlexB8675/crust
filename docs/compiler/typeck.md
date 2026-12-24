@@ -3,7 +3,8 @@
 ## Purpose
 
 Finds the type of every expression and variable, and checks that they fit together. Function signatures
-are always written out, so each body is checked on its own.
+are always written out, so each body is checked on its own. It also calculates everything that has to be known while
+the program is compiled: constants, the first values of global variables, and the lengths of arrays.
 
 ## Data structures
 
@@ -18,6 +19,9 @@ are always written out, so each body is checked on its own.
 | `Pattern` | A checked pattern: pointers that it follows by itself are written out, numbers have their value, and names that aren't needed any more are gone. |
 | `Coverage` | What the search over the arms of a `match` found: a value that is missing, and which patterns some value gets to. |
 | `Layout`, `Layouts` | The size and alignment of every type, where its fields are, and how its values are passed around. |
+| `ConstValue` | A value that is known while the program is compiled. Arrays and structs share their parts, so copying one is quick, and `[0; 1000000]` is stored as one number. |
+| `Address`, `Step` | The address of a global variable or of a part of it. Every step has the type it starts from, because `as` can change the type of the pointer. |
+| `Global` | The type and the value of a constant or a global variable, and the type of its address. |
 | `Tag` | What tells the variants of an enum apart: a number, or a pointer that can be null. |
 | `Typed` | The result: all types, all signatures, and the types of each body. |
 | `Inference` | The variables that stand for types that aren't known yet, and what is known about each. |
@@ -32,7 +36,7 @@ are always written out, so each body is checked on its own.
 
 ## Invariants
 
-- Without errors, every expression and variable has a type other than `Error`.
+- Without errors, every expression and variable has a type other than `Error`, and every constant has a value.
 - An expression has the type `Never` exactly when nothing after it can run.
 - `Error` never appears without an error having been reported.
 - Without errors, the arms of every `match` cover all values, and the pattern of every `let` fits all of them.
@@ -66,6 +70,18 @@ the end of the function, it becomes an `isize`. This happens before all other op
 **Types that contain themselves** would never end. A depth-first search over the fields of structs and enums finds
 them (E0312). It doesn't look behind pointers, which always have the same size. The search also gives the order in
 which layouts are worked out: each type after those inside it.
+
+**Constants** can use others that come later, and they depend on types in both directions: `[u8; N]` needs the value
+of `N`, and `const P: Point = …;` needs the fields of `Point`. So `order.rs` sorts all constants, types of global
+variables, structs, enums and lengths with a depth-first search, and `constants.rs` works them out one after the
+other. Whatever needs itself is E0310. The values of global variables come last. They can contain each other's
+addresses, and for that only the types matter.
+
+`evaluate.rs` calculates one value from its checked expressions. It uses 128-bit numbers and checks that each result
+fits, so it finds the same mistakes as a program with all checks (`calculate.rs` has the arithmetic). Of an `if`,
+`&&` or `||` with a known condition, it only looks at the part that runs. The same walk goes over every function, to
+report calculations with known numbers that always fail (E0319). `tests/constants.rs` of the driver compares the
+evaluator with programs, for thousands of random calculations.
 
 **Coverage** is the algorithm from "Warnings for pattern matching" (Maranget, 2007), in `coverage.rs`. Every arm is a
 row of tests on parts of the value. The first test of the first row splits the values into classes, such as one for
@@ -122,7 +138,8 @@ allowed, and whether a number fits. They are collected during the walk and check
   `**const T`, because someone could store a `*const T` through it and then change what that points to. If the
   two branches of an `if` differ only in this, the result is `*const T`. `convert.rs` has these rules.
 - **Keeping the address of a temporary value** is E0316: in a `let`, an assignment or a returned value, also
-  through the last expression of a block, the branches of an `if`, conversions, and `+` and `-`.
+  through the last expression of a block, the branches of an `if`, conversions, and `+` and `-`. Each use of a
+  constant is such a value.
 - **A variable without a type yet** gets the type of the whole value assigned to it, not that of the first
   branch of an `if`. A suggestion in an error never decides a type: `could_unify` only tries.
 
@@ -160,7 +177,8 @@ allowed, and whether a number fits. They are collected during the walk and check
 - **Any pattern but a name also fits a pointer** to such a value, however many pointers there are. Names inside it are
   then pointers to the parts, with `const` if the last pointer on the way has it. On a value, names are copies:
   `match v` never changes `v`, and `match &v` can.
-- **`&name`** fits a pointer and copies what it leads to: `Point { x: &x, .. }` on a pointer gives a copy of the field.
+- **`&name`** fits a pointer and copies what it leads to: `Point { x: &x, .. }` on a pointer gives a copy of the
+  field.
 - **Literals** need exactly the type of the value. A whole number doesn't fit an `f64`, as everywhere else. `0.0` also
   fits `-0.0`, and no number fits NaN. Floats and text have no ranges.
 - **A `match`** must cover every value (E0313). An arm with an `if` doesn't count. A pointer is never null, so it
@@ -168,6 +186,19 @@ allowed, and whether a number fits. They are collected during the walk and check
 - **A `let`** needs a pattern that always fits. `if let` and `while let` don't, and get no warning if it does.
 - **A pattern that is never reached** is W0001, and so is a range such as `9..=1` with no value in it.
 - **The type of a `match`** is that of its arms, found like the one of an `if`.
+
+### Constants
+
+- **A constant value** can have literals, operators, `as`, other constants, `if`, structs, enums, tuples, arrays,
+  their fields and values, `len()`, and the addresses of global variables. Everything else is E0310: calling a
+  function, a variable, reading a global variable or something through a pointer, and calculating with an address.
+- **Calculations that always fail** are E0319, in every build: a result that doesn't fit, dividing by zero, shifting
+  by too much, and an index or a part of an array that doesn't exist. Only a part that is left out because of a
+  known condition can have them.
+- **The length of an array** is a constant value with the type `usize`.
+- **In a pattern**, a constant fits the values that are equal to it. It can have fields, but no arrays, addresses or
+  NaN (E0305). A pattern with a constant counts as covering its value.
+- **`&X`** is a `*T` for a `static mut`, and a `*const T` for a `static` and for a constant.
 
 ### Layouts
 

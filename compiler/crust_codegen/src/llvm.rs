@@ -47,6 +47,16 @@ pub struct Function {
     ty: LLVMTypeRef,
 }
 
+/// What memory that lives as long as the program is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum GlobalKind {
+    Variable,
+    /// Never changes.
+    ReadOnly,
+    /// Never changes, and equal ones can be the same.
+    Constant,
+}
+
 /// What an attribute belongs to.
 #[derive(Clone, Copy)]
 pub enum AttributePlace {
@@ -201,6 +211,15 @@ impl Session {
         Type(unsafe { LLVMStructTypeInContext(self.context, [first.0, second.0].as_mut_ptr(), 2, 0) })
     }
 
+    /// These types one after the other, without space between them.
+    pub fn packed_type(&self, parts: &[Type]) -> Type {
+        // SAFETY: `Type` has the layout of an LLVM type, and LLVM only reads the list.
+        Type(unsafe {
+            let start = parts.as_ptr().cast::<LLVMTypeRef>().cast_mut();
+            LLVMStructTypeInContext(self.context, start, parts.len() as u32, 1)
+        })
+    }
+
     pub fn type_of(&self, value: Value) -> Type {
         // SAFETY: the value belongs to this session.
         Type(unsafe { LLVMTypeOf(value.0) })
@@ -222,19 +241,58 @@ impl Session {
         Value(unsafe { LLVMConstNull(self.pointer_type().0) })
     }
 
-    /// The address of a constant text. It doesn't end with a zero byte.
-    pub fn text(&self, text: &str) -> Value {
-        // SAFETY: LLVM copies the text, and the new constant belongs to the module.
+    /// A constant with these bytes, whose type is that of [`bytes_type`](Self::bytes_type).
+    pub fn bytes(&self, bytes: &[u8]) -> Value {
+        // SAFETY: LLVM copies the bytes.
+        Value(unsafe { LLVMConstStringInContext2(self.context, bytes.as_ptr().cast(), bytes.len(), 1) })
+    }
+
+    /// Like `bytes`, for this many zeros.
+    pub fn zeros(&self, size: u64) -> Value {
+        // SAFETY: the type belongs to this session.
+        Value(unsafe { LLVMConstNull(self.bytes_type(size).0) })
+    }
+
+    /// Constants one after the other. The type is that of [`packed_type`](Self::packed_type).
+    pub fn packed(&self, parts: &[Value]) -> Value {
+        // SAFETY: `Value` has the layout of an LLVM value, and LLVM only reads the list.
+        Value(unsafe {
+            let start = parts.as_ptr().cast::<LLVMValueRef>().cast_mut();
+            LLVMConstStructInContext(self.context, start, parts.len() as u32, 1)
+        })
+    }
+
+    /// Reserves memory that only this program uses, as long as it runs. What is in it when the program starts must
+    /// follow with [`set_global`](Self::set_global).
+    pub fn new_global(&self, name: &str, ty: Type, align: u64, kind: GlobalKind) -> Value {
+        let name = c_string(name);
+        // SAFETY: the type belongs to this session, `align` is a power of two, and LLVM copies the name.
         unsafe {
-            let content = LLVMConstStringInContext2(self.context, text.as_ptr().cast(), text.len(), 1);
-            let global = LLVMAddGlobal(self.module, LLVMTypeOf(content), NO_NAME);
-            LLVMSetInitializer(global, content);
-            LLVMSetGlobalConstant(global, 1);
-            LLVMSetLinkage(global, LLVMLinkage::LLVMPrivateLinkage);
-            LLVMSetUnnamedAddress(global, LLVMUnnamedAddr::LLVMGlobalUnnamedAddr);
-            LLVMSetAlignment(global, 1);
+            let global = LLVMAddGlobal(self.module, ty.0, name.as_ptr());
+            LLVMSetGlobalConstant(global, (kind != GlobalKind::Variable).into());
+            LLVMSetAlignment(global, align as u32);
+            if kind == GlobalKind::Constant {
+                LLVMSetLinkage(global, LLVMLinkage::LLVMPrivateLinkage);
+                LLVMSetUnnamedAddress(global, LLVMUnnamedAddr::LLVMGlobalUnnamedAddr);
+            } else {
+                LLVMSetLinkage(global, LLVMLinkage::LLVMInternalLinkage);
+            }
             Value(global)
         }
+    }
+
+    /// Sets the content of memory from `new_global`. It must be a constant with the type of that memory.
+    pub fn set_global(&self, global: Value, content: Value) {
+        // SAFETY: both values belong to this session.
+        unsafe { LLVMSetInitializer(global.0, content.0) };
+    }
+
+    /// The address of a constant text. It doesn't end with a zero byte.
+    pub fn text(&self, text: &str) -> Value {
+        let content = self.bytes(text.as_bytes());
+        let global = self.new_global("", self.type_of(content), 1, GlobalKind::Constant);
+        self.set_global(global, content);
+        global
     }
 
     // Functions
@@ -441,7 +499,7 @@ impl Session {
     }
 
     /// The address of a part, this many bytes after the start of the whole. `exists` promises that the pointer
-    /// leads to a whole value.
+    /// leads to a whole value. For the address of a global, the result is a constant.
     pub fn part(&self, pointer: Value, offset: u64, exists: bool) -> Value {
         if offset == 0 {
             return pointer;

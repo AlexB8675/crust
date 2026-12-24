@@ -12,9 +12,13 @@ pub fn verify(program: &Program) -> Result<(), String> {
             TypeRefKind::Tuple(parts) if parts.is_empty() => {
                 return Err(format!("type {} is a tuple without values", id.index()));
             }
-            TypeRefKind::Pointer { to: part, .. }
-            | TypeRefKind::Slice { of: part, .. }
-            | TypeRefKind::Array { of: part, .. } => std::slice::from_ref(part),
+            TypeRefKind::Array { of, len } => {
+                length_exists(program, *len)?;
+                std::slice::from_ref(of)
+            }
+            TypeRefKind::Pointer { to: part, .. } | TypeRefKind::Slice { of: part, .. } => {
+                std::slice::from_ref(part)
+            }
             TypeRefKind::Tuple(parts) => parts,
             TypeRefKind::Adt(adt) => {
                 adt_exists(program, *adt)?;
@@ -47,11 +51,31 @@ pub fn verify(program: &Program) -> Result<(), String> {
         for ty in params.chain(&function.ret) {
             type_exists(program, *ty).map_err(in_function)?;
         }
-        let Some(body) = &function.body else { continue };
-        let mut verifier = Verifier { program, body, has_parent: vec![false; body.exprs.len()] };
-        verifier.body().map_err(in_function)?;
+        function.body.as_ref().map_or(Ok(()), |body| verify_body(program, body)).map_err(in_function)?;
+    }
+    let consts = program.consts.iter_enumerated().map(|(id, global)| ("constant", id.index(), global));
+    let statics = program.statics.iter_enumerated().map(|(id, global)| ("static", id.index(), global));
+    for (what, id, global) in consts.chain(statics) {
+        let result = type_exists(program, global.ty).and_then(|()| verify_body(program, &global.body));
+        result.map_err(|problem| format!("{what} {id}: {problem}"))?;
+    }
+    for (id, body) in program.lengths.iter_enumerated() {
+        verify_body(program, body).map_err(|problem| format!("length {}: {problem}", id.index()))?;
     }
     Ok(())
+}
+
+fn verify_body(program: &Program, body: &Body) -> Result<(), String> {
+    Verifier { program, body, has_parent: vec![false; body.exprs.len()] }.body()
+}
+
+fn length_exists(program: &Program, len: Length) -> Result<(), String> {
+    match len {
+        Length::Calculated(id) if id.index() >= program.lengths.len() => {
+            Err(format!("uses length {}, which doesn't exist", id.index()))
+        }
+        _ => Ok(()),
+    }
 }
 
 fn type_exists(program: &Program, ty: TypeRefId) -> Result<(), String> {
@@ -155,7 +179,10 @@ impl Verifier<'_> {
             Some(Unary { op: UnaryOp::Neg, operand }) => {
                 matches!(kind(*operand), Some(Int { .. } | Float { .. }))
             }
-            found => matches!(found, Some(Int { .. } | Float { .. } | Bool(_) | Char(_) | Str(_)) | None),
+            found => matches!(
+                found,
+                Some(Int { .. } | Float { .. } | Bool(_) | Char(_) | Str(_) | Const(_) | Error) | None
+            ),
         };
         match is_literal {
             true => Ok(()),
@@ -186,8 +213,15 @@ impl Verifier<'_> {
             }
             ExprKind::Cast { ty, .. } | ExprKind::TypeMember { ty, .. } => type_exists(self.program, *ty),
             ExprKind::Construct { adt, variant, fields } => self.construct(*adt, *variant, fields),
+            ExprKind::Repeat { len, .. } => length_exists(self.program, *len),
             ExprKind::Fn(id) if id.index() >= self.program.fns.len() => {
                 Err(format!("uses function {}, which doesn't exist", id.index()))
+            }
+            ExprKind::Const(id) if id.index() >= self.program.consts.len() => {
+                Err(format!("uses constant {}, which doesn't exist", id.index()))
+            }
+            ExprKind::Static(id) if id.index() >= self.program.statics.len() => {
+                Err(format!("uses static {}, which doesn't exist", id.index()))
             }
             ExprKind::Break | ExprKind::Continue if !in_loop => {
                 Err("leaves or repeats a loop outside a loop".into())

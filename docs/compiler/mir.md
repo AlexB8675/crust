@@ -2,14 +2,15 @@
 
 ## Purpose
 
-Every function as simple steps in blocks that jump to each other. There are no nested expressions, and
-every check that can fail is written out. Analyses that follow the flow of a program run here, and it is
-what code generation reads.
+Every function as simple steps in blocks that jump to each other, and the value of every constant and global
+variable. There are no nested expressions, and every check that can fail is written out. Analyses that follow the
+flow of a program run here, and it is what code generation reads.
 
 ## Data structures
 
 | Type | What it is |
 |---|---|
+| `Global`, `GlobalId` | A constant or a global variable, with its type and its value as a `ConstValue`. |
 | `Body` | The slots and blocks of one function. |
 | `Slot` | The memory for one value. `_0` is the return value, then come the parameters, the variables and the temporaries. |
 | `Block` | Statements that run in order, and a terminator. `bb0` is where the function starts. |
@@ -25,7 +26,8 @@ what code generation reads.
 
 `verify` checks these after `build` and after `simplify`, in debug builds of the compiler and in every test:
 
-- Every slot, block and function that is mentioned exists.
+- Every slot, block, function and global that is mentioned exists.
+- The value of every global fits its type.
 - `_0` and the parameters have the types in the signature.
 - Every step of a place fits the type it starts from: only pointers are followed, and only to fields and values that
   exist. An `Index` is a `usize`.
@@ -68,6 +70,21 @@ always comes before them.
 | `&x` | `&_1` |
 | `&*p` | `_1`: it is `p` again |
 | `&(a + b)` | `&_3`, where `_3` is a temporary slot with the value |
+
+### Constants and global variables
+
+| Source | MIR |
+|---|---|
+| `N`, for `const N: i32 = 5;` | `5_i32` |
+| `LIST[i]`, for `const LIST: [i32; 3] = …;` | `_2 = &LIST`, then the place `(*_2)[_1]` |
+| `COUNT += 1`, for `static mut COUNT: i32` | `_1 = &COUNT`, `(*_1) = (*_1) + 1_i32` |
+
+A constant that is a number, a `bool`, a `char` or a text is an operand like a literal, so an `if DEBUG` with
+`const DEBUG: bool = false;` builds nothing. All others are in memory once, and so is every global variable.
+`Rvalue::AddressOfGlobal` gives the address, and from there on it is like any other pointer. This way, nothing else in
+the MIR has to know about globals: what is reached through a pointer can change with every call and every assignment.
+
+A method with `*self` changes a copy of a constant.
 
 ### Structs, tuples and methods
 

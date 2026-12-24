@@ -1,0 +1,26 @@
+// Calculations that always fail are found before the program runs, wherever they are.
+
+const LARGEST: u8 = 255;
+const NEXT: u8 = LARGEST + 1;
+const SHIFTED: i32 = 1 << 40;
+const ZERO: i32 = 0;
+const LIST: [i32; 3] = [1, 2, 3];
+const OUTSIDE: i32 = LIST[3];
+static PART: *const [i32] = &TABLE[2..5];
+static TABLE: [i32; 4] = [0; 4];
+
+fn f(n: i32, list: [i32; 2]) -> i32 {
+    n / ZERO;
+    n % 0;
+    -2147483648 / -1;
+    -(-2147483648);
+    n << 32;
+    1u8 >> 8;
+    list[2];
+    LIST[LIST.len()];
+    &list[1..0];
+    // This part never runs.
+    if LARGEST == 0 { 1 / ZERO } else { 1 }
+}
+
+fn main() { }

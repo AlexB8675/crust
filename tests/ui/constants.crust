@@ -1,0 +1,48 @@
+// Constants, global variables and lengths that can't be worked out, or that are used in a wrong way.
+
+struct Point { x: i32, y: i32 }
+
+fn make() -> Point { Point { x: 1, y: 2 } }
+
+const ORIGIN: Point = make();
+const COUNT: i32 = 5;
+const NAMES: [str; COUNT] = [""; COUNT];
+const FIRST: usize = SECOND + 1;
+const SECOND: usize = FIRST - 1;
+static LIMIT: i32 = 10;
+static mut TOTAL: i32 = LIMIT;
+static WRONG: u8 = "a";
+const PART: i32 = { let x = 1; x };
+const NO_TYPE = 3;
+static mut NO_VALUE: i32;
+
+struct Grid { cells: [u8; Grid_SIZE] }
+
+fn lengths(n: usize) {
+    let a: [i32; n];
+    let b: [i32; LIMIT];
+    let c = [0; make().x];
+}
+
+fn change(p: *i32) { }
+
+fn f(n: i32) -> i32 {
+    COUNT = 6;
+    COUNT += 1;
+    LIMIT = 11;
+    change(&LIMIT);
+    let COUNT = 7;
+    match n {
+        LIMIT => 1,
+        COUNT => 2,
+        5 => 3,
+        _ => 4,
+    }
+}
+
+fn g() {
+    const INSIDE: i32 = 1;
+    let kept = &COUNT;
+}
+
+fn main() { }

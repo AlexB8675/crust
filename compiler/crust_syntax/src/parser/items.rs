@@ -1,11 +1,13 @@
-//! Functions, structs, enums, and the blocks that functions can be in.
+//! Functions, structs, enums, constants, global variables, and the blocks that functions can be in.
+
+use rustc_hash::FxHashSet;
 
 use super::Parser;
 use super::recovery::{closing, ends_statements};
 use super::types::starts_type;
 use crate::ast::{
-    Block, EnumItem, ExternBlock, FieldItem, FnItem, ImplItem, Item, Param, Receiver, ReceiverKind, Shape,
-    StructItem, TypeExpr, VariantItem,
+    Block, EnumItem, Expr, ExprKind, ExternBlock, FieldItem, FnItem, GlobalItem, ImplItem, Item, Param,
+    Receiver, ReceiverKind, Shape, StructItem, TypeExpr, VariantItem,
 };
 use crate::token::TokenKind;
 
@@ -28,9 +30,12 @@ impl Parser<'_> {
                 TokenKind::Enum => self.enumeration().map(Item::Enum),
                 TokenKind::Extern => self.extern_block().map(Item::Extern),
                 TokenKind::Impl => self.impl_block().map(Item::Impl),
+                TokenKind::Const | TokenKind::Static => self.global(),
                 _ => {
                     self.eat(TokenKind::Pub);
-                    self.unexpected("an item, such as `fn` or `struct`");
+                    let help = "write `const` for a constant, or `static mut` for a global variable";
+                    let help = self.at(TokenKind::Let).then_some(help);
+                    self.unexpected_with_help("an item, such as `fn` or `struct`", help);
                     None
                 }
             };
@@ -39,7 +44,96 @@ impl Parser<'_> {
                 Item::Error(self.span_from(start))
             }));
         }
+        self.keep_misplaced(&mut items);
         items
+    }
+
+    /// Adds the constants that were found inside functions, so that nothing complains about unknown names. Only one of
+    /// each name is needed for that.
+    fn keep_misplaced(&mut self, items: &mut Vec<Item>) {
+        let mut known = FxHashSet::default();
+        if !self.misplaced.is_empty() {
+            known.extend(items.iter().filter_map(Item::name).map(|name| name.name));
+        }
+        let misplaced = std::mem::take(&mut self.misplaced).into_iter();
+        items.extend(misplaced.filter(|item| item.name().is_some_and(|name| known.insert(name.name))));
+    }
+
+    /// Whether a constant or a global variable starts here, in the block at `open`. If the block is never closed, it
+    /// is probably meant to be outside.
+    pub(super) fn at_constant(&self, open: usize) -> bool {
+        matches!(self.peek().kind, TokenKind::Const | TokenKind::Static)
+            && matches!(self.tokens[self.position + 1].kind, TokenKind::Ident(_) | TokenKind::Mut)
+            && !self.has_error_here()
+            && self.partner(open).is_some()
+    }
+
+    /// Reads and reports a constant or a global variable inside a function.
+    pub(super) fn constant_in_block(&mut self) {
+        let help = "constants and global variables belong outside of functions";
+        self.unexpected_with_help("a statement", Some(help));
+        let item = self.global();
+        self.misplaced.extend(item);
+    }
+
+    /// Reads a constant or a global variable, or returns `None` when it has no name.
+    fn global(&mut self) -> Option<Item> {
+        let start = self.peek().span;
+        let is_pub = self.eat(TokenKind::Pub);
+        let is_static = self.advance().kind == TokenKind::Static;
+        let mut mutable = self.at(TokenKind::Mut);
+        if mutable && !is_static {
+            let help = "a constant can't change; write `static mut` for a global variable";
+            self.unexpected_with_help("a name", Some(help));
+            mutable = false;
+            self.advance();
+        } else {
+            self.eat(TokenKind::Mut);
+        }
+        if self.at(TokenKind::Fn) {
+            let help = "functions can't run while the program is compiled; write `fn` alone";
+            self.unexpected_with_help("a name", Some(help));
+            return None;
+        }
+        let name = self.name("a name")?;
+        let (what, example) = match (is_static, mutable) {
+            (true, true) => ("a global variable", "static mut N: i32 = 4;"),
+            (true, false) => ("a global variable", "static N: i32 = 4;"),
+            (false, _) => ("a constant", "const N: i32 = 4;"),
+        };
+        let ty = if self.at(TokenKind::Equal) {
+            self.unexpected_with_help("`:`", Some(&format!("write its type, as in `{example}`")));
+            TypeExpr::Error(name.span)
+        } else {
+            self.expect(TokenKind::Colon);
+            self.ty()
+        };
+        let value = if self.at(TokenKind::Semicolon) {
+            self.unexpected_with_help("`=`", Some(&format!("{what} needs a value, as in `{example}`")));
+            let span = self.advance().span;
+            Expr { id: self.node(), kind: ExprKind::Error, span }
+        } else {
+            self.expect(TokenKind::Equal);
+            self.global_value()
+        };
+        let item = GlobalItem { is_pub, mutable, name, ty, value, span: self.span_from(start) };
+        Some(if is_static { Item::Static(item) } else { Item::Const(item) })
+    }
+
+    /// Reads the value of a constant or a global variable, and the `;` after it.
+    fn global_value(&mut self) -> Expr {
+        let body = self.recovery.body.take();
+        let gave_up = std::mem::take(&mut self.recovery.gave_up);
+        let errors_before = self.recovery.count;
+        let mut value = self.expression();
+        if !std::mem::replace(&mut self.recovery.gave_up, gave_up) {
+            self.end_statement();
+        }
+        self.recovery.body = body;
+        if self.recovery.count > errors_before {
+            value.kind = ExprKind::Error;
+        }
+        value
     }
 
     /// The next token, or the one after it if that is `pub`.
@@ -106,8 +200,10 @@ impl Parser<'_> {
                 },
                 TokenKind::RightBrace | TokenKind::Eof => break,
                 _ if self.partner(open).is_none() => break,
-                _ => {
-                    self.unexpected("`fn` or `}`");
+                found => {
+                    let is_constant = matches!(found, TokenKind::Const | TokenKind::Static);
+                    let help = "constants and global variables belong outside of blocks";
+                    self.unexpected_with_help("`fn` or `}`", is_constant.then_some(help));
                     // `skip_statement` stays at a `let` that starts a line.
                     self.skip_token();
                     self.skip_statement();
@@ -274,7 +370,7 @@ impl Parser<'_> {
             self.advance();
             return self.missing_block();
         }
-        self.recovery.body = self.position;
+        self.recovery.body = Some(self.position);
         let body = self.block();
         if std::mem::take(&mut self.recovery.gave_up) {
             self.eat(TokenKind::RightBrace);

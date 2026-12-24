@@ -1,0 +1,147 @@
+// exit: 0
+
+// Constants of every kind, used as values, as patterns and as lengths. Each check that fails gives another exit code.
+
+extern "C" {
+    fn exit(code: i32);
+}
+
+fn check(holds: bool, code: i32) {
+    if !holds {
+        exit(code);
+    }
+}
+
+// These use constants that come later.
+const SECONDS: i64 = HOURS * 60 * 60;
+const HOURS: i64 = 24;
+
+const SMALLEST: i8 = -128;
+const MASK: u32 = !0 << 28 >> 4;
+const LARGEST: u64 = 18446744073709551615;
+const WRAPPED: u8 = -1i32 as u8;
+const THIRD: f32 = 1.0 / 3.0;
+const TAU: f64 = 2.0 * 3.14159;
+const CLAMPED: i32 = 1e20 as i32;
+const DEBUG: bool = SECONDS < 0 || HOURS == 25;
+const LETTER: char = 'é';
+const NAME: str = "Crust é";
+const GREETING: *const u8 = c"hi";
+const NOTHING: () = ();
+const WIDTH: usize = if DEBUG { 1 / 0 } else { NAME.len() / 2 };
+
+struct Color {
+    r: u8,
+    g: u8,
+    b: u8,
+}
+
+impl Color {
+    fn sum(*const self) -> i32 {
+        self.r as i32 + self.g as i32 + self.b as i32
+    }
+
+    fn darken(*self) {
+        self.r /= 2;
+    }
+}
+
+enum Shape {
+    Empty,
+    Circle(f64),
+    Box { width: usize, color: Color },
+}
+
+const RED: Color = Color { r: 255, g: 0, b: 1 };
+const PINK: Color = Color { r: RED.r, g: 100, b: 100 + RED.b };
+const PAIR: (i32, (bool, char)) = (5, (!DEBUG, LETTER));
+const PRIMES: [i32; 5] = [2, 3, 5, 7, 11];
+const GRID: [[u8; WIDTH]; 2] = [[1; WIDTH], [2; WIDTH]];
+const SHAPES: [Shape; 3] =
+    [Shape::Empty, Shape::Circle(TAU), Shape::Box { width: PRIMES.len(), color: PINK }];
+const LAST: i32 = PRIMES[PRIMES.len() - 1];
+const WORDS: [str; 2] = ["one", "three"];
+
+fn numbers() {
+    check(SECONDS == 86400, 1);
+    check(SMALLEST == -127 - 1 && MASK == 0x0f000000 && LARGEST - 5 == 18446744073709551610, 2);
+    check(WRAPPED == 255 && CLAMPED == 2147483647 && LAST == 11, 3);
+    let three = 3.0f32;
+    check(THIRD == 1.0 / three && TAU > 6.28 && TAU < 6.29, 4);
+    check(!DEBUG && LETTER as i32 == 233 && WIDTH == 4, 5);
+    check(NAME.len() == 8 && NAME == "Crust é" && GREETING[1] == 105 && GREETING[2] == 0, 6);
+    NOTHING
+}
+
+fn large(shape: *const Shape) -> i32 {
+    match *shape {
+        Shape::Empty => 0,
+        Shape::Circle(size) => size as i32,
+        Shape::Box { width, color } => width as i32 + color.sum(),
+    }
+}
+
+fn values_with_parts() {
+    check(RED.sum() == 256 && PINK.b == 101 && PAIR.0 == 5 && PAIR.1.0 && PAIR.1.1 == 'é', 10);
+    let mut i = 0;
+    let mut sum = 0;
+    while i < PRIMES.len() {
+        sum += PRIMES[i];
+        i += 1;
+    }
+    check(sum == 28 && GRID[i - 4][3] == 2 && GRID[0].len() == 4, 11);
+    check(large(&SHAPES[0]) == 0 && large(&SHAPES[i - 4]) == 6 && large(&SHAPES[2]) == 461, 12);
+    check(WORDS[i - 4] == "three" && WORDS[0].len() == 3, 13);
+    // Each use of a constant is a new value.
+    let mut own = RED;
+    own.r = 9;
+    RED.darken();
+    let mut list = PRIMES;
+    list[0] = 100;
+    check(own.r == 9 && RED.r == 255 && list[0] == 100 && PRIMES[i - 5] == 2, 14);
+}
+
+const LOW: i32 = 10;
+const HIGH: i32 = LOW * 2;
+const ORIGIN: (i32, i32) = (0, 0);
+
+fn kind(n: i32) -> i32 {
+    match n {
+        LOW => 1,
+        LOW..=HIGH => 2,
+        SECONDS_IN_MINUTE => 3,
+        _ => 4,
+    }
+}
+
+const SECONDS_IN_MINUTE: i32 = 60;
+
+fn letter(text: str, c: char) -> i32 {
+    match (text, c) {
+        (NAME, LETTER) => 1,
+        (NAME, _) => 2,
+        (_, LETTER) => 3,
+        _ => 4,
+    }
+}
+
+fn patterns() {
+    check(kind(10) == 1 && kind(20) == 2 && kind(60) == 3 && kind(21) == 4, 20);
+    check(letter("Crust é", 'é') == 1 && letter("Crust é", 'e') == 2 && letter("", 'é') == 3, 21);
+    let place = (0, LOW - 10);
+    check(match place { ORIGIN => true, _ => false }, 22);
+}
+
+fn lengths() {
+    let mut memory: [u16; WIDTH * 2 + 1] = [0; WIDTH * 2 + 1];
+    memory[memory.len() - 1] = 5;
+    check(memory.len() == 9 && memory[8] == 5, 30);
+}
+
+fn main() -> i32 {
+    numbers();
+    values_with_parts();
+    patterns();
+    lengths();
+    0
+}

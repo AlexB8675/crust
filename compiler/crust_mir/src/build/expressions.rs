@@ -6,7 +6,7 @@
 
 use crust_hir::{AdtKind, BinaryOp, ExprId, ExprKind, FloatValue, PatternKind, UnaryOp};
 use crust_source::{Id, Span};
-use crust_typeck::{Builtin, Member, Type, TypeId};
+use crust_typeck::{Builtin, ConstValue, Member, Type, TypeId};
 
 use super::{Builder, LoopBlocks, slot_of};
 use crate::mir::*;
@@ -105,10 +105,12 @@ impl Builder<'_> {
             ExprKind::Array(values) => {
                 self.parts_into(target, (0..).map(Projection::Element).zip(values.iter().copied()));
             }
-            ExprKind::Repeat { value, len } => {
+            ExprKind::Repeat { value, .. } => {
                 let value = self.operand(*value);
-                if let Some(target) = target {
-                    self.assign(target, Rvalue::Repeat(value, *len), span);
+                if let Some(target) = target
+                    && let Type::Array { len, .. } = self.types.get(self.type_of(id))
+                {
+                    self.assign(target, Rvalue::Repeat(value, len), span);
                 }
             }
             ExprKind::Let { pattern, init, .. } => match (&pattern.kind, init) {
@@ -148,6 +150,8 @@ impl Builder<'_> {
             | ExprKind::Str(_)
             | ExprKind::CStr(_)
             | ExprKind::Local(_)
+            | ExprKind::Const(_)
+            | ExprKind::Static(_)
             | ExprKind::Unary { .. }
             | ExprKind::Binary { .. }
             | ExprKind::AddressOf(_)
@@ -248,8 +252,10 @@ impl Builder<'_> {
     /// Jumps to one of two blocks. `&&`, `||`, `!` and constants become jumps, without storing a `bool`.
     pub(super) fn branch(&mut self, cond: ExprId, then: BlockId, otherwise: BlockId) {
         let (body, span) = (self.body, self.span(cond));
+        if let Some(Operand::Bool(value)) = self.constant(cond) {
+            return self.goto(if value { then } else { otherwise }, span);
+        }
         match &body.exprs[cond].kind {
-            ExprKind::Bool(value) => self.goto(if *value { then } else { otherwise }, span),
             ExprKind::Unary { op: UnaryOp::Not, operand } => self.branch(*operand, otherwise, then),
             ExprKind::If { cond: first, then: if_true, otherwise: Some(if_false) }
                 if !(body.is_block(*if_true) && body.is_block(*if_false)) =>
@@ -321,6 +327,7 @@ impl Builder<'_> {
                 self.mark_read(id);
                 Operand::Copy(slot_of(*local).into())
             }
+            ExprKind::Const(_) | ExprKind::Static(_) => Operand::Copy(self.place(id)),
             ExprKind::Deref(_) | ExprKind::Index { .. } | ExprKind::Field { .. } if ty != TypeId::NEVER => {
                 Operand::Copy(self.place(id))
             }
@@ -365,8 +372,9 @@ impl Builder<'_> {
         mutable || address_taken || place.path.follows_pointer(&self.projections)
     }
 
-    /// The value of a literal, with a `-` in front of it or not.
-    fn constant(&self, id: ExprId) -> Option<Operand> {
+    /// The value of a literal, with a `-` in front of it or not, or that of a simple constant. All other constants
+    /// are in memory.
+    pub(super) fn constant(&self, id: ExprId) -> Option<Operand> {
         let ty = self.type_of(id);
         match self.body.exprs[id].kind {
             ExprKind::Bool(value) => Some(Operand::Bool(value)),
@@ -378,6 +386,16 @@ impl Builder<'_> {
             ExprKind::Unary { op: UnaryOp::Neg, operand } => match self.body.exprs[operand].kind {
                 ExprKind::Int { value, .. } => Some(Operand::Int(-(value as i128), ty)),
                 ExprKind::Float { value, .. } => Some(Operand::Float(-self.float(value, ty), ty)),
+                _ => None,
+            },
+            ExprKind::Const(id) => match (self.typed.consts[id].value.as_ref()?, self.types.get(ty)) {
+                (ConstValue::Int(value), Type::Int(_)) => Some(Operand::Int(*value, ty)),
+                (ConstValue::Float(value), _) => Some(Operand::Float(*value, ty)),
+                (ConstValue::Bool(value), _) => Some(Operand::Bool(*value)),
+                (ConstValue::Char(value), _) => Some(Operand::Char(*value)),
+                (ConstValue::Str(text), _) => Some(Operand::Str(*text)),
+                (ConstValue::CStr(text), _) => Some(Operand::CStr(*text, ty)),
+                (ConstValue::Unit, _) => Some(Operand::Unit),
                 _ => None,
             },
             _ => None,

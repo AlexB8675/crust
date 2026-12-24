@@ -1,15 +1,23 @@
 //! Checks expressions that make or use pointers.
 
 use crust_hir::{BinaryOp, ExprId, ExprKind, LocalId};
+use crust_resolve::StaticId;
 
 use crate::check::{Because, Checker, Expected, Needs};
 use crate::infer::{Kind, Look};
 use crate::members::{Builtin, Member};
 use crate::types::{IntType, MAX_TYPE_DEPTH, Type, TypeId, TypeStore};
 
+#[derive(Clone, Copy)]
+pub(crate) enum Variable {
+    Local(LocalId),
+    /// A global variable.
+    Static(StaticId),
+}
+
 /// How an expression gets to the memory it stands for.
 pub(crate) enum Access {
-    Variable(LocalId),
+    Variable(Variable),
     /// Through the pointer or slice `pointer`, or through the last of several that start there, whose type is
     /// `last`.
     Pointer {
@@ -24,7 +32,8 @@ pub(crate) enum Access {
 impl Checker<'_> {
     pub fn access(&mut self, place: ExprId) -> Access {
         match self.body.exprs[place].kind {
-            ExprKind::Local(local) => Access::Variable(local),
+            ExprKind::Local(local) => Access::Variable(Variable::Local(local)),
+            ExprKind::Static(id) => Access::Variable(Variable::Static(id)),
             ExprKind::Deref(pointer) => self.access_through(pointer, 1),
             ExprKind::Index { base, .. } => self.access_to_values(base),
             ExprKind::Field { base, .. } => self.access_through(base, self.derefs(base)),
@@ -57,28 +66,36 @@ impl Checker<'_> {
         }
     }
 
+    /// Whether a variable is declared with `mut`.
+    pub fn can_change(&self, variable: Variable) -> bool {
+        match variable {
+            Variable::Local(local) => self.body.locals[local].mutable,
+            Variable::Static(id) => self.program.statics[id].mutable,
+        }
+    }
+
     /// Whether an address that is taken there can be used for changes.
     pub fn is_mutable(&self, access: Access) -> bool {
         match access {
-            Access::Variable(local) => self.body.locals[local].mutable,
+            Access::Variable(variable) => self.can_change(variable),
             Access::Pointer { mutable, .. } => mutable,
             Access::Temporary => false,
         }
     }
 
-    /// Reports a place that is assigned to but can't change. Whole variables are left to a later stage, which
-    /// knows whether this is their first value.
+    /// Reports a place that is assigned to but can't change. Whole variables of the function are left to a later
+    /// stage, which knows whether this is their first value.
     pub fn check_can_change(&mut self, place: ExprId) {
         if matches!(self.type_of(place), TypeId::ERROR | TypeId::NEVER) {
             return;
         }
-        let is_variable = matches!(self.body.exprs[place].kind, ExprKind::Local(_));
+        let is_local = matches!(self.body.exprs[place].kind, ExprKind::Local(_));
         match self.access(place) {
             Access::Pointer { pointer, last, mutable: false } => {
                 self.changed_through_const(place, "changed here".into(), pointer, last);
             }
-            Access::Variable(local) if !is_variable && !self.body.locals[local].mutable => {
-                self.change_of_immutable(place, "changed here".into(), local);
+            Access::Variable(variable) if !is_local && !self.can_change(variable) => {
+                self.change_of_immutable(place, "changed here".into(), variable);
             }
             Access::Temporary => self.change_of_temporary(place),
             Access::Pointer { .. } | Access::Variable(_) => {}
@@ -153,7 +170,7 @@ impl Checker<'_> {
             return;
         }
         match self.access(place) {
-            Access::Temporary => self.address_of_temporary(id),
+            Access::Temporary => self.address_of_temporary(id, place),
             Access::Pointer { pointer, .. } => self.check_kept_pointer(pointer, self.derefs(pointer).max(1)),
             Access::Variable(_) => {}
         }

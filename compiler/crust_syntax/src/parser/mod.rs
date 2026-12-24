@@ -15,7 +15,7 @@ mod types;
 use crust_diagnostics::Diagnostics;
 use crust_source::{Ident, Interner, Span, Symbol};
 
-use crate::ast::{File, NodeId};
+use crate::ast::{File, Item, NodeId};
 use crate::token::{Token, TokenKind};
 use recovery::Recovery;
 
@@ -45,6 +45,7 @@ pub fn parse(tokens: &[Token], names: &Interner, out: &mut Diagnostics) -> File 
         depth: 0,
         height: 0,
         in_condition: false,
+        misplaced: Vec::new(),
         recovery: Recovery::default(),
     };
     let items = parser.items();
@@ -64,6 +65,8 @@ struct Parser<'a> {
     height: u32,
     /// Whether a `{` after a name starts a block, as in `if a { … }`, and not a struct literal.
     in_condition: bool,
+    /// The constants that were found inside functions, which has been reported.
+    misplaced: Vec<Item>,
     recovery: Recovery,
 }
 

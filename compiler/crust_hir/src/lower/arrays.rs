@@ -2,20 +2,20 @@
 
 use crust_diagnostics::{Code, Diagnostic};
 use crust_resolve::PrimitiveType;
-use crust_source::Span;
+use crust_source::{Id, Span};
 use crust_syntax::ast;
 
 use super::Lowerer;
 use super::types::TypeLowerer;
 use crate::hir::*;
 
-impl Lowerer<'_, '_> {
+impl<'p> Lowerer<'_, 'p> {
     /// Lowers `&base[from..to]`, or reports `&base[from..=to]`. The range is at `at`.
     pub(super) fn slice(
         &mut self,
-        base: &ast::Expr,
-        from: Option<&ast::Expr>,
-        to: Option<&ast::Expr>,
+        base: &'p ast::Expr,
+        from: Option<&'p ast::Expr>,
+        to: Option<&'p ast::Expr>,
         inclusive: bool,
         at: Span,
     ) -> ExprKind {
@@ -30,9 +30,9 @@ impl Lowerer<'_, '_> {
     }
 
     /// Reports a range that isn't used to make a slice. `parts` are the expressions in it and beside it.
-    pub(super) fn misplaced_range<'e>(
+    pub(super) fn misplaced_range(
         &mut self,
-        parts: impl IntoIterator<Item = &'e ast::Expr>,
+        parts: impl IntoIterator<Item = &'p ast::Expr>,
         at: Span,
     ) -> ExprKind {
         let parts = parts.into_iter().map(|part| self.expr(part)).collect();
@@ -42,27 +42,17 @@ impl Lowerer<'_, '_> {
     }
 }
 
-impl TypeLowerer<'_> {
-    /// The length of an array, or `None` after an error.
-    pub fn length(&mut self, len: &ast::Expr) -> Option<u64> {
-        let (message, help) = match &len.kind {
-            ast::ExprKind::Int { value, suffix: Some(suffix) }
-                if self.names.get(*suffix) != PrimitiveType::Usize.name() =>
-            {
-                ("the length of an array must be a `usize`".into(), Some(format!("write `{value}`")))
-            }
-            ast::ExprKind::Int { value, .. } => match u64::try_from(*value) {
-                Ok(value) => return Some(value),
-                Err(_) => (format!("`{value}` is too large for a length"), None),
-            },
-            ast::ExprKind::Error => return None,
-            // An unknown name has been reported.
-            ast::ExprKind::Path(_) if self.is_unknown(len.id) => return None,
-            _ => ("the length of an array must be a whole number, written out".into(), None),
-        };
-        let mut error = Diagnostic::error(Code::E0310, len.span, message);
-        error.help = help;
-        self.errors.push(error);
-        None
+impl<'p> TypeLowerer<'p> {
+    /// The length of an array. One that isn't just a number is lowered later, since it can use everything that the
+    /// program defines.
+    pub fn length(&mut self, len: &'p ast::Expr) -> Length {
+        if let ast::ExprKind::Int { value, suffix } = len.kind
+            && suffix.is_none_or(|suffix| self.names.get(suffix) == PrimitiveType::Usize.name())
+            && let Ok(value) = u64::try_from(value)
+        {
+            return Length::Known(value);
+        }
+        self.lengths.push(len);
+        Length::Calculated(LengthId::from_index(self.lengths.len() - 1))
     }
 }

@@ -19,9 +19,9 @@ pub(super) struct Recovery {
     pub(super) count: usize,
     /// For each opening bracket, the index of its closing one. Built at the first error that needs it.
     partners: OnceCell<Vec<Option<usize>>>,
-    /// The `{` of the function body being parsed.
-    pub(super) body: usize,
-    /// Set when a function body is nested too deeply. The rest of the body is then skipped.
+    /// The `{` of the function body being parsed. `None` in the value of a constant.
+    pub(super) body: Option<usize>,
+    /// Set when a function body or a constant is nested too deeply. The rest of it is then skipped.
     pub(super) gave_up: bool,
 }
 
@@ -155,16 +155,18 @@ impl Parser<'_> {
         }
     }
 
-    /// Skips one token, or everything between a bracket and its partner.
+    /// Skips one token, or everything between a bracket and its partner. The `const` of a `*const` goes with its `*`,
+    /// so that nothing takes it for the start of a constant.
     pub(super) fn skip_token(&mut self) {
         let partner = if is_opening(self.peek().kind) { self.partner(self.position) } else { None };
         match partner {
             Some(partner) => self.position = partner + 1,
-            None => _ = self.advance(),
+            None if self.advance().kind == TokenKind::Star => _ = self.eat(TokenKind::Const),
+            None => {}
         }
     }
 
-    /// Reports that the code is nested too deeply, and skips the rest of the function body.
+    /// Reports that the code is nested too deeply, and skips the rest of the function body or constant.
     pub(super) fn too_deep(&mut self) {
         if self.recovery.gave_up {
             return;
@@ -174,7 +176,10 @@ impl Parser<'_> {
             .help("split it into several variables or functions");
         self.error_here(diagnostic);
         self.recovery.gave_up = true;
-        self.position = self.partner(self.recovery.body).unwrap_or(self.tokens.len() - 1);
+        match self.recovery.body {
+            Some(body) => self.position = self.partner(body).unwrap_or(self.tokens.len() - 1),
+            None => self.skip_to_item(),
+        }
         self.mark_as_reported();
     }
 }
@@ -231,7 +236,7 @@ pub(super) fn closing(open: TokenKind) -> TokenKind {
 
 pub(super) fn starts_item(kind: TokenKind) -> bool {
     use TokenKind::*;
-    matches!(kind, Fn | Pub | Extern | Struct | Enum | Impl)
+    matches!(kind, Fn | Pub | Extern | Struct | Enum | Impl | Const | Static)
 }
 
 /// Whether no statement can continue past this token.

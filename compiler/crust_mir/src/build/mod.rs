@@ -22,7 +22,7 @@ pub struct BuildOptions {
     pub overflow_checks: bool,
 }
 
-/// Builds every function of a program that has no errors.
+/// Builds every function and global variable of a program that has no errors.
 ///
 /// The result still has marks for the checks, and one block per step of control flow. Run
 /// [`check_initialized`](crate::check_initialized) on it, then [`simplify`](crate::simplify).
@@ -50,6 +50,7 @@ pub fn build(program: &hir::Program, typed: &Typed, options: BuildOptions) -> Pr
                 body,
                 body_types,
                 types: &typed.types,
+                typed,
                 options,
                 may_write: may_write(body, body_types),
                 slots,
@@ -63,7 +64,14 @@ pub fn build(program: &hir::Program, typed: &Typed, options: BuildOptions) -> Pr
         let owner = function.owner.map(|owner| program.adts[owner].name);
         fns.push(Function { name: function.name, owner, is_extern: function.is_extern, signature, body });
     }
-    Program { fns, main: program.main }
+    let consts = program.consts.iter().zip(typed.consts.iter()).map(global).collect();
+    let statics = program.statics.iter().zip(typed.statics.iter()).map(global).collect();
+    Program { fns, consts, statics, main: program.main }
+}
+
+fn global((written, known): (&hir::Global, &crust_typeck::Global)) -> Global {
+    let value = known.value.clone().expect("only programs without errors are built");
+    Global { name: written.name, mutable: written.mutable, ty: known.ty, value }
 }
 
 fn slot_of(local: hir::LocalId) -> Slot {
@@ -140,6 +148,7 @@ struct Builder<'a> {
     body: &'a hir::Body,
     body_types: &'a BodyTypes,
     types: &'a Types,
+    typed: &'a Typed,
     options: BuildOptions,
     may_write: Vec<bool>,
     slots: IdVec<Slot, SlotDecl>,

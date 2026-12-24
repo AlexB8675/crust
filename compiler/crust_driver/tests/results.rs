@@ -19,6 +19,18 @@ fn show(n: i64) { let mut i = 0; while i < 16 { put(97 + ((n >> (i * 4)) & 15) a
 fn seen(n: i32) -> i32 { put(65 + (n & 15)); n }
 ";
 
+/// Whether a compiler could work out a value, and then refuse the program because a calculation with it always fails.
+fn may_be_known(value: &str) -> bool {
+    let has_name = |start: char| {
+        value
+            .match_indices(start)
+            .any(|(at, _)| value[at + 1..].starts_with(|next: char| next.is_ascii_digit()))
+    };
+    let is_calculated = has_name('v') || value.contains("seen(") || value.contains("same_");
+    // A condition can leave out the part that isn't known.
+    !is_calculated || ["if ", "&&", "||"].iter().any(|choice| value.contains(choice))
+}
+
 struct Variable {
     name: String,
     ty: &'static str,
@@ -106,7 +118,10 @@ impl Writer {
     }
 
     fn calculation(&mut self, ty: &str, depth: usize) -> String {
-        let (left, right) = (self.value(ty, depth), self.value(ty, depth));
+        let (mut left, right) = (self.value(ty, depth), self.value(ty, depth));
+        if !ty.starts_with('f') && may_be_known(&left) && may_be_known(&right) {
+            left = format!("same_{ty}({left})");
+        }
         if ty.starts_with('f') {
             return format!("({left} {} {right})", self.random.pick(&["+", "-", "*", "/", "%"]));
         }
@@ -215,7 +230,8 @@ fn compare(folder: &Path, seed: u64, release: bool) -> Option<String> {
     let functions: String =
         (0..count).map(|index| Writer::function(Random(seed * 1_000 + index), index as usize)).collect();
     let calls: String = (0..count).map(|index| format!("    test_{index}();\n")).collect();
-    let shared = format!("{HELPERS}{functions}fn main() {{\n{calls}}}\n");
+    let same: String = INTS.iter().map(|ty| format!("fn same_{ty}(n: {ty}) -> {ty} {{ n }}\n")).collect();
+    let shared = format!("{HELPERS}{same}{functions}fn main() {{\n{calls}}}\n");
     let declaration = "extern \"C\" { fn putchar(c: i32) -> i32; }";
 
     let name = format!("{seed}{}", if release { "r" } else { "d" });

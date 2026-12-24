@@ -17,7 +17,8 @@ expressions, patterns, types and recovery.
 |---|---|
 | `Token`, `TokenKind` | One word or symbol, where it is, and whether it starts a line. Text is stored without its escapes. |
 | `PrimitiveType` | The built-in types. The lexer uses it to check number suffixes. |
-| `ast::File` | The items of a file: functions, structs, enums, `impl` and `extern` blocks, and `Error` where one couldn't be read. |
+| `ast::File` | The items of a file: functions, structs, enums, constants, global variables, `impl` and `extern` blocks, and `Error` where one couldn't be read. |
+| `ast::GlobalItem` | A `const`, a `static` or a `static mut`, with its name, type and value. |
 | `ast::Expr` | An expression with a `NodeId`, a kind and a span. |
 | `ast::TypeExpr` | A type as it is written, such as `*const i32`, `[i32; 3]` or `(Point, bool)`. `*[T]` is one type, a slice, and not a pointer to something. |
 | `ast::Pattern` | What a `let`, an arm of a `match` or an `if let` compares a value with, and the variables it defines. |

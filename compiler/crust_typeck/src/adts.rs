@@ -6,31 +6,45 @@ use crust_resolve::AdtId;
 use crust_source::{IdVec, Interner, Span};
 use rustc_hash::FxHashSet;
 
-use crate::types::{Adt, Field, Type, TypeStore, Types, Variant, written_type};
+use crate::constants::Lengths;
+use crate::types::{Adt, Field, Type, TypeId, TypeStore, Types, Variant, written_type};
 
-/// Adds the structs and enums of a program to its types, and reports those that contain themselves.
-///
-/// Returns them in an order in which each one comes after those inside it.
-pub(crate) fn define(
-    program: &Program,
-    types: &mut Types,
-    names: &Interner,
-    out: &mut Diagnostics,
-) -> Vec<AdtId> {
+/// Adds the structs and enums of a program to its types. The types of their fields are errors until `define` is
+/// called for each of them.
+pub(crate) fn declare(program: &Program, types: &mut Types) {
     for (id, adt) in program.adts.iter_enumerated() {
         types.intern(Type::Adt(id));
         let variants = adt.variants.iter().map(|variant| {
-            let field =
-                |field: &hir::Field| Field { name: field.name, ty: written_type(program, field.ty, types) };
+            let field = |field: &hir::Field| Field { name: field.name, ty: TypeId::ERROR };
             Variant {
                 name: variant.name,
                 shape: variant.shape,
                 fields: variant.fields.iter().map(field).collect(),
             }
         });
-        let variants = variants.collect();
-        types.adts.push(Adt { kind: adt.kind, name: adt.name, variants });
+        types.adts.push(Adt { kind: adt.kind, name: adt.name, variants: variants.collect() });
     }
+}
+
+/// Finds the types of the fields of a struct or an enum. The lengths in them must be known.
+pub(crate) fn define(program: &Program, lengths: &Lengths, id: AdtId, types: &mut Types) {
+    for (index, variant) in program.adts[id].variants.iter().enumerate() {
+        for (field, written) in variant.fields.iter().enumerate() {
+            let ty = written_type(program, lengths, written.ty, types);
+            types.adts[id].variants[index].fields[field].ty = ty;
+        }
+    }
+}
+
+/// Reports the structs and enums that contain themselves.
+///
+/// Returns all of them in an order in which each one comes after those inside it.
+pub(crate) fn sorted(
+    program: &Program,
+    types: &Types,
+    names: &Interner,
+    out: &mut Diagnostics,
+) -> Vec<AdtId> {
     let insides = program.adts.iter_enumerated().map(|(id, _)| types_inside(program, types, id)).collect();
     sort(&insides, |outer, inner, field| out.push(contains_itself(types, names, outer, inner, field)))
 }

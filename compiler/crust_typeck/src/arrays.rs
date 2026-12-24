@@ -1,12 +1,12 @@
 //! Checks arrays, slices and text: new ones, their parts, and the functions that the language gives them.
 
-use crust_hir::{ExprId, ExprKind};
+use crust_hir::{ExprId, ExprKind, Length};
 use crust_source::{Ident, Symbol};
 
 use crate::check::{Because, Checker, Expected, is_incomplete};
 use crate::infer::{Kind, Look};
 use crate::members::{Adjustment, Builtin, Member};
-use crate::types::{Type, TypeId};
+use crate::types::{Type, TypeId, known_length};
 
 /// What `[…]` works on.
 enum Indexed {
@@ -55,7 +55,7 @@ impl Checker<'_> {
     }
 
     /// Checks an array that has the same value several times.
-    pub fn repeat(&mut self, id: ExprId, value: ExprId, len: u64, element: Option<Expected>) -> TypeId {
+    pub fn repeat(&mut self, id: ExprId, value: ExprId, len: Length, element: Option<Expected>) -> TypeId {
         let found = match (self.expr(value, element), element) {
             (TypeId::ERROR, _) => return TypeId::ERROR,
             (_, Some(element)) => element.ty,
@@ -63,7 +63,10 @@ impl Checker<'_> {
             (found, None) => found,
         };
         let of = self.infer.shallow(found);
-        self.nested_type(id, Type::Array { of, len })
+        match known_length(&self.constants.lengths, len) {
+            Some(len) => self.nested_type(id, Type::Array { of, len }),
+            None => TypeId::ERROR,
+        }
     }
 
     /// The type that the values of a new array should have, if the array should have the `expected` type.
@@ -108,7 +111,15 @@ impl Checker<'_> {
 
     /// Checks `base[index]`.
     pub fn index(&mut self, base: ExprId, index: ExprId) -> TypeId {
-        match self.indexed("[]", base) {
+        let mut indexed = self.indexed("[]", base);
+        if self.is_constant()
+            && matches!(indexed, Indexed::Values(_) | Indexed::Pointer(_))
+            && !matches!(self.infer.look(self.type_of(base)), Look::Known(Type::Array { .. }))
+        {
+            self.follows_pointer_in_constant(base);
+            indexed = Indexed::Unknown(TypeId::ERROR);
+        }
+        match indexed {
             Indexed::Values(of) => {
                 self.expr(index, Some(USIZE));
                 of

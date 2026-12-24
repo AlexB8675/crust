@@ -2,25 +2,24 @@
 
 use std::collections::hash_map::Entry;
 
-use crust_diagnostics::Diagnostic;
 use crust_resolve::{AdtId, AdtItem, Resolution, Resolutions, adts, primitive};
 use crust_source::{Id, IdVec, Ident, Interner, Symbol};
-use crust_syntax::ast::{FieldItem, File, NodeId, TypeExpr};
+use crust_syntax::ast::{Expr, FieldItem, File, NodeId, TypeExpr};
 use rustc_hash::FxHashMap;
 
 use crate::hir::*;
 
 /// Lowers types, and collects them.
-pub(super) struct TypeLowerer<'a> {
-    pub resolutions: &'a Resolutions,
-    pub names: &'a Interner,
+pub(super) struct TypeLowerer<'p> {
+    pub resolutions: &'p Resolutions,
+    pub names: &'p Interner,
     pub refs: IdVec<TypeRefId, TypeRef>,
-    /// What is wrong with the lengths of arrays.
-    pub errors: Vec<Diagnostic>,
+    /// The lengths of arrays that have to be calculated, in the order of their [`LengthId`]s.
+    pub lengths: Vec<&'p Expr>,
 }
 
-impl TypeLowerer<'_> {
-    pub fn ty(&mut self, ty: &TypeExpr) -> TypeRefId {
+impl<'p> TypeLowerer<'p> {
+    pub fn ty(&mut self, ty: &'p TypeExpr) -> TypeRefId {
         let kind = match ty {
             TypeExpr::Name { id, name } => return self.named(*id, *name),
             TypeExpr::Unit(_) => TypeRefKind::Unit,
@@ -29,10 +28,7 @@ impl TypeLowerer<'_> {
                 TypeRefKind::Pointer { mutable: *mutable, to: self.ty(to) }
             }
             TypeExpr::Slice { mutable, of, .. } => TypeRefKind::Slice { mutable: *mutable, of: self.ty(of) },
-            TypeExpr::Array { of, len, .. } => {
-                let of = self.ty(of);
-                self.length(len).map_or(TypeRefKind::Error, |len| TypeRefKind::Array { of, len })
-            }
+            TypeExpr::Array { of, len, .. } => TypeRefKind::Array { of: self.ty(of), len: self.length(len) },
             TypeExpr::Error(_) => TypeRefKind::Error,
         };
         self.refs.push(TypeRef { kind, span: ty.span() })
@@ -54,11 +50,6 @@ impl TypeLowerer<'_> {
             _ => None,
         }
     }
-
-    /// Whether the name at `node` refers to nothing, which has been reported.
-    pub fn is_unknown(&self, node: NodeId) -> bool {
-        self.resolutions.names.get(&node) == Some(&Resolution::Error)
-    }
 }
 
 /// A variant of an enum by its index, or the only one of a struct.
@@ -75,7 +66,7 @@ pub(super) struct Adts {
 }
 
 impl Adts {
-    pub fn lower(file: &File, types: &mut TypeLowerer) -> Self {
+    pub fn lower<'p>(file: &'p File, types: &mut TypeLowerer<'p>) -> Self {
         let mut lowered = Self::default();
         for item in adts(file) {
             let id = AdtId::from_index(lowered.all.len());
@@ -101,7 +92,12 @@ impl Adts {
         lowered
     }
 
-    fn fields(&mut self, id: VariantId, items: &[FieldItem], types: &mut TypeLowerer) -> Vec<Field> {
+    fn fields<'p>(
+        &mut self,
+        id: VariantId,
+        items: &'p [FieldItem],
+        types: &mut TypeLowerer<'p>,
+    ) -> Vec<Field> {
         let mut fields = Vec::with_capacity(items.len());
         for field in items {
             let ty = types.ty(&field.ty);
