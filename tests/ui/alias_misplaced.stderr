@@ -78,7 +78,7 @@ error[E0106]: `alias` has no meaning here
    |
    = help: only the type of a parameter can have it, as in `p: *alias T`
 
-error[E0106]: `alias` has no meaning here
+error[E0106]: `alias` has no meaning for `S`
   --> alias_misplaced.crust:24:17
    |
 24 |     fn by_value(alias self) { }

@@ -15,7 +15,7 @@ mod tests;
 use std::fmt;
 use std::path::Path;
 
-use crust_mir::{self as mir, BlockId, GlobalId, Summaries, TerminatorKind};
+use crust_mir::{self as mir, GlobalId, Summaries};
 use crust_resolve::FnId;
 use crust_source::{IdVec, Interner, SourceMap};
 use crust_typeck::{Layouts, TypeId, Types};
@@ -93,11 +93,7 @@ fn generate(input: &Input, options: &Options) -> Result<Session, CodegenError> {
     let mut functions: IdVec<FnId, _> = input.program.fns.iter().map(|_| None).collect();
     for id in input.functions {
         let function = &input.program.fns[*id];
-        let declared = calls::declare(&session, input, function, rule(id));
-        if options.profile == Profile::Release && is_tiny(function) {
-            session.always_inline(declared);
-        }
-        functions[*id] = Some(declared);
+        functions[*id] = Some(calls::declare(&session, input, function, rule(id)));
     }
     let needs_scopes = |id: &&FnId| rule(id) == Rule::Scopes;
     let with_scopes: Vec<_> = input.functions.iter().filter(needs_scopes).copied().collect();
@@ -116,16 +112,6 @@ fn generate(input: &Input, options: &Options) -> Result<Session, CodegenError> {
     session.verify()?;
     session.optimize(options.profile)?;
     Ok(session)
-}
-
-/// Whether a function does so little that calling it can only be slower than doing the same in its place.
-///
-/// LLVM would find that out itself, but not before it has changed how such a function gets its arguments. That loses
-/// what a call says about the aliasing rule.
-fn is_tiny(function: &mir::Function) -> bool {
-    const MAX_STATEMENTS: usize = 10;
-    let Some(start) = function.body.as_ref().map(|body| &body.blocks[BlockId::ENTRY]) else { return false };
-    matches!(start.terminator.kind, TerminatorKind::Return) && start.statements.len() <= MAX_STATEMENTS
 }
 
 /// What the functions of a program share while they are generated.

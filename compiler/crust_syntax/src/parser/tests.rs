@@ -494,9 +494,9 @@ fn alias() {
     let want = "(fn f ((a alias *N) (b alias *const N) (c alias *[N]) (d alias *const [N]) (e alias str) \
                 (f alias *[N; 2]) (g **N)) (block))\n";
     assert_eq!(tree(source), want);
-    let source = "pub alias struct N { n: *N } impl N { fn f(*alias self) { } fn g(*const alias self) { } } alias struct M;";
+    let source = "pub alias struct N { n: *N } impl N { fn f(*alias self) { } fn g(*const alias self) { } fn h(alias self) { } } alias struct M;";
     let want = "(pub alias struct N (n *N))\n\
-                (impl N (fn f (*alias self) (block)) (fn g (*const alias self) (block)))\n(alias struct M)\n";
+                (impl N (fn f (*alias self) (block)) (fn g (*const alias self) (block)) (fn h (alias self) (block)))\n(alias struct M)\n";
     assert_eq!(tree(source), want);
     assert_eq!(tree("extern \"C\" { fn f(a: *alias u8); }"), "(extern \"C\" (fn f ((a alias *u8))))\n");
 }
@@ -523,10 +523,11 @@ fn a_misplaced_alias_is_one_error_and_changes_nothing_else() {
             "fn f(q: *const [i32]) { }",
         ),
         (
-            "impl P { fn f(alias self) { } }",
-            "write `*alias self` to get a pointer to the value",
-            "impl P { fn f(self) { } }",
+            "impl P { fn f(alias *const self) { } }",
+            "write it after the `*`, as in `*alias self`",
+            "impl P { fn f(*const self) { } }",
         ),
+        ("impl P { fn f(alias alias self) { } }", only, "impl P { fn f(alias self) { } }"),
     ] {
         assert_eq!(codes(source), [E0106], "{source}");
         assert_eq!(help(source), want, "{source}");
@@ -541,6 +542,7 @@ fn a_misplaced_alias_is_one_error_and_changes_nothing_else() {
         assert_eq!(codes(source), [E0100], "{source}");
         assert_eq!(help(source), want, "{source}");
     }
+    assert_eq!(codes("fn f(q: *mut const i32) { }"), [E0100], "one mistake");
     let source = "fn f(p: &alias i32, q: *mut alias i32) { }";
     assert_eq!(codes(source), [E0100, E0100]);
     assert_eq!(parsed(source).tree, tree("fn f(p: *const alias i32, q: *alias i32) { }"));

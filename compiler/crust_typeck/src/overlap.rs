@@ -140,15 +140,17 @@ impl Checker<'_> {
         let mut found: Vec<Memory> = Vec::new();
         for (param, can_change) in params {
             let Some(&arg) = args.get(param) else { return };
-            let path = if receiver == Some(arg) { self.through(arg) } else { self.behind(arg) };
+            let path = if receiver == Some(arg) { self.receiver(arg) } else { self.behind(arg) };
             let Some(path) = path else { continue };
             let memory = Memory { param, can_change, path };
-            let first = found.iter().find_map(|first| {
+            let overlaps = found.iter().filter_map(|first| {
                 let overlap = first.path.overlap(&memory.path)?;
                 let matters = first.can_change || can_change;
                 (matters && self.still_leads_there(&args, first, &memory)).then_some((first, overlap))
             });
-            if let Some((first, overlap)) = first {
+            // An error counts more than a warning.
+            let worst = overlaps.min_by_key(|(_, overlap)| *overlap == Overlap::Loaded);
+            if let Some((first, overlap)) = worst {
                 let diagnostic = self.describe(function, &args, first, &memory, overlap);
                 self.found.push(diagnostic);
             }
@@ -266,6 +268,18 @@ impl Checker<'_> {
         }
     }
 
+    /// The memory that the `self` of a method leads to.
+    fn receiver(&self, base: ExprId) -> Option<Path> {
+        let adjustment = self.known.adjustment(base);
+        match adjustment.derefs {
+            // The method gets a pointer to what stands on the left side.
+            _ if adjustment.address.is_some() => self.through(base),
+            // It gets the value, which is a pointer itself.
+            0 => self.behind(base),
+            _ => Some(self.through(base)?.then(Step::Behind(0))),
+        }
+    }
+
     /// The number between `[` and `]`, if it is a literal or a constant.
     fn index(&self, id: ExprId) -> Option<u64> {
         match self.body.exprs[id].kind {
@@ -313,7 +327,9 @@ impl Checker<'_> {
         let called = &self.program.fns[function];
         let ty = self.typed.types.name(self.typed.signatures[function].params[param], self.names);
         if called.has_receiver && param == 0 {
-            return with_alias(if ty.starts_with("*const") { "*const self" } else { "*self" });
+            let written = ["*const self", "*self"].into_iter().zip(["*const ", "*"]);
+            let pointer = written.into_iter().find(|(_, start)| ty.starts_with(start));
+            return with_alias(pointer.map_or("self", |(written, _)| written));
         }
         format!("{}: {}", self.names.get(called.params[param].name.name), with_alias(&ty))
     }

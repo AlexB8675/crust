@@ -65,9 +65,11 @@ fn with_alias_there_are_scopes() {
 
 #[test]
 fn alias_costs_little() {
-    for (len, radius) in [("self.items.len()", "by.r"), ("self.len()", "by.radius()")] {
+    let lengths = [("self.items.len()", "by.r"), ("self.len()", "by.radius()"), ("self.limited()", "by.r")];
+    for (len, radius) in lengths {
         let grow = format!(
-            "impl Canvas {{ fn grow_all(*self, by: *alias Circle) {{
+            "impl Canvas {{ fn limited(*const self) -> usize {{ let n = self.items.len(); if n < 99 {{ n }} else {{ 99 }} }}
+            fn grow_all(*self, by: *alias Circle) {{
                 let mut i = 0;
                 while i < {len} {{ self.items[i].r += {radius}; i += 1; }}
             }} }}"

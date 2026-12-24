@@ -1,0 +1,23 @@
+// exit: 160
+// A function that calls itself reads its memory again each time. LLVM 23 has a mistake here: in C, `clang -O3` makes
+// 20 of the same program.
+
+extern "C" {
+    fn clock() -> i32;
+}
+
+static mut NUMBERS: [i32; 2] = [10; 2];
+
+fn double(from: *alias i32, to: *const *i32, n: i32) {
+    **to = (*from + *from) & 1023;
+    if n > 0 {
+        double(from, to, n - 1);
+    }
+}
+
+fn main() -> i32 {
+    // LLVM can't know that this is always the first number.
+    let p = if clock() < 0 { &NUMBERS[1] } else { &NUMBERS[0] };
+    double(p, &p, 3);
+    NUMBERS[0]
+}

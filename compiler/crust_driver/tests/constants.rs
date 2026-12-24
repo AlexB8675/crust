@@ -10,9 +10,8 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-use common::{Random, crust, folder, text};
+use common::{Random, build, crust, folder, side_by_side, text};
 
 const COUNT: usize = 2_000;
 /// So few constants per file that the compiler prints all of their errors.
@@ -201,35 +200,6 @@ fn refused(folder: &Path, all: &[Calculation], numbers: std::ops::Range<usize>) 
     let line = |place: &str| place.rsplit(':').nth(1).unwrap().parse::<usize>().unwrap();
     let lines: BTreeSet<usize> = places.map(line).collect();
     lines.into_iter().map(|line| numbers.start + line - 1).collect()
-}
-
-/// Runs `work` for each number below `count`, several at a time.
-fn side_by_side<T: Send>(count: usize, work: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    let next = AtomicUsize::new(0);
-    let threads = std::thread::available_parallelism().map_or(4, |count| count.get().min(8));
-    let mut results: Vec<(usize, T)> = std::thread::scope(|scope| {
-        let run = || {
-            std::iter::from_fn(|| Some(next.fetch_add(1, Ordering::Relaxed)).filter(|index| *index < count))
-                .map(|index| (index, work(index)))
-                .collect::<Vec<_>>()
-        };
-        let running: Vec<_> = (0..threads).map(|_| scope.spawn(run)).collect();
-        running.into_iter().flat_map(|thread| thread.join().unwrap()).collect()
-    });
-    results.sort_by_key(|(index, _)| *index);
-    results.into_iter().map(|(_, result)| result).collect()
-}
-
-fn build(folder: &Path, name: &str, source: &str, release: bool) -> std::path::PathBuf {
-    let (path, exe) = (folder.join(format!("{name}.crust")), folder.join(format!("{name}{release}.exe")));
-    std::fs::write(&path, source).unwrap();
-    let mut args = vec!["build".as_ref(), path.as_os_str(), "-o".as_ref(), exe.as_os_str()];
-    if release {
-        args.push("--release".as_ref());
-    }
-    let built = crust(args);
-    assert!(built.status.success(), "{}", text(&built.stderr));
-    exe
 }
 
 #[test]

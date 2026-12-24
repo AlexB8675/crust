@@ -6,6 +6,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Runs `crust` and waits for it.
 pub fn crust<A: AsRef<OsStr>>(args: impl IntoIterator<Item = A>) -> Output {
@@ -61,4 +62,33 @@ impl Random {
     pub fn pick<'a>(&mut self, choices: &[&'a str]) -> &'a str {
         choices[self.below(choices.len())]
     }
+}
+
+/// Runs `work` for each number below `count`, several at a time.
+pub fn side_by_side<T: Send>(count: usize, work: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let next = AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(4, |count| count.get().min(8));
+    let mut results: Vec<(usize, T)> = std::thread::scope(|scope| {
+        let run = || {
+            std::iter::from_fn(|| Some(next.fetch_add(1, Ordering::Relaxed)).filter(|index| *index < count))
+                .map(|index| (index, work(index)))
+                .collect::<Vec<_>>()
+        };
+        let running: Vec<_> = (0..threads).map(|_| scope.spawn(run)).collect();
+        running.into_iter().flat_map(|thread| thread.join().unwrap()).collect()
+    });
+    results.sort_by_key(|(index, _)| *index);
+    results.into_iter().map(|(_, result)| result).collect()
+}
+
+pub fn build(folder: &Path, name: &str, source: &str, release: bool) -> PathBuf {
+    let (path, exe) = (folder.join(format!("{name}.crust")), folder.join(format!("{name}{release}.exe")));
+    fs::write(&path, source).unwrap();
+    let mut args = vec!["build".as_ref(), path.as_os_str(), "-o".as_ref(), exe.as_os_str()];
+    if release {
+        args.push("--release".as_ref());
+    }
+    let built = crust(args);
+    assert!(built.status.success(), "{}", text(&built.stderr));
+    exe
 }

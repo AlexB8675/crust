@@ -20,6 +20,12 @@ const ITEMS: &str = "
     fn nothing(a: *Z, b: *Z) { }
     fn maybe(a: Maybe, b: *V) { }
     fn change() -> i32 { P = &G; 1 }
+    fn chain(a: *N, b: *N, c: *N) { }
+    impl Maybe {
+        fn store(self, to: *Maybe) { }
+        fn both(self, other: Maybe) { }
+        fn both_alias(alias self, other: Maybe) { }
+    }
     impl V {
         fn absorb(*self, other: *const V) { }
         fn absorb_alias(*alias self, other: *const V) { }
@@ -37,7 +43,7 @@ fn call(call: &str) -> Vec<Code> {
     codes(&format!(
         "{ITEMS} fn f(p: *i32, q: *V, n: *N, s: *[i32], i: usize, j: usize) {{
             let mut x = 1; let mut v = V {{ x: 1, y: 2 }}; let mut a = [1, 2, 3]; let mut z = Z {{ }};
-            let mut two = [V {{ x: 1, y: 2 }}, V {{ x: 1, y: 2 }}]; let mut r = &v;
+            let mut two = [V {{ x: 1, y: 2 }}, V {{ x: 1, y: 2 }}]; let mut r = &v; let mut m = Maybe::Some(&v);
             {call};
         }}"
     ))
@@ -81,6 +87,7 @@ fn the_same_memory_passed_twice() {
         "n.grow(&n.v.x)",
         "n.grow(&n.all[1])",
         "n.grow(&n.all[1] as *const i32)",
+        "m.both(m)",
     ] {
         assert_eq!(call(same), [E0317], "{same}");
     }
@@ -94,6 +101,7 @@ fn a_pointer_that_is_loaded_through_another_argument() {
         "n.link(n.next)",
         "n.link(&n.next[1])",
         "n.next.grow(n.next.at)",
+        "m.store(&m)",
     ] {
         assert_eq!(call(loaded), [W0002], "{loaded}");
     }
@@ -119,6 +127,7 @@ fn calls_that_follow_the_aliasing_rule_or_may_do_so() {
         "c(&x, &x)",
         "v.absorb_alias(&v)",
         "v.copy(&v)",
+        "m.both_alias(m)",
         "n.grow_alias(n.at)",
         "n.grow_alias(&n.v.x)",
         "nothing(&z, &z)",
@@ -138,6 +147,7 @@ fn overlap_is_one_error() {
     assert_eq!(call("swap(&x)"), [E0301]);
     assert_eq!(call("{ let w = 1; swap(&w, &w); }"), [E0300, E0300], "they can't be changed at all");
     assert_eq!(call("q.absorb(q, q)"), [E0301]);
+    assert_eq!(call("chain(n, n.next, n.next)"), [W0002, E0317], "the certain one counts");
     let two = "fn f(a: *i32, b: *i32, c: *i32) { f(a, a, a); }";
     assert_eq!(codes(two), [E0317, E0317]);
 }
@@ -150,6 +160,10 @@ fn the_help_shows_where_alias_belongs() {
         (
             "struct S { p: *S } impl S { fn f(*self, o: *const S) { self.f(self.p); } }",
             "if it can, write `o: *const alias S`",
+        ),
+        (
+            "enum M { None, Some(*i32) } impl M { fn f(o: *M, m: M) { } fn g(self, o: *M) { let mut m = self; m.g(&m); } }",
+            "if it can, write `alias self`",
         ),
     ] {
         assert_eq!(help(source), want, "{source}");
@@ -218,4 +232,7 @@ fn alias_needs_a_pointer() {
         help("fn f(a: alias i32) { }"),
         "only pointers, slices, text, and enums that are a pointer or null can have it"
     );
+    let by_value = "struct S { x: i32 } impl S { fn f(alias self) { } }";
+    assert_eq!(codes(by_value), [E0106]);
+    assert_eq!(help(by_value), "write `*alias self` to get a pointer to the value");
 }

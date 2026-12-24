@@ -19,8 +19,8 @@ pub(crate) fn find_alias(
     out: &mut Diagnostics,
 ) {
     for (function, signature) in program.fns.iter().zip(signatures.iter_mut()) {
-        for ((alias, ty), written) in signature.alias.iter_mut().zip(&signature.params).zip(&function.params)
-        {
+        let params = signature.alias.iter_mut().zip(&signature.params).zip(&function.params);
+        for (index, ((alias, ty), written)) in params.enumerate() {
             match layouts.pointer(*ty, types) {
                 Some(pointer) => {
                     // C promises nothing about its pointers.
@@ -31,8 +31,11 @@ pub(crate) fn find_alias(
                         && *ty != TypeId::ERROR
                     {
                         let message = format!("`alias` has no meaning for `{}`", types.name(*ty, names));
-                        let help =
-                            "only pointers, slices, text, and enums that are a pointer or null can have it";
+                        let help = if function.has_receiver && index == 0 {
+                            "write `*alias self` to get a pointer to the value"
+                        } else {
+                            "only pointers, slices, text, and enums that are a pointer or null can have it"
+                        };
                         out.push(Diagnostic::error(Code::E0106, at, message).help(help));
                     }
                     *alias = false;

@@ -149,9 +149,18 @@ sees every call, as with link-time optimization in C.
 | Passes | `default<O0>` | `default<O3>`, with inlining and vectorization |
 | Machine code | fast to generate | fast to run |
 
-Functions of at most ten statements that don't call or check anything are marked `alwaysinline` in release builds.
-LLVM would inline them anyway, but only after changing how they get their arguments, which loses the scopes of the
-call.
+One pass is switched off, `argpromotion`. It passes what a pointer leads to instead of the pointer, and in LLVM 23.1
+it is wrong for functions that call themselves with the same pointer: they get the value from the start again,
+although the memory has changed since then. This C program shows it. It returns 160, but 20 with `clang -O3`:
+
+```c
+static int numbers[2] = {10, 10};
+static void twice(int *a, int **b, int n) { **b = (*a + *a) & 1023; if (n > 0) twice(a, b, n - 1); }
+int main(int argc, char **argv) { int *p = &numbers[argc - 1]; twice(p, &p, 3); return numbers[0]; }
+```
+
+The pass also loses the scopes of the calls it changes. Without it, loops with small methods such as `self.len()` get
+faster.
 
 `--cpu` takes `x86-64`, `x86-64-v2`, `x86-64-v3`, `x86-64-v4` or `native`. The default is `x86-64-v3`, which
 has AVX2. Other names are refused here, because LLVM would end the compiler.

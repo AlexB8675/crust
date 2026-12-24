@@ -16,6 +16,7 @@ use llvm_sys::core::*;
 use llvm_sys::debuginfo::{LLVMMetadataReplaceAllUsesWith, LLVMTemporaryMDNode};
 use llvm_sys::error::*;
 use llvm_sys::prelude::*;
+use llvm_sys::support::LLVMParseCommandLineOptions;
 use llvm_sys::target::*;
 use llvm_sys::target_machine::*;
 use llvm_sys::transforms::pass_builder::*;
@@ -26,8 +27,16 @@ use crate::{CodegenError, Options, Profile};
 /// The names of the processors that LLVM groups by what they can do. `native` is this computer's own.
 const CPUS: [&str; 4] = ["x86-64", "x86-64-v2", "x86-64-v3", "x86-64-v4"];
 
-/// LLVM must not register its targets on two threads at once.
-static REGISTER_TARGETS: Once = Once::new();
+/// LLVM must not register its targets or read its options on two threads at once.
+static START: Once = Once::new();
+
+/// Options for all of LLVM, after the name of a program that it expects first.
+///
+/// They switch off a pass that is wrong in LLVM 23: if a function calls itself with the same pointer, the pass keeps
+/// what was in the memory at the start, although the function may have changed it. `docs/compiler/codegen.md` has an
+/// example. The pass would also lose what calls say about the aliasing rule. The second option keeps LLVM from
+/// printing the name of every other pass.
+const LLVM_OPTIONS: [&CStr; 3] = [c"crust", c"-opt-disable=argpromotion", c"-opt-bisect-verbose=false"];
 
 const NO_NAME: *const c_char = c"".as_ptr();
 
@@ -133,8 +142,11 @@ fn create_machine(options: &Options) -> Result<LLVMTargetMachineRef, CodegenErro
         Profile::Release => LLVMCodeGenOptLevel::LLVMCodeGenLevelAggressive,
     };
     let (reloc, model) = (LLVMRelocMode::LLVMRelocDefault, LLVMCodeModel::LLVMCodeModelDefault);
-    // SAFETY: `Once` makes sure that nothing else registers targets at the same time.
-    REGISTER_TARGETS.call_once(|| unsafe {
+    let llvm_options = LLVM_OPTIONS.map(CStr::as_ptr);
+    // SAFETY: `Once` makes sure that nothing else registers targets or reads options at the same time. LLVM copies
+    // the options.
+    START.call_once(|| unsafe {
+        LLVMParseCommandLineOptions(llvm_options.len() as i32, llvm_options.as_ptr(), ptr::null());
         LLVMInitializeX86TargetInfo();
         LLVMInitializeX86Target();
         LLVMInitializeX86TargetMC();
@@ -350,11 +362,6 @@ impl Session {
         // SAFETY: the function belongs to this session.
         unsafe { LLVMSetLinkage(function.value, LLVMLinkage::LLVMInternalLinkage) };
         self.add_common_attributes(function);
-    }
-
-    /// Puts the code of a function wherever it is called, before other optimizations.
-    pub fn always_inline(&self, function: Function) {
-        self.add_attribute(function, AttributePlace::Function, "alwaysinline", 0);
     }
 
     /// Adds what is true for every generated function: it never unwinds, and Windows can still walk the stack.

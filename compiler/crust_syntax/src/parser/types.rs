@@ -66,6 +66,9 @@ impl Parser<'_> {
             let help = "write `*T`; a pointer can change what it points to unless it is `*const T`";
             self.unexpected_with_help(what, Some(help));
             self.advance();
+            if self.eat(TokenKind::Const) {
+                return false;
+            }
         }
         self.skip_alias();
         if self.at(TokenKind::Const) {

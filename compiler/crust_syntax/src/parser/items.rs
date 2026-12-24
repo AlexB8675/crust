@@ -404,9 +404,9 @@ impl Parser<'_> {
     fn at_receiver(&self) -> bool {
         use TokenKind::*;
         let mut kinds = self.tokens[self.position..].iter().map(|token| token.kind).peekable();
-        match kinds.next_if(|kind| matches!(kind, Star | And)) {
-            Some(_) => while kinds.next_if(|kind| matches!(kind, Const | Mut | Alias)).is_some() {},
-            None => _ = kinds.next_if_eq(&Alias),
+        while kinds.next_if_eq(&Alias).is_some() {}
+        if kinds.next_if(|kind| matches!(kind, Star | And)).is_some() {
+            while kinds.next_if(|kind| matches!(kind, Const | Mut | Alias)).is_some() {}
         }
         // With a type after it, this is a parameter with a name that doesn't work.
         kinds.next() == Some(SelfValue) && kinds.next() != Some(Colon)
@@ -444,15 +444,17 @@ impl Parser<'_> {
 
     /// Reads what stands in front of a `self`, and finds the `alias` in it.
     fn receiver_kind(&mut self) -> (ReceiverKind, Option<Span>) {
-        let alias = self.find_alias();
-        if self.eat(TokenKind::Star) {
-            let mutable = self.after_star("`self`");
-            return (ReceiverKind::Pointer { mutable }, alias);
+        let is_first = self.at(TokenKind::Alias);
+        let mut alias = self.find_alias();
+        self.skip_alias();
+        if !self.eat(TokenKind::Star) {
+            return (ReceiverKind::Value, alias);
         }
-        if let Some(alias) = alias {
-            self.misplaced_alias(alias, "write `*alias self` to get a pointer to the value");
+        let mutable = self.after_star("`self`");
+        if is_first && let Some(alias) = alias.take() {
+            self.misplaced_alias(alias, "write it after the `*`, as in `*alias self`");
         }
-        (ReceiverKind::Value, None)
+        (ReceiverKind::Pointer { mutable }, alias)
     }
 
     /// Reads a parameter, or returns `None` when its name is a keyword.

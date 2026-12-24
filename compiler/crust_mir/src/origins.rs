@@ -308,8 +308,6 @@ impl<'a> Origins<'a> {
         match value {
             _ if !self.has_pointers(self.body.type_of(value, self.types)) => Origin::default(),
             Operand::Copy(place) => self.nodes[self.node_of(*place)],
-            // A number that is used as a pointer.
-            Operand::Int(..) => self.nodes[self.memory()],
             _ => Origin::ELSEWHERE,
         }
     }
