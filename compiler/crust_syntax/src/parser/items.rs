@@ -471,28 +471,45 @@ impl Parser<'_> {
     /// Reads a parameter, or returns `None` when its name is a keyword.
     fn param(&mut self) -> Option<Param> {
         let id = self.node();
+        if self.at(TokenKind::Mut) {
+            self.mut_before_name();
+        }
         if self.at(TokenKind::SelfValue) {
             let help = "write `self`, `*self` or `*const self`, without a type";
             self.unexpected_with_help("a parameter name", Some(help));
         }
-        if self.at(TokenKind::Mut) {
-            let help = match self.tokens[self.position + 1].kind {
-                TokenKind::Ident(name) => {
-                    let name = self.names.get(name);
-                    format!("copy it in the function: `let mut {name} = {name};`")
-                }
-                _ => "write the name first".into(),
-            };
-            self.unexpected_with_help("a parameter name", Some(&help));
-            self.advance();
-        }
         let name = self.name_or_underscore("a parameter name");
         if name.is_none() {
             self.advance();
+            if !self.at(TokenKind::Colon) {
+                self.mark_as_reported();
+            }
         }
         self.expect(TokenKind::Colon);
         let (ty, alias) = self.param_type();
         name.map(|name| Param { id, name, ty, alias })
+    }
+
+    /// Skips and reports the `mut` in front of the name of a parameter. If nothing like a name follows, it was probably
+    /// meant as one itself.
+    fn mut_before_name(&mut self) {
+        let help = match self.tokens[self.position + 1].kind {
+            TokenKind::Ident(name) => {
+                let name = self.names.get(name);
+                format!(
+                    "leave out the `mut`; to change `{name}`, write `let mut {name} = {name};` in the function"
+                )
+            }
+            TokenKind::Underscore => "leave out the `mut`".into(),
+            // What is wrong with the `self` is reported there.
+            TokenKind::SelfValue => {
+                self.advance();
+                return;
+            }
+            _ => return,
+        };
+        self.unexpected_with_help("a parameter name", Some(&help));
+        self.advance();
     }
 
     /// Reads items separated by commas, up to the partner of the bracket at `open`.

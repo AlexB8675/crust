@@ -184,10 +184,13 @@ impl<'a> Checker<'a> {
             (_, ExprKind::Match { arms, .. }) => {
                 arms.iter().for_each(|arm| self.check_kept_parts(pattern, arm.body));
             }
-            // `&p` only fits a pointer, so this moves one.
-            (hir::PatternKind::Pointer(_), ExprKind::Binary { left, .. }) => {
+            (hir::PatternKind::Pointer(_), ExprKind::Binary { left, .. })
+                if self.pointer(self.type_of(value)).is_some() =>
+            {
                 self.check_kept_parts(pattern, *left);
             }
+            // Each of them has the same variables.
+            (hir::PatternKind::Or(alternatives), _) => self.check_kept_parts(&alternatives[0], value),
             // The variables get copies of what is behind the address.
             (hir::PatternKind::Pointer(inner), ExprKind::AddressOf(place)) => {
                 self.check_kept_parts(inner, *place);

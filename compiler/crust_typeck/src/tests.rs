@@ -411,6 +411,9 @@ fn addresses_of_temporary_values() {
         ("fn f(c: bool) { let &p = match c { true => &&1, false => &&2 }; }", vec![E0316; 2]),
         ("struct S { p: *const i32 } fn f() { let &S { p } = { &S { p: &1 } }; }", vec![E0316]),
         ("fn f(c: bool) { let &n = { &1 }; let (a, _) = if c { (1, &2) } else { (3, &4) }; }", vec![]),
+        ("fn f() { let (&n | &n) = &1; let (&(a, _) | &(a, _)) = &(1, &2); }", vec![]),
+        ("fn f() { let (&p | &p) = &&1; }", vec![E0316]),
+        ("fn f() { let &p = &&1 == &&2; }", vec![E0300]),
         ("fn f(c: bool) { let &n = if c { &1 } else { &2 }; let &m = &1 as *const i32 + 0; }", vec![]),
         ("fn f() { let &p = &&1; let (q, _) = (1, &1); let (_, r) = (1, &1); }", vec![E0316; 2]),
     ] {

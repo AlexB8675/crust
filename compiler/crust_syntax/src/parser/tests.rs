@@ -531,6 +531,28 @@ fn misplaced_and_borrowed_receivers_are_explained() {
 }
 
 #[test]
+fn a_parameter_with_mut_is_explained() {
+    let (keyword, method) =
+        ("`mut` is a keyword; use another name", "write `self`, `*self` or `*const self`, without a type");
+    let change = "leave out the `mut`; to change `a`, write `let mut a = a;` in the function";
+    for (source, want, tree) in [
+        ("fn f(mut a: i32, b: i32) { }", change, "(a i32) (b i32)"),
+        ("fn f(mut _: i32, b: i32) { }", "leave out the `mut`", "(_ i32) (b i32)"),
+        ("fn f(mut: i32, b: i32) { }", keyword, "(b i32)"),
+        ("fn f(b: i32, mut) { }", keyword, "(b i32)"),
+        ("fn f(b: i32, match) { }", "`match` is a keyword; use another name", "(b i32)"),
+        ("impl P { fn f(mut self: *P, b: i32) { } }", method, "(b i32)"),
+    ] {
+        assert_eq!((codes(source), help(source)), (vec![E0100], want.into()), "{source}");
+        assert!(
+            parsed(source).tree.contains(&format!("(fn f ({tree})")),
+            "{source}: {}",
+            parsed(source).tree
+        );
+    }
+}
+
+#[test]
 fn alias() {
     let source = "fn f(a: *alias N, b: *const alias N, c: *alias [N], d: *const alias [N], e: alias str, f: *alias [N; 2], g: **N) { }";
     let want = "(fn f ((a alias *N) (b alias *const N) (c alias *[N]) (d alias *const [N]) (e alias str) \
@@ -584,15 +606,9 @@ fn a_misplaced_alias_is_one_error_and_changes_nothing_else() {
         assert_eq!(codes(source), [E0100], "{source}");
         assert_eq!(help(source), want, "{source}");
     }
-    for source in ["fn f(q: *mut const i32) { }", "fn f(q: *mut const alias i32) { }"] {
-        assert_eq!(codes(source), [E0100], "one mistake");
+    for ty in ["*mut const i32", "*mut const alias i32", "*const const alias [i32]"] {
+        assert_eq!(codes(&format!("fn f(q: {ty}) {{ }}")), [E0100], "{ty}");
     }
-    let source = "fn f(mut a: i32, b: i32) { }";
-    assert_eq!(
-        (codes(source), help(source)),
-        (vec![E0100], "copy it in the function: `let mut a = a;`".into())
-    );
-    assert_eq!(parsed(source).tree, "(fn f ((a i32) (b i32)) (block))\n");
     let source = "fn f(p: &alias i32, q: *mut alias i32) { }";
     assert_eq!(codes(source), [E0100, E0100]);
     assert_eq!(parsed(source).tree, tree("fn f(p: *const alias i32, q: *alias i32) { }"));

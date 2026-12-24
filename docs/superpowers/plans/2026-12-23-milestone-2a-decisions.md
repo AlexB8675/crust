@@ -84,7 +84,7 @@ design nor the plan gave an answer, or the plan had to change. "If wrong" says w
 ## The final review
 
 Gemini reviewed the whole branch in four parts, 40 findings in all. 25 were real and are fixed, nearly all with a test
-that failed first. A fifth review, of the fixes themselves, had seven more, six of them real. The worst, in both rounds,
+that failed first. Two more, of the fixes themselves, had 13 more, 10 of them fixed. The worst, in both rounds,
 were ways to turn a pointer into a number that the analysis for `noalias` didn't see, so that release builds could
 calculate something wrong. These are the ones that were dropped:
 
@@ -102,7 +102,7 @@ calculate something wrong. These are the ones that were dropped:
 - LLVM can mix up a pointer that was made from a number with a local variable whose address is equal to that number, as in C.
 - Values with three or more small parts, such as `struct Rgba(u8, u8, u8, u8)`, are passed in memory between functions that aren't inlined. One or two registers would be faster.
 - Temporary values have no lifetime markers, so large ones don't share stack memory.
-- `let p = (&f(), 1).0;`, `let p = [&1][0];` and `let p = match &1 { x => x };` keep the address of a temporary value without E0316. Finding all of them needs the check in the MIR.
+- `let p = (&f(), 1).0;`, `let p = [&1][0];`, `let &p = [&1].as_ptr();` and `let p = match &1 { x => x };` keep the address of a temporary value without E0316. Finding all of them needs the check in the MIR.
 - The text of a `panic!` can't contain braces until formatted printing arrives.
 - A long chain of functions that all change different global variables takes LLVM quadratic time: 37 seconds for 4,000 of them, and clang needs 39 for the same program in C.
 - In debug builds, each element of `["a"; N]` in a global has its own copy of the text.

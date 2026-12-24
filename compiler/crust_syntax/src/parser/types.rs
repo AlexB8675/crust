@@ -73,6 +73,7 @@ impl Parser<'_> {
             let help = if mutable { "write `*const alias T`" } else { "write `const` once" };
             self.unexpected_with_help(what, Some(help));
             self.advance();
+            self.skip_alias();
             return false;
         }
         mutable

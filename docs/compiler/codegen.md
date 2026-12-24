@@ -107,12 +107,12 @@ in one of two ways, depending on the parameters that are pointers, slices, text,
 
 - If none has an `alias` or escapes to memory, each one gets the attribute `noalias`.
 - Otherwise the attribute would promise too much: on a parameter without an `alias`, it is also a promise about the
-  others. And the bytes of a pointer in memory can be a number for somebody else. LLVM may replace a number by an equal
-  one that was made from another pointer, even without knowing that they are pointers. So every parameter without
-  an `alias` gets a *scope* instead, and every load, store, copy and call says what is known from its `Origin` (see
-  [MIR](mir.md#origins)): `!alias.scope` lists the parameters that it surely goes through one of, and `!noalias` those
-  that it surely doesn't go through. LLVM concludes that two uses of memory don't overlap if all scopes of one are
-  excluded by the other.
+  others. And the bytes of a pointer in memory can be a number for somebody else, also for a C function that gets
+  it. LLVM may replace a number by an equal one that was made from another pointer, even without knowing that they
+  are pointers. So every parameter without an `alias` gets a *scope* instead, and every load, store, copy and call
+  says what is known from its `Origin` (see [MIR](mir.md#origins)): `!alias.scope` lists the parameters that it
+  surely goes through one of, and `!noalias` those that it surely doesn't go through. LLVM concludes that two uses
+  of memory don't overlap if all scopes of one are excluded by the other.
 
 | Origin | `!alias.scope` | `!noalias` |
 |---|---|---|
