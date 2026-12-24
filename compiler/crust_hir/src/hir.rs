@@ -371,6 +371,10 @@ impl Pattern {
         patterns.iter().chain(fields.iter().map(|(_, pattern)| pattern))
     }
 
+    pub fn has_variables(&self) -> bool {
+        matches!(self.kind, PatternKind::Bind(_)) || self.parts().any(Pattern::has_variables)
+    }
+
     /// Calls `visit` for each literal in this pattern.
     pub fn for_each_literal(&self, visit: &mut impl FnMut(ExprId)) {
         match self.kind {

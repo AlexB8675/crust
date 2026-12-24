@@ -400,6 +400,13 @@ fn addresses_of_temporary_values() {
         ("fn f(c: bool) -> *const i32 { if c { &1 } else { &2 } }", vec![E0316, E0316]),
         ("fn f() { let p = &(1 + 2) + 0; let q = &1 - 1; }", vec![E0316, E0316]),
         ("fn f() { let n = &1 - &1; let same = &1 == &2; }", vec![]),
+        // Only what a variable gets is kept.
+        ("fn f() { let _ = &1; let &n = &1; let &(a, _) = &(1, 2); let &(_, &b) = &(1, &2); }", vec![]),
+        ("struct S { x: i32 } fn f() { let &S { x } = &S { x: 1 }; }", vec![]),
+        ("struct S { x: i32 } fn f() { let S { x } = &S { x: 1 }; }", vec![E0316]),
+        ("struct S { x: *const i32, n: i32 } fn f() { let S { n, .. } = S { x: &1, n: 1 }; }", vec![]),
+        ("struct S { x: *const i32, n: i32 } fn f() { let S { n, x } = S { x: &1, n: 1 }; }", vec![E0316]),
+        ("fn f() { let &p = &&1; let (q, _) = (1, &1); let (_, r) = (1, &1); }", vec![E0316; 2]),
     ] {
         assert_eq!(codes(source), want, "{source}");
     }
@@ -683,6 +690,11 @@ fn broken_types_and_functions_cause_no_more_errors() {
         ("struct P { } fn f() { P::i32::new(); }", vec![E0202]),
         ("struct i32; fn f() { let x: i32 = i32; }", vec![E0201]),
         ("fn f() { let x: (i32, +) = (1, 2); }", vec![E0100]),
+        ("fn f() { (x, 1) as i32; }", vec![E0200]),
+        ("fn f(p: *const [nope]) { p as *const [i32]; }", vec![E0202]),
+        ("fn f() { (x, 1) + 1; }", vec![E0200]),
+        ("fn f() { -(1, x); !(1, x); }", vec![E0200]),
+        ("fn f() { (1, x) < (1, 2); }", vec![E0200]),
     ] {
         assert_eq!(codes(source), want, "{source}");
     }
@@ -839,6 +851,12 @@ fn a_cast_does_not_change_the_values_of_an_array() {
         let source = format!("fn f() {{ let b = 1; let a = [b, 2]; {value} as *const [u8]; }}");
         assert_eq!(codes(&source), [E0306], "{value}");
     }
+}
+
+#[test]
+fn a_mistake_in_an_array_names_the_value_that_decided() {
+    let error = error("fn f(a: *i32, b: *const i32) { [a, b, 1]; }");
+    assert_eq!(error.secondary[0].text, "this is `*const i32`");
 }
 
 #[test]
@@ -1239,6 +1257,7 @@ fn patterns_for_unknown_values_cause_no_more_errors() {
         ("match s { S { x: true } => { } S { x: 'a' } => { } S { x: 1 } => { } }", vec![E0202]),
         ("match s { S { x: \"a\" } => { } S { x: 1.5 } => { } S { x: &1 } => { } }", vec![E0202]),
         ("let S { x: V::Number(n) } = s; n + 1.0;", vec![E0202]),
+        ("match &s { S { x } => { x * 2; *x * 2; } }", vec![E0202]),
     ] {
         let mut found = codes(&format!("{items} fn f(s: S) {{ {body} }}"));
         found.sort();
@@ -1343,8 +1362,15 @@ fn large_matches_stay_fast() {
     );
     let ranges: String = (0..1000).map(|n| format!("{}..={} => {n}, ", n * 10, n * 10 + 15)).collect();
     let ranges = format!("fn f(n: i32) -> i32 {{ match n {{ {ranges} _ => 0 }} }}");
+    // One arm with many alternatives in many columns.
+    let (columns, alternatives) = (2_000, (0..5_000).map(|n| n.to_string()).collect::<Vec<_>>().join(" | "));
+    let wide = format!(
+        "fn f(v: ({})) -> i32 {{ match v {{ ({alternatives}, {}) => 1, _ => 0 }} }}",
+        "i32, ".repeat(columns),
+        "1, ".repeat(columns - 1)
+    );
     let never_reached = vec![W0001; 42];
-    for (source, want) in [(numbers, &[][..]), (enums, &never_reached), (ranges, &[])] {
+    for (source, want) in [(numbers, &[][..]), (enums, &never_reached), (ranges, &[]), (wide, &[])] {
         // Other tests run at the same time, so the best of a few tries counts.
         let time = (0..5).map(|_| time_to_check(&source, want)).min().unwrap();
         assert!(time.as_millis() < 100, "took {time:?}");

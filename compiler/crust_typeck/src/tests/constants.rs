@@ -374,6 +374,7 @@ fn calculations_that_always_fail() {
         "T[N]",
         "&a[..4]",
         "&a[4..]",
+        "&a[4..y as usize]",
         "&a[2..1]",
         "&T[N + 1..]",
         "&p[..4]",
@@ -525,6 +526,8 @@ fn a_mistake_in_a_constant_is_one_error() {
         ("static A: i32 = x; fn f() -> i32 { A + 1 }", E0200),
         ("fn f(a: [i32; true]) { a.foo; a[0] == \"\"; } fn g() { f(1); }", E0300),
         ("const A: [i32; 2] = [1 / 0, 2]; const B: i32 = A[1];", E0319),
+        ("const A: i32 = { 1 / 0; 0 }; const B: i32 = 1 / A;", E0319),
+        ("const A: usize = [1 / 0, 2].len(); fn f() -> i32 { [1, 2][A] }", E0319),
     ] {
         assert_eq!(codes(source), [code], "{source}");
     }

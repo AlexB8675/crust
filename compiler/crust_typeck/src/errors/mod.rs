@@ -244,6 +244,9 @@ impl Checker<'_> {
     }
 
     fn does_not_work_on(&mut self, op: &str, ty: TypeId, operand: ExprId, help: String) {
+        if self.infer.has_error(ty) {
+            return;
+        }
         let ty = self.name_of(ty);
         self.out.push(
             Diagnostic::error(Code::E0305, self.span(operand), format!("`{op}` doesn't work on `{ty}`"))
@@ -253,6 +256,9 @@ impl Checker<'_> {
     }
 
     pub fn wrong_cast(&mut self, value: ExprId, from: TypeId, to: TypeId) {
+        if self.infer.has_error(from) || self.infer.has_error(to) {
+            return;
+        }
         let is_test = to == TypeId::BOOL && self.infer.types.get(from).is_number();
         let is_address = match (self.infer.types.get(from), self.infer.types.get(to)) {
             (Type::Pointer { .. }, other) | (other, Type::Pointer { .. }) => matches!(other, Type::Int(_)),

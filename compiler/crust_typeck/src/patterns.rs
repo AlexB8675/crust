@@ -163,7 +163,33 @@ impl<'a> Checker<'a> {
         if self.pattern(pattern, matched) && !is_name {
             self.matches.push(id);
         }
-        init.iter().for_each(|init| self.check_kept_addresses(*init));
+        if let Some(init) = init {
+            self.check_kept_parts(pattern, init);
+        }
+    }
+
+    /// Reports the addresses of temporary values that the variables in a pattern would keep.
+    fn check_kept_parts(&mut self, pattern: &hir::Pattern, value: ExprId) {
+        let body = self.body;
+        match (&pattern.kind, &body.exprs[value].kind) {
+            // The variables get copies of what is behind the address.
+            (hir::PatternKind::Pointer(inner), ExprKind::AddressOf(place)) => {
+                self.check_kept_parts(inner, *place);
+            }
+            (hir::PatternKind::Pointer(_), _) => {}
+            (hir::PatternKind::Tuple(parts), ExprKind::Tuple(values)) => {
+                parts.iter().zip(values).for_each(|(part, value)| self.check_kept_parts(part, *value));
+            }
+            (hir::PatternKind::Adt { fields: parts, .. }, ExprKind::Construct { fields: values, .. }) => {
+                for (field, part) in parts {
+                    if let Some((_, value)) = values.iter().find(|(other, _)| other == field) {
+                        self.check_kept_parts(part, *value);
+                    }
+                }
+            }
+            _ if pattern.has_variables() => self.check_kept_addresses(value),
+            _ => {}
+        }
     }
 
     /// The value of an expression, for a pattern.
@@ -310,6 +336,7 @@ impl<'a> Checker<'a> {
         }
         let ty = match matched.through {
             None => matched.ty,
+            Some(_) if self.infer.has_error(matched.ty) => TypeId::ERROR,
             Some(is_mutable) => {
                 let to = self.infer.shallow(matched.ty);
                 let ty = self.infer.types.intern(Type::Pointer { to, mutable: is_mutable });

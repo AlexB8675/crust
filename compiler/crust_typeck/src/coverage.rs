@@ -327,7 +327,8 @@ impl<'p, T: TypeStore> Search<'_, 'p, T> {
         self.reached.extend(row.chosen.iter().map(|pattern| std::ptr::from_ref(*pattern)));
     }
 
-    /// Turns each row that has alternatives for a part into one row for each of them.
+    /// Turns each row that has alternatives for a part into one row for each of them. Rows are missing if that takes
+    /// too long.
     fn choose_alternatives(&mut self, part: PartId, rows: Vec<Row<'p>>) -> Vec<Row<'p>> {
         let mut done = Vec::with_capacity(rows.len());
         // The rows that are left, from the last to the first.
@@ -346,6 +347,9 @@ impl<'p, T: TypeStore> Search<'_, 'p, T> {
             let after = row.tests.split_off(at + 1);
             row.tests.pop();
             for alternative in alternatives.iter().rev() {
+                if self.took_too_long() {
+                    return done;
+                }
                 let mut row = row.clone();
                 self.add_tests(part, alternative, &mut row.tests);
                 self.steps += row.tests.len() + after.len();

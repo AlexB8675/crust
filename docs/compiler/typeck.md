@@ -147,7 +147,7 @@ allowed, and whether a number fits. They are collected during the walk and check
   two branches of an `if` differ only in this, the result is `*const T`. `convert.rs` has these rules.
 - **Keeping the address of a temporary value** is E0316: in a `let`, an assignment or a returned value, also
   through the last expression of a block, the branches of an `if`, conversions, and `+` and `-`. Each use of a
-  constant is such a value.
+  constant is such a value. A `let` with a pattern only keeps what its variables get, so `let &x = &1;` is fine.
 - **A variable without a type yet** gets the type of the whole value assigned to it, not that of the first
   branch of an `if`. A suggestion in an error never decides a type: `could_unify` only tries.
 

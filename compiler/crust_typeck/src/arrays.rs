@@ -33,7 +33,10 @@ impl Checker<'_> {
             is_broken |= ty == TypeId::ERROR;
             if ty != TypeId::NEVER {
                 common = Some(match common {
-                    Some((so_far, first)) => (self.either(so_far, ty), first),
+                    Some((so_far, first)) => match self.either(so_far, ty) {
+                        same if same == so_far => (so_far, first),
+                        ty => (ty, value),
+                    },
                     None => (ty, value),
                 });
             }

@@ -315,7 +315,7 @@ impl Evaluator<'_> {
                     self.wrong_order(at, value, to);
                     return None;
                 }
-                (Some(None), Some(count)) if value > count.into() => {
+                (_, Some(count)) if value > count.into() => {
                     self.out_of_bounds(at, "range start", value, count);
                     return None;
                 }

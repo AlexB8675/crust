@@ -200,6 +200,8 @@ impl<'a> Work<'a, '_> {
             cast: None,
         };
         let value = evaluator.value(body.root);
+        // The part with the error may not have been needed for the value, but nobody knows what was meant.
+        let value = value.filter(|_| evaluator.out.error_count() == errors_before);
         // Later stages rely on this: without an error, every value is known.
         if value.is_none() && !evaluator.out.has_errors() {
             evaluator.unknown_value(body.root);
