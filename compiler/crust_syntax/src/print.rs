@@ -5,7 +5,8 @@ use std::fmt::Write;
 use crust_source::{Interner, Symbol};
 
 use crate::ast::{
-    Block, Expr, ExprKind, File, FnItem, Item, Path, ReceiverKind, Stmt, StructItem, TypeExpr, UnaryOp,
+    Block, Expr, ExprKind, FieldItem, File, FnItem, Item, Path, Pattern, PatternKind, ReceiverKind, Stmt,
+    TypeExpr, UnaryOp,
 };
 
 /// Prints every item of a file. The order of the parentheses shows how operators were grouped.
@@ -49,7 +50,19 @@ impl Printer<'_> {
                 }
                 self.text(")");
             }
-            Item::Struct(item) => self.structure(item),
+            Item::Struct(item) => {
+                self.text(if item.is_pub { "(pub struct " } else { "(struct " });
+                self.fields(item.name.name, &item.fields);
+            }
+            Item::Enum(item) => {
+                self.text(if item.is_pub { "(pub enum " } else { "(enum " });
+                self.name(item.name.name);
+                for variant in &item.variants {
+                    self.text(" (");
+                    self.fields(variant.name.name, &variant.fields);
+                }
+                self.text(")");
+            }
             Item::Impl(item) => {
                 self.text("(impl ");
                 self.ty(&item.ty);
@@ -63,10 +76,10 @@ impl Printer<'_> {
         }
     }
 
-    fn structure(&mut self, item: &StructItem) {
-        self.text(if item.is_pub { "(pub struct " } else { "(struct " });
-        self.name(item.name.name);
-        for field in &item.fields {
+    /// Prints the name and the fields of a struct or a variant, and a `)`.
+    fn fields(&mut self, name: Symbol, fields: &[FieldItem]) {
+        self.name(name);
+        for field in fields {
             self.text(" (");
             if let Some(name) = field.name {
                 self.name(name.name);
@@ -155,9 +168,9 @@ impl Printer<'_> {
     fn stmt(&mut self, stmt: &Stmt) {
         match stmt {
             Stmt::Expr(expr) => self.expr(expr),
-            Stmt::Let { mutable, name, ty, init, .. } => {
-                self.text(if *mutable { "(let mut " } else { "(let " });
-                self.name(name.name);
+            Stmt::Let { pattern, ty, init, .. } => {
+                self.text("(let ");
+                self.pattern(pattern);
                 if let Some(ty) = ty {
                     self.text(" (type ");
                     self.ty(ty);
@@ -172,12 +185,85 @@ impl Printer<'_> {
         }
     }
 
+    fn pattern(&mut self, pattern: &Pattern) {
+        match &pattern.kind {
+            PatternKind::Any => self.text("_"),
+            PatternKind::Bind { mutable, name, .. } => {
+                self.text(if *mutable { "mut " } else { "" });
+                self.name(name.name);
+            }
+            PatternKind::Literal(value) => self.expr(value),
+            PatternKind::Range { from, to } => self.list("..=", [&**from, to]),
+            PatternKind::Pointer(inner) => {
+                self.text("(& ");
+                self.pattern(inner);
+                self.text(")");
+            }
+            PatternKind::Tuple(patterns) => {
+                self.text("(tuple");
+                self.patterns(patterns);
+            }
+            PatternKind::Path { path, .. } => self.path(path),
+            PatternKind::TupleStruct { path, fields, .. } => {
+                self.text("(");
+                self.path(path);
+                self.patterns(fields);
+            }
+            PatternKind::Struct { path, fields, rest, .. } => {
+                self.text("(struct ");
+                self.path(path);
+                for field in fields {
+                    self.text(" (");
+                    self.name(field.name.name);
+                    self.text(" ");
+                    self.pattern(&field.pattern);
+                    self.text(")");
+                }
+                self.text(if *rest { " ..)" } else { ")" });
+            }
+            PatternKind::Or(patterns) => {
+                self.text("(|");
+                self.patterns(patterns);
+            }
+            PatternKind::Error => self.text("error"),
+        }
+    }
+
+    /// Prints the patterns at the end of a list, and its `)`.
+    fn patterns(&mut self, patterns: &[Pattern]) {
+        for pattern in patterns {
+            self.text(" ");
+            self.pattern(pattern);
+        }
+        self.text(")");
+    }
+
+    /// Prints a condition such as `(let pattern value)`.
+    fn let_condition(&mut self, pattern: &Pattern, value: &Expr) {
+        self.text("(let ");
+        self.pattern(pattern);
+        self.text(" ");
+        self.expr(value);
+        self.text(")");
+    }
+
     fn path(&mut self, path: &Path) {
         for name in &path.prefix {
             self.name(name.name);
             self.text("::");
         }
         self.name(path.name.name);
+    }
+
+    /// Prints what runs after a condition, and a `)`.
+    fn branches(&mut self, then: &Block, otherwise: Option<&Expr>) {
+        self.text(" ");
+        self.block(then);
+        if let Some(otherwise) = otherwise {
+            self.text(" ");
+            self.expr(otherwise);
+        }
+        self.text(")");
     }
 
     /// Prints `(head part part …)`.
@@ -271,20 +357,38 @@ impl Printer<'_> {
             ExprKind::If { cond, then, otherwise } => {
                 self.text("(if ");
                 self.expr(cond);
-                self.text(" ");
-                self.block(then);
-                if let Some(otherwise) = otherwise {
+                self.branches(then, otherwise.as_deref());
+            }
+            ExprKind::IfLet { pattern, value, then, otherwise } => {
+                self.text("(if ");
+                self.let_condition(pattern, value);
+                self.branches(then, otherwise.as_deref());
+            }
+            ExprKind::Match { value, arms } => {
+                self.text("(match ");
+                self.expr(value);
+                for arm in arms {
+                    self.text(" (arm ");
+                    self.pattern(&arm.pattern);
                     self.text(" ");
-                    self.expr(otherwise);
+                    if let Some(guard) = &arm.guard {
+                        self.list("if", [guard]);
+                        self.text(" ");
+                    }
+                    self.expr(&arm.body);
+                    self.text(")");
                 }
                 self.text(")");
             }
             ExprKind::While { cond, body } => {
                 self.text("(while ");
                 self.expr(cond);
-                self.text(" ");
-                self.block(body);
-                self.text(")");
+                self.branches(body, None);
+            }
+            ExprKind::WhileLet { pattern, value, body } => {
+                self.text("(while ");
+                self.let_condition(pattern, value);
+                self.branches(body, None);
             }
             ExprKind::Block(block) => self.block(block),
             ExprKind::Return(value) => self.list("return", value.as_deref()),

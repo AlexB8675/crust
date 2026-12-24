@@ -39,7 +39,7 @@ fn time_to_check(source: &str) -> Duration {
     let start = Instant::now();
     let checked = with_deep_stack(|| check(&mut session, file, Profile::Debug));
     let time = start.elapsed();
-    assert!(checked.is_some(), "{}", session.take_errors());
+    assert!(checked.is_some(), "{}", session.take_messages());
     time
 }
 
@@ -78,7 +78,7 @@ fn error_speed() {
         let file = session.sources.add("wrong.crust".into(), source);
         let start = Instant::now();
         with_deep_stack(|| check(&mut session, file, Profile::Debug));
-        let length = session.take_errors().len();
+        let length = session.take_messages().len();
         let time = start.elapsed();
         println!("{name}: {time:?}, {length} bytes of errors");
         assert!(time < Duration::from_secs(1) && length < 200_000);

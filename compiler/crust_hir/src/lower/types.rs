@@ -1,11 +1,11 @@
-//! Lowers types and the definitions of structs.
+//! Lowers types and the definitions of structs and enums.
 
 use std::collections::hash_map::Entry;
 
 use crust_diagnostics::Diagnostic;
-use crust_resolve::{AdtId, Resolution, Resolutions, primitive, structs};
+use crust_resolve::{AdtId, AdtItem, Resolution, Resolutions, adts, primitive};
 use crust_source::{Id, IdVec, Ident, Interner, Symbol};
-use crust_syntax::ast::{File, NodeId, StructItem, TypeExpr};
+use crust_syntax::ast::{FieldItem, File, NodeId, TypeExpr};
 use rustc_hash::FxHashMap;
 
 use crate::hir::*;
@@ -47,7 +47,7 @@ impl TypeLowerer<'_> {
         self.refs.push(TypeRef { kind, span: name.span })
     }
 
-    /// The struct that the name at `node` refers to. Anything else was reported when names were resolved.
+    /// The struct or enum that the name at `node` refers to. Anything else was reported when names were resolved.
     pub fn adt(&self, node: NodeId) -> Option<AdtId> {
         match self.resolutions.names.get(&node) {
             Some(Resolution::Adt(id)) => Some(*id),
@@ -61,28 +61,49 @@ impl TypeLowerer<'_> {
     }
 }
 
-/// The structs of a program, while its functions are lowered.
+/// A variant of an enum by its index, or the only one of a struct.
+pub(super) type VariantId = (AdtId, u32);
+
+/// The structs and enums of a program, while its functions are lowered.
+#[derive(Default)]
 pub(super) struct Adts {
     pub all: IdVec<AdtId, Adt>,
+    /// The index of every variant of an enum.
+    pub variants: FxHashMap<(AdtId, Symbol), u32>,
     /// The index of every field that has a name.
-    pub fields: FxHashMap<(AdtId, Symbol), u32>,
+    pub fields: FxHashMap<(VariantId, Symbol), u32>,
 }
 
 impl Adts {
     pub fn lower(file: &File, types: &mut TypeLowerer) -> Self {
-        let mut adts = Self { all: IdVec::new(), fields: FxHashMap::default() };
-        for item in structs(file) {
-            let id = AdtId::from_index(adts.all.len());
-            let fields = adts.fields(id, item, types);
-            let variants = vec![Variant { name: item.name, shape: item.shape, fields }];
-            adts.all.push(Adt { name: item.name, variants });
+        let mut lowered = Self::default();
+        for item in adts(file) {
+            let id = AdtId::from_index(lowered.all.len());
+            let adt = match item {
+                AdtItem::Struct(item) => {
+                    let fields = lowered.fields((id, 0), &item.fields, types);
+                    let variants = vec![Variant { name: item.name, shape: item.shape, fields }];
+                    Adt { kind: AdtKind::Struct, name: item.name, variants }
+                }
+                AdtItem::Enum(item) => {
+                    let mut variants = Vec::with_capacity(item.variants.len());
+                    for (index, variant) in (0..).zip(&item.variants) {
+                        // The first of two with the same name counts, as with fields.
+                        lowered.variants.entry((id, variant.name.name)).or_insert(index);
+                        let fields = lowered.fields((id, index), &variant.fields, types);
+                        variants.push(Variant { name: variant.name, shape: variant.shape, fields });
+                    }
+                    Adt { kind: AdtKind::Enum, name: item.name, variants }
+                }
+            };
+            lowered.all.push(adt);
         }
-        adts
+        lowered
     }
 
-    fn fields(&mut self, id: AdtId, item: &StructItem, types: &mut TypeLowerer) -> Vec<Field> {
-        let mut fields = Vec::with_capacity(item.fields.len());
-        for field in &item.fields {
+    fn fields(&mut self, id: VariantId, items: &[FieldItem], types: &mut TypeLowerer) -> Vec<Field> {
+        let mut fields = Vec::with_capacity(items.len());
+        for field in items {
             let ty = types.ty(&field.ty);
             if let Some(name) = field.name {
                 match self.fields.entry((id, name.name)) {

@@ -44,7 +44,7 @@ error[E0100]: `panic!` can't show values yet
 9 |     panic!("{}", n);
   |            ^^^^
   |
-  = help: this can only be text without `{` and `}` for now; values need formatted printing, which comes later
+  = help: only text without `{` and `}` works for now; showing values comes later
 
 error[E0100]: `panic!` can't show values yet
   --> macros.crust:10:12
@@ -52,7 +52,7 @@ error[E0100]: `panic!` can't show values yet
 10 |     panic!("n is {n}");
    |            ^^^^^^^^^^
    |
-   = help: this can only be text without `{` and `}` for now; values need formatted printing, which comes later
+   = help: only text without `{` and `}` works for now; showing values comes later
 
 error[E0100]: expected a text, found name `n`
   --> macros.crust:11:12
@@ -76,7 +76,7 @@ error[E0100]: `panic!` can't show values yet
 13 |     panic!("a", "b");
    |            ^^^
    |
-   = help: this can only be text without `{` and `}` for now; values need formatted printing, which comes later
+   = help: only text without `{` and `}` works for now; showing values comes later
 
 error[E0200]: unknown name `panic`
   --> macros.crust:14:5

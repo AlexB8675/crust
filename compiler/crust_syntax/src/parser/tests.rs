@@ -334,8 +334,8 @@ fn junk_in_an_extern_block_does_not_hide_the_rest() {
 #[test]
 fn keywords_of_later_versions_are_reserved() {
     for word in [
-        "alias", "const", "dyn", "enum", "for", "impl", "in", "loop", "match", "move", "self", "Self",
-        "static", "struct", "super", "trait", "type", "use", "where",
+        "alias", "const", "dyn", "enum", "for", "impl", "in", "loop", "match", "move", "self", "static",
+        "struct", "super", "trait", "type", "use", "where",
     ] {
         assert_eq!(codes(&format!("fn f() {{ let {word} = 1; }}")), [E0100], "{word}");
         assert_eq!(codes(&format!("fn f(a: i32, {word}: i32, b: i32) {{ }}")), [E0100], "{word}");
@@ -604,7 +604,7 @@ fn a_range_ends_before_a_block() {
 #[test]
 fn mistakes_in_arrays_and_macros_are_one_error() {
     let slice = "write `*const […]` or `*[…]` for a slice, or `[…; 3]` for an array with 3 values";
-    let values = "this can only be text without `{` and `}` for now; values need formatted printing, which comes later";
+    let values = "only text without `{` and `}` works for now; showing values comes later";
     let text = "write the message, as in `panic!(\"no space left\")`";
     for (source, code, want) in [
         ("fn f(a: [i32]) { }", E0100, slice),
@@ -655,4 +655,171 @@ fn a_length_that_is_nested_too_deeply_is_one_error() {
         with_deep_stack(|| functions(&format!("fn f(a: [i32; {deep}]) {{ }} fn h() {{ }}"))),
         ["f", "h"]
     );
+}
+
+/// The tree of a pattern.
+fn pattern(source: &str) -> String {
+    let tree = tree(&format!("fn f() {{ let {source} = v; }}"));
+    tree.trim_end().strip_prefix("(fn f () (block (let ").unwrap().strip_suffix(" v)))").unwrap().into()
+}
+
+#[test]
+fn enums() {
+    assert_eq!(
+        tree("pub enum V { Null, Number(f64, *V), Pair { a: i32, b: i32, } } enum None { }"),
+        "(pub enum V (Null) (Number (f64) (*V)) (Pair (a i32) (b i32)))\n(enum None)\n"
+    );
+}
+
+#[test]
+fn patterns() {
+    for (source, want) in [
+        ("_", "_"),
+        ("x", "x"),
+        ("mut x", "mut x"),
+        ("(x)", "x"),
+        ("()", "(tuple)"),
+        ("(x,)", "(tuple x)"),
+        ("(x, (_, y))", "(tuple x (tuple _ y))"),
+        ("-1", "(neg 1)"),
+        ("1.5f32", "1.5f32"),
+        ("'a'..='z'", "(..= 'a' 'z')"),
+        ("-5..=-1", "(..= (neg 5) (neg 1))"),
+        ("true | false", "(| true false)"),
+        ("| 1 | 2", "(| 1 2)"),
+        ("| 1", "1"),
+        ("(\"a\" | \"b\", _)", "(tuple (| \"a\" \"b\") _)"),
+        ("&n", "(& n)"),
+        ("&&mut n", "(& (& mut n))"),
+        ("V::Null", "V::Null"),
+        ("V::Number(x, _)", "(V::Number x _)"),
+        ("V::Empty()", "(V::Empty)"),
+        ("P { x, y: 0.0, mut z, .. }", "(struct P (x x) (y 0.0) (z mut z) ..)"),
+        ("P { x: 1 | 2, }", "(struct P (x (| 1 2)))"),
+        ("Self::Pair { .. }", "(struct Self::Pair ..)"),
+        ("Self(x)", "(Self x)"),
+    ] {
+        assert_eq!(pattern(source), want, "{source}");
+    }
+}
+
+#[test]
+fn matches() {
+    for (source, want) in [
+        ("match v { }", "(match v)"),
+        ("match v { V::Null => 1, _ => 2 }", "(match v (arm V::Null 1) (arm _ 2))"),
+        (
+            "match v { 1 => { } 2 => { }, x if x > 1 => f(), }",
+            "(match v (arm 1 (block)) (arm 2 (block)) (arm x (if (> x 1)) (call f)))",
+        ),
+        (
+            "match v { 1 => if a { } else { } _ => -1 }",
+            "(match v (arm 1 (if a (block) (block))) (arm _ (neg 1)))",
+        ),
+        ("match a = 1 { _ => b = 2 }", "(match (= a 1) (arm _ (= b 2)))"),
+        ("match (P { x: 1 }) { P { x } => x }", "(match (struct P (x 1)) (arm (struct P (x x)) x))"),
+        ("-match v { _ => P { x: 1 } }.x", "(neg (field (match v (arm _ (struct P (x 1)))) x))"),
+        (
+            "if let V::Number(n) = v { n } else { 0 }",
+            "(if (let (V::Number n) v) (block (tail n)) (block (tail 0)))",
+        ),
+        ("if a { } else if let 1 | 2 = v { }", "(if a (block) (if (let (| 1 2) v) (block)))"),
+        ("while let P { x, .. } = next(p) { }", "(while (let (struct P (x x) ..) (call next p)) (block))"),
+        ("if let x = (a && b) { }", "(if (let x (and a b)) (block))"),
+        ("if let x = a == b { }", "(if (let x (== a b)) (block))"),
+    ] {
+        assert_eq!(expr(source), want, "{source}");
+    }
+    let source = "fn f() { match v { } -1; while let 1 = v { } match v { _ => { } } }";
+    let want =
+        "(fn f () (block (match v) (neg 1) (while (let 1 v) (block)) (tail (match v (arm _ (block))))))\n";
+    assert_eq!(tree(source), want);
+    assert_eq!(tree("fn f() { let (a, _): T = t; }"), "(fn f () (block (let (tuple a _) (type T) t)))\n");
+}
+
+#[test]
+fn mistakes_in_patterns_and_matches_are_one_error() {
+    let name = "`match` is a keyword; use another name";
+    let public = "a variant and its fields are as public as their enum";
+    let range = "write `..=` and the last value, as in `0..=9`";
+    let rest = "write `_` for each value that isn't needed";
+    let chain = "put the second condition into an `if` inside, or write `(a && b)` for one value";
+    for (source, want) in [
+        ("enum V { A B }", ""),
+        ("enum V { A, match }", name),
+        ("enum V { pub A }", public),
+        ("enum V { A { pub x: i32 } }", public),
+        ("enum V { A(pub i32) }", public),
+        ("enum V { A = 1 }", ""),
+        ("enum V { A(i32 i32) }", ""),
+        ("enum { A }", ""),
+        ("fn f() { let (a, match) = t; a; }", name),
+        ("fn f() { let (a, b); a; }", "only a single name can get its value later"),
+        ("fn f() { let (a, b): (i32, i32); a; }", "only a single name can get its value later"),
+        ("fn f() { let (a, .., b) = t; a + b; }", rest),
+        ("fn f() { let V::A(..) = t; }", rest),
+        ("fn f() { let 1..9 = t; }", range),
+        ("fn f() { let 1.. = t; }", range),
+        ("fn f() { let 1..=x + 1 = t; }", range),
+        ("fn f() { let [a, b] = t; }", "arrays and slices can't be taken apart yet; use `a[0]`"),
+        ("fn f() { let c\"a\" = t; }", "write `\"a\"`, and match a `str`"),
+        ("fn f() { let P { x: } = t; }", ""),
+        ("fn f() { let P { .., x } = t; }", "write the `..` at the end"),
+        ("fn f() { let P { x y } = t; }", ""),
+        ("fn f() { let V::A(x) = t else { return; }; }", "write a `match`, or `if let`, for other values"),
+        ("fn f() { match v { 1 -> 2, 3 => 4 } }", "write `=>` between a pattern and its value"),
+        ("fn f() { match v { 1: 2, 3 => 4 } }", "write `=>` between a pattern and its value"),
+        ("fn f() { match v { 1 || 2 => 2, 3 => 4 } }", "write `|` between two patterns"),
+        ("fn f() { match v { 1 => 2; 3 => 4 } }", "write `,` after the value of an arm"),
+        ("fn f() { match v { 1 => 2 3 => 4 } }", ""),
+        ("fn f() { match v { 1 => , 3 => 4 } }", ""),
+        ("fn f() { match v { + => 1, 3 => 4 } }", ""),
+        ("fn f() { match v { 1 2, 3 => 4 } }", ""),
+        ("fn f() { match v { 1 if => 2, 3 => 4 } }", ""),
+        ("fn f() { match { 1 => 2 } }", "write the value to match before the `{`"),
+        ("fn f() { match { _ => 2, } }", "write the value to match before the `{`"),
+        ("fn f() { if let 1 = v && a { } }", chain),
+        ("fn f() { while let 1 = v || a { } }", chain),
+        ("fn f() { if a && let 1 = v { } }", "put this `let` into an `if` inside"),
+        ("fn f() { if let 1 == v { } }", ""),
+    ] {
+        let source = format!("{source} fn g() {{ }}");
+        let errors = parsed(&source).errors;
+        assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+        assert_eq!(errors[0].code, E0100, "{source}");
+        assert_eq!(errors[0].help.as_deref().unwrap_or_default(), want, "{source}");
+        assert_eq!(functions(&source).last().unwrap(), "g", "{source}");
+    }
+    assert_eq!(codes("fn f() { match v { 1 => 2, } fn g() { }"), [E0102]);
+    assert_eq!(codes("fn f() { match v { 1 => { 2 }, fn g() { }"), [E0102]);
+}
+
+/// The other arms are still checked, so only what is broken may be missing.
+#[test]
+fn a_broken_arm_does_not_hide_the_others() {
+    for (source, want) in [
+        ("match v { 1 -> a, 2 => b }", "(match v (arm 1 a) (arm 2 b))"),
+        ("match v { 1 b, 2 => b }", "(match v (arm error error) (arm 2 b))"),
+        ("match v { +, 2 => b }", "(match v (arm error error) (arm 2 b))"),
+        ("match v { (1, +) => a, 2 => b }", "(match v (arm error a) (arm 2 b))"),
+        ("match v { 1 => a; 2 => b }", "(match v (arm 1 a) (arm 2 b))"),
+        ("match v { 1 => a b c, 2 => b }", "(match v (arm 1 a) (arm error error) (arm 2 b))"),
+    ] {
+        let tree = parsed(&format!("fn f() {{ {source}; 0 }}")).tree;
+        assert_eq!(tree.trim_end(), format!("(fn f () (block {want} (tail 0)))"), "{source}");
+    }
+}
+
+#[test]
+fn deeply_nested_patterns_are_one_error() {
+    let source = |open: &str, close: &str, count: usize| {
+        format!("fn f() {{ let {}x{} = v; }} fn g() {{ }}", open.repeat(count), close.repeat(count))
+    };
+    for (open, close) in [("&", ""), ("(", ",)"), ("P { x: ", " }"), ("V::A(_ | ", ")")] {
+        assert_eq!(codes(&source(open, close, 900)), [], "{open}");
+        assert_eq!(codes(&source(open, close, 50_000)), [E0105], "{open}");
+    }
+    let source =
+        format!("fn f() {{ {}1{} }} fn g() {{ }}", "match v { _ => ".repeat(50_000), " }".repeat(50_000));
+    assert_eq!(codes(&source), [E0105]);
 }

@@ -1,4 +1,4 @@
-//! Printing an error together with the source lines it points at.
+//! Printing an error or a warning together with the source lines it points at.
 
 use std::ops::Range;
 
@@ -27,7 +27,7 @@ struct Excerpt {
     text: String,
 }
 
-/// Renders one error as text that ends in a newline.
+/// Renders one error or warning as text that ends in a newline.
 ///
 /// Every label must be in the same file as the primary one.
 pub fn render(diagnostic: &Diagnostic, sources: &SourceMap) -> String {
@@ -42,7 +42,8 @@ pub fn render(diagnostic: &Diagnostic, sources: &SourceMap) -> String {
     let gutter = markers.last().map_or(1, |last| last.line.to_string().len());
     let empty = " ".repeat(gutter);
 
-    let mut out = format!("error[{}]: {}\n", diagnostic.code.as_str(), diagnostic.message);
+    let code = diagnostic.code;
+    let mut out = format!("{}[{}]: {}\n", code.severity().name(), code.as_str(), diagnostic.message);
     out += &format!("{empty}--> {path}:{}:{}\n{empty} |\n", at.line, at.column);
     let mut printed: Option<Excerpt> = None;
     for marker in markers {
@@ -170,6 +171,13 @@ error[E0307]: `text` can't be changed
   = help: write `let mut text`
 "
         );
+    }
+
+    #[test]
+    fn warnings_say_what_they_are() {
+        let (sources, file) = file("x\n");
+        let warning = Diagnostic::warning(Code::W0001, find(&sources, file, "x", 0), "never reached");
+        assert!(render(&warning, &sources).starts_with("warning[W0001]: never reached\n"));
     }
 
     #[test]

@@ -1,6 +1,6 @@
-//! Checks structs and tuples: their values, fields, methods, and functions such as `P::new`.
+//! Checks structs, enums and tuples: their values, fields, methods, and functions such as `P::new`.
 
-use crust_hir::{ExprId, Program, Shape, TypeRefId};
+use crust_hir::{AdtKind, ExprId, Program, Shape, TypeRefId};
 use crust_resolve::{AdtId, FnId};
 use crust_source::{IdVec, Ident, Interner, Symbol};
 use rustc_hash::FxHashMap;
@@ -66,25 +66,44 @@ pub struct Adjustment {
     pub address: Option<TypeId>,
 }
 
-/// The members of every struct, by name.
+/// The members of every struct and enum, by name.
+#[derive(Default)]
 pub(crate) struct Members {
+    /// Those of structs. The fields of a variant only exist in patterns and new values.
     fields: FxHashMap<(AdtId, Symbol), u32>,
+    pub variants: FxHashMap<(AdtId, Symbol), u32>,
     /// `None` stands for a function with an error in its definition.
     functions: FxHashMap<(AdtId, Symbol), Option<FnId>>,
-    /// The names of all members, in source order.
+    /// All members in source order, functions last.
     names: IdVec<AdtId, Vec<Symbol>>,
+}
+
+/// The two ways to write a member.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Separator {
+    /// `a.x` and `a.f()`
+    Dot,
+    /// `V::Null` and `P::new()`
+    Colons,
 }
 
 impl Members {
     pub fn new(program: &Program) -> Self {
-        let mut members =
-            Self { fields: FxHashMap::default(), functions: FxHashMap::default(), names: IdVec::new() };
+        let mut members = Self::default();
         for (id, adt) in program.adts.iter_enumerated() {
-            let fields = adt.variants[0].fields.iter().filter_map(|field| field.name);
-            for (index, name) in (0..).zip(fields.clone()) {
-                members.fields.insert((id, name.name), index);
+            let (known, names): (_, Vec<_>) = match adt.kind {
+                AdtKind::Struct => {
+                    let fields = adt.variants[0].fields.iter().filter_map(|field| field.name);
+                    (&mut members.fields, fields.map(|name| name.name).collect())
+                }
+                AdtKind::Enum => {
+                    (&mut members.variants, adt.variants.iter().map(|variant| variant.name.name).collect())
+                }
+            };
+            for (index, name) in (0..).zip(&names) {
+                known.insert((id, *name), index);
             }
-            members.names.push(fields.map(|name| name.name).collect());
+            members.names.push(names);
         }
         for (id, function) in program.fns.iter_enumerated() {
             let Some(owner) = function.owner else { continue };
@@ -99,10 +118,16 @@ impl Members {
         members
     }
 
-    /// The names of a struct's fields and functions, or only of its functions.
-    pub fn names(&self, adt: AdtId, only_functions: bool) -> impl Iterator<Item = Symbol> {
+    /// The names of the members that can stand after a separator.
+    pub fn names(&self, adt: AdtId, after: Separator) -> impl Iterator<Item = Symbol> {
+        let others = match after {
+            Separator::Dot => &self.fields,
+            Separator::Colons => &self.variants,
+        };
         let names = self.names[adt].iter().copied();
-        names.filter(move |name| !only_functions || self.functions.contains_key(&(adt, *name)))
+        names.filter(move |name| {
+            self.functions.contains_key(&(adt, *name)) || others.contains_key(&(adt, *name))
+        })
     }
 }
 
@@ -145,7 +170,7 @@ impl Checker<'_> {
         self.nested_type(id, Type::Tuple(parts))
     }
 
-    /// Checks a new value of a struct.
+    /// Checks a new value of a struct or an enum.
     pub fn construct(&mut self, adt: AdtId, variant: u32, fields: &[(u32, ExprId)]) -> TypeId {
         let written = &self.program.adts[adt].variants[variant as usize].fields;
         for &(index, value) in fields {
@@ -253,7 +278,11 @@ impl Checker<'_> {
     pub fn find_field(&mut self, ty: TypeId, name: Symbol) -> Option<(u32, TypeId)> {
         match self.infer.look(ty) {
             Look::Known(Type::Adt(adt)) => {
-                let variant = &self.infer.types.adt(adt).variants[0];
+                let definition = self.infer.types.adt(adt);
+                if definition.kind == AdtKind::Enum {
+                    return None;
+                }
+                let variant = &definition.variants[0];
                 let index = match variant.shape {
                     Shape::Tuple => field_number(self.names, name)?,
                     Shape::Named | Shape::Unit => *self.members.fields.get(&(adt, name))?,

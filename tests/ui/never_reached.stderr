@@ -1,0 +1,51 @@
+warning[W0001]: this pattern is never reached
+ --> never_reached.crust:8:33
+  |
+8 |     match n { 0 => { } _ => { } 1 => { } }
+  |                                 ^ the patterns before it cover all of its values
+
+warning[W0001]: this pattern is never reached
+ --> never_reached.crust:9:23
+  |
+9 |     match n { 1 | 2 | 1 => { } 0..=10 => { } 5..=8 | 11 => { } _ => { } }
+  |                       ^ the patterns before it cover all of its values
+
+warning[W0001]: this pattern is never reached
+ --> never_reached.crust:9:46
+  |
+9 |     match n { 1 | 2 | 1 => { } 0..=10 => { } 5..=8 | 11 => { } _ => { } }
+  |                                              ^^^^^ the patterns before it cover all of its values
+
+warning[W0001]: this pattern is never reached
+  --> never_reached.crust:10:15
+   |
+10 |     match n { 10..=1 => { } m => { } }
+   |               ^^^^^^ no value is in this range
+   |
+   = help: write the smaller value first
+
+warning[W0001]: this pattern is never reached
+  --> never_reached.crust:14:9
+   |
+14 |         V::Pair { a: 1, b: true } => { }
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^ the patterns before it cover all of its values
+
+warning[W0001]: this pattern is never reached
+  --> never_reached.crust:17:9
+   |
+17 |         V::Null => { }
+   |         ^^^^^^^ the patterns before it cover all of its values
+
+warning[W0001]: this pattern is never reached
+  --> never_reached.crust:19:51
+   |
+19 |     match small { 0..=127 => { } 128..=255 => { } _ => { } }
+   |                                                   ^ the patterns before it cover all of its values
+
+warning[W0001]: this pattern is never reached
+  --> never_reached.crust:20:35
+   |
+20 |     match text { "a" => { } "b" | "a" => { } _ => { } }
+   |                                   ^^^ the patterns before it cover all of its values
+
+8 warnings

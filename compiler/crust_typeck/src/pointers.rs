@@ -134,6 +134,9 @@ impl Checker<'_> {
                 self.check_kept_addresses(then);
                 self.check_kept_addresses(otherwise);
             }
+            ExprKind::Match { ref arms, .. } => {
+                arms.iter().for_each(|arm| self.check_kept_addresses(arm.body));
+            }
             ExprKind::Tuple(ref values) | ExprKind::Array(ref values) => {
                 values.iter().for_each(|value| self.check_kept_addresses(*value));
             }

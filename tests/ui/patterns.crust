@@ -1,0 +1,107 @@
+enum V {
+    Null,
+    Number(f64),
+    Pair { a: i32, b: i32 },
+}
+
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+struct Two(i32, i32);
+
+fn variants(v: V, p: *const V) {
+    match v {
+        Null => { }
+        Number(n) => { }
+        V::Nul => { }
+        _ => { }
+    }
+    match v {
+        V::Number => { }
+        V::Number(a, b) => { }
+        V::Number { a } => { }
+        V::Pair(a, b) => { }
+        V::Pair { a } => { }
+        V::Pair { a, c, .. } => { }
+        V::Pair { a, a: 1, b } => { }
+        V::Null() => { }
+        Point { x, y } => { }
+        1 => { }
+        (a, b) => { }
+        _ => { }
+    }
+    match p {
+        1 => { }
+        &V::Null => { }
+        &&V::Null => { }
+        _ => { }
+    }
+}
+
+fn values(n: i32, small: u8, text: str, x: f64, t: (i32, bool), point: Point) {
+    match n {
+        1.5 => { }
+        'a' => { }
+        true => { }
+        "one" => { }
+        &m => { }
+        5..='z' => { }
+        _ => { }
+    }
+    match small {
+        256 => { }
+        -1 => { }
+        250..=300 => { }
+        _ => { }
+    }
+    match text { 1 => { } "a"..="b" => { } _ => { } }
+    match x { 1 => { } 1.0..=2.0 => { } _ => { } }
+    match t { (1, 2) => { } (a, b, c) => { } _ => { } }
+    let Two(first) = Two(1, 2);
+    let Point { x } = point;
+    let (a, b): (i32, i32) = (1, true);
+    let (c, c) = (1, 2);
+}
+
+fn alternatives(v: V, t: (V, i32)) {
+    match v {
+        V::Pair { a, .. } | V::Null => { }
+        V::Pair { a: n, .. } | V::Number(n) => { }
+        _ => { }
+    }
+    match t {
+        (Null | Number, _) => { }
+        _ => { }
+    }
+}
+
+fn arms(v: V, n: i32) -> i32 {
+    let text: str = match n { 1 => "one", 2 => 2, _ => "many" };
+    let a = match n { 1 => 1, _ => true };
+    match n { 1 if n => { } _ => { } }
+    let b = if let V::Number(n) = v { 1 };
+    match n { m => { m = 2; } }
+    match v { V::Null => 1, _ => { } }
+}
+
+fn use_enums(v: V) {
+    V { };
+    V::Number;
+    V::Number(1);
+    V::Pair { a: 1 };
+    V::Pair(1, 2);
+    V::Null { };
+    V::Other;
+    V::number(1.0);
+    v.a;
+    v.Null;
+    v == V::Null;
+    v as i32;
+    let w: V = Null;
+}
+
+enum Itself { End, More(Itself) }
+
+enum Twice { A, B(i32), A }

@@ -14,7 +14,8 @@ use crate::memory::{Loaded, scalar_type};
 
 /// A parameter of a compiled function.
 enum Param<'a> {
-    Value(Scalar),
+    /// If the flag is set, it surely has a value.
+    Value(Scalar, bool),
     /// A pointer to a copy of a value.
     Copy(&'a Layout),
     /// A pointer to the memory for the result.
@@ -30,8 +31,12 @@ fn params<'a>(signature: &Signature, layouts: &'a Layouts) -> Vec<Param<'a>> {
     for layout in signature.params.iter().map(|ty| layouts.of(*ty)) {
         match layout.value {
             ValueKind::Nothing => {}
-            ValueKind::Scalar(kind) => params.push(Param::Value(kind)),
-            ValueKind::Pair(first, second, _) => params.extend([Param::Value(first), Param::Value(second)]),
+            ValueKind::Scalar(kind) => params.push(Param::Value(kind, true)),
+            ValueKind::Pair(first, second, _) => {
+                let is_nullable = |kind| kind == Scalar::NullablePointer;
+                params.push(Param::Value(first, !is_nullable(second)));
+                params.push(Param::Value(second, !is_nullable(first)));
+            }
             ValueKind::Memory => params.push(Param::Copy(layout)),
         }
     }
@@ -57,7 +62,7 @@ pub fn declare(session: &Session, input: &Input, function: &mir::Function) -> ll
     let types: Vec<_> = params
         .iter()
         .map(|param| match param {
-            Param::Value(kind) => scalar_type(session, *kind),
+            Param::Value(kind, _) => scalar_type(session, *kind),
             Param::Copy(_) | Param::Result(_) => session.pointer_type(),
         })
         .collect();
@@ -76,7 +81,11 @@ pub fn declare(session: &Session, input: &Input, function: &mir::Function) -> ll
     for (index, param) in params.iter().enumerate() {
         let place = AttributePlace::Param(index);
         match param {
-            Param::Value(kind) => add_all(session, declared, place, promises(*kind)),
+            Param::Value(kind, has_value) => {
+                if *has_value {
+                    add_all(session, declared, place, promises(*kind));
+                }
+            }
             Param::Copy(layout) => own_memory(session, declared, place, layout),
             Param::Result(layout) => {
                 own_memory(session, declared, place, layout);
@@ -86,8 +95,11 @@ pub fn declare(session: &Session, input: &Input, function: &mir::Function) -> ll
     }
     match result {
         ValueKind::Scalar(kind) => add_all(session, declared, AttributePlace::Return, promises(kind)),
-        ValueKind::Pair(..) => add_all(session, declared, AttributePlace::Return, &["noundef"]),
-        ValueKind::Nothing | ValueKind::Memory => {}
+        // This is a promise about both parts.
+        ValueKind::Pair(first, second, _) if ![first, second].contains(&Scalar::NullablePointer) => {
+            add_all(session, declared, AttributePlace::Return, &["noundef"]);
+        }
+        ValueKind::Pair(..) | ValueKind::Nothing | ValueKind::Memory => {}
     }
     declared
 }
@@ -102,7 +114,7 @@ fn add_all(session: &Session, function: llvm::Function, place: AttributePlace, n
 fn promises(kind: Scalar) -> &'static [&'static str] {
     match kind {
         Scalar::Pointer => &["noundef", "nonnull"],
-        Scalar::Int(_) | Scalar::Float(_) | Scalar::Bool => &["noundef"],
+        Scalar::NullablePointer | Scalar::Int(_) | Scalar::Float(_) | Scalar::Bool => &["noundef"],
     }
 }
 

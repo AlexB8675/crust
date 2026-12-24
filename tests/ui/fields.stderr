@@ -106,7 +106,7 @@ error[E0314]: the fields `x` and `y` have no value
 34 |     Point { };
    |     ^^^^^ missing here
 
-error[E0314]: the field `x` has two values
+error[E0314]: the field `x` is given twice
   --> fields.crust:35:29
    |
 35 |     Point { x: 1.0, y: 2.0, x: 3.0 };

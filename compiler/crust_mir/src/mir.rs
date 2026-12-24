@@ -1,6 +1,6 @@
 //! The data structures of the MIR.
 
-use crust_hir::{BinaryOp, UnaryOp};
+use crust_hir::{AdtKind, BinaryOp, UnaryOp};
 use crust_resolve::FnId;
 use crust_source::{Id, IdVec, Ident, Interner, Span, Symbol};
 use crust_typeck::{Signature, Type, TypeId, Types};
@@ -30,7 +30,7 @@ pub struct Program {
 
 pub struct Function {
     pub name: Ident,
-    /// The name of the struct whose `impl` block it is in.
+    /// The name of the type whose `impl` block it is in.
     pub owner: Option<Ident>,
     pub is_extern: bool,
     pub signature: Signature,
@@ -61,12 +61,14 @@ pub struct Path {
 }
 
 /// One step from a place to another.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Projection {
     /// To what the pointer in this place points to.
     Deref,
     /// To a field of a struct or tuple.
     Field(u32),
+    /// To a field of an enum that is this variant.
+    VariantField { variant: u32, field: u32 },
     /// To the value of an array with this number, which exists.
     Element(u32),
     /// To the value of an array whose number is in this slot. A check that it exists comes before.
@@ -123,12 +125,17 @@ pub struct Statement {
     pub span: Span,
 }
 
-/// Only `Assign` does anything. The others mark what the source does to its variables, for the checks, and
-/// `simplify` removes them.
+/// Only `Assign` and `SetVariant` do anything. The others mark what the source does to its variables, for the
+/// checks, and `simplify` removes them.
 pub enum StatementKind {
     Assign {
         target: Place,
         value: Rvalue,
+    },
+    /// Makes an enum this variant. The fields of the variant have their values by now.
+    SetVariant {
+        target: Place,
+        variant: u32,
     },
     /// A `let` without a value: from here on, the variable has none.
     Declare(Slot),
@@ -163,6 +170,8 @@ pub enum Rvalue {
     Cast(Operand, TypeId),
     /// The address of an array can also be used as that of its first value.
     AddressOf(Place),
+    /// The number of the variant that an enum is, as a `u32`.
+    VariantOf(Place),
     /// Moves a pointer by a number of values, which is an `isize` or a `usize`.
     Offset {
         pointer: Operand,
@@ -204,6 +213,13 @@ pub enum TerminatorKind {
         then: BlockId,
         otherwise: BlockId,
     },
+    /// Goes on in the block of the case that a whole number, a character or a `bool` is equal to. Characters count
+    /// as their number, and `false` and `true` as 0 and 1.
+    Switch {
+        value: Operand,
+        cases: Vec<(i128, BlockId)>,
+        otherwise: BlockId,
+    },
     Call {
         callee: FnId,
         args: Vec<Operand>,
@@ -220,7 +236,8 @@ pub enum TerminatorKind {
     Return,
     /// Ends the program with this message.
     Panic(Symbol),
-    /// Stands at the end of blocks that nothing jumps to.
+    /// Stands where the program never gets to: at the end of blocks that nothing jumps to, and where a `match` goes
+    /// on for values that don't exist.
     Unreachable,
 }
 
@@ -252,6 +269,8 @@ pub enum PanicKind {
         at: Operand,
         len: Operand,
     },
+    /// The condition after a pattern has changed the value, so that no pattern fits any more.
+    MatchedValueChanged,
 }
 
 /// What a panic says.
@@ -285,6 +304,7 @@ impl PanicKind {
             PanicKind::InsideCharacter { at, len } => {
                 Numbers(["byte ", " is inside a character of a text with ", " bytes"], [at, len])
             }
+            PanicKind::MatchedValueChanged => Text("the matched value changed during the match"),
         }
     }
 
@@ -379,7 +399,15 @@ impl Projection {
             (Projection::Deref, Type::Pointer { to, .. }) => Some(to),
             (Projection::Field(index), Type::Tuple(parts)) => types.list(parts).get(index as usize).copied(),
             (Projection::Field(index), Type::Adt(adt)) => {
-                types.adt(adt).variants[0].fields.get(index as usize).map(|field| field.ty)
+                let adt = types.adt(adt);
+                let fields = &adt.variants.first().filter(|_| adt.kind == AdtKind::Struct)?.fields;
+                fields.get(index as usize).map(|field| field.ty)
+            }
+            (Projection::VariantField { variant, field }, Type::Adt(adt)) => {
+                let adt = types.adt(adt);
+                let fields =
+                    &adt.variants.get(variant as usize).filter(|_| adt.kind == AdtKind::Enum)?.fields;
+                fields.get(field as usize).map(|field| field.ty)
             }
             (Projection::Element(index), Type::Array { of, len }) if u64::from(index) < len => Some(of),
             (Projection::Index(_), Type::Array { of, .. }) => Some(of),
@@ -407,7 +435,7 @@ impl Rvalue {
                 visit(left);
                 visit(right);
             }
-            Rvalue::AddressOf(_) => {}
+            Rvalue::AddressOf(_) | Rvalue::VariantOf(_) => {}
         }
     }
 }
@@ -415,7 +443,7 @@ impl Rvalue {
 impl TerminatorKind {
     pub fn for_each_operand(&self, mut visit: impl FnMut(&Operand)) {
         match self {
-            TerminatorKind::If { cond, .. } => visit(cond),
+            TerminatorKind::If { cond: value, .. } | TerminatorKind::Switch { value, .. } => visit(value),
             TerminatorKind::Assert { cond, panic, .. } => {
                 visit(cond);
                 panic.operands().for_each(|operand| visit(&operand));
@@ -428,16 +456,19 @@ impl TerminatorKind {
         }
     }
 
-    /// The blocks that can run next.
-    pub fn targets(&self) -> impl Iterator<Item = BlockId> + use<> {
-        let (first, second) = match *self {
+    /// The blocks that can run next. Several cases of a `Switch` can go to the same one.
+    pub fn targets(&self) -> impl Iterator<Item = BlockId> {
+        let (cases, first, second): (&[_], _, _) = match self {
             TerminatorKind::Goto(next)
             | TerminatorKind::Call { next, .. }
-            | TerminatorKind::Assert { next, .. } => (Some(next), None),
-            TerminatorKind::If { then, otherwise, .. } => (Some(then), Some(otherwise)),
-            TerminatorKind::Return | TerminatorKind::Panic(_) | TerminatorKind::Unreachable => (None, None),
+            | TerminatorKind::Assert { next, .. } => (&[], Some(*next), None),
+            TerminatorKind::If { then, otherwise, .. } => (&[], Some(*then), Some(*otherwise)),
+            TerminatorKind::Switch { cases, otherwise, .. } => (cases, None, Some(*otherwise)),
+            TerminatorKind::Return | TerminatorKind::Panic(_) | TerminatorKind::Unreachable => {
+                (&[], None, None)
+            }
         };
-        first.into_iter().chain(second)
+        cases.iter().map(|(_, block)| *block).chain(first).chain(second)
     }
 
     pub fn for_each_target_mut(&mut self, mut visit: impl FnMut(&mut BlockId)) {
@@ -447,6 +478,10 @@ impl TerminatorKind {
             | TerminatorKind::Assert { next, .. } => visit(next),
             TerminatorKind::If { then, otherwise, .. } => {
                 visit(then);
+                visit(otherwise);
+            }
+            TerminatorKind::Switch { cases, otherwise, .. } => {
+                cases.iter_mut().for_each(|(_, block)| visit(block));
                 visit(otherwise);
             }
             TerminatorKind::Return | TerminatorKind::Panic(_) | TerminatorKind::Unreachable => {}

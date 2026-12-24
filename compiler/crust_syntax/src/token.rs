@@ -71,7 +71,7 @@ token_kinds! {
     Where "where" While "while" Underscore "_"
 
     LeftParen "(" RightParen ")" LeftBrace "{" RightBrace "}" LeftBracket "[" RightBracket "]"
-    Comma "," Semicolon ";" Colon ":" ColonColon "::" Arrow "->" Dot "." DotDot ".." DotDotEqual "..=" Hash "#" Question "?"
+    Comma "," Semicolon ";" Colon ":" ColonColon "::" Arrow "->" FatArrow "=>" Dot "." DotDot ".." DotDotEqual "..=" Hash "#" Question "?"
 
     Plus "+" Minus "-" Star "*" Slash "/" Percent "%"
     And "&" Or "|" Caret "^" Not "!" ShiftLeft "<<" ShiftRight ">>" AndAnd "&&" OrOr "||"

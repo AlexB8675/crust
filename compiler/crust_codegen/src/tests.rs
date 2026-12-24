@@ -588,3 +588,88 @@ fn an_address_in_an_array_that_may_not_exist() {
     assert_contains(function(&debug, "address"), &["getelementptr [8 x i8], ptr"]);
     assert_contains(function(&debug, "read"), &["getelementptr inbounds [8 x i8], ptr"]);
 }
+
+const ENUMS: &str = "enum V { Null, Number(f64), Pair { a: i32, b: i32 } }
+    enum Maybe { None, Some(*i32) } enum Text { None, Some(str) } enum Both { None, Some(*i32, *i32) }";
+
+#[test]
+fn a_match_is_a_switch() {
+    let source = format!(
+        "{ENUMS} fn f(v: V) -> f64 {{ match v {{ V::Null => 0.5, V::Number(n) => n, V::Pair {{ a, .. }} => a as f64 }} }}
+        fn main() {{ f(V::Null); f(V::Number(1.0)); f(V::Pair {{ b: 2, a: 1 }}); }}"
+    );
+    let ir = ir(&source, Debug);
+    let f = function(&ir, "f");
+    assert_contains(
+        f,
+        &["load i8, ptr", "zext i8 ", "switch i32 ", "i32 0, label", "i32 1, label", "i32 2, label"],
+    );
+    assert_eq!(f.matches("switch").count(), 1);
+    // The default leads to a block that is never reached.
+    assert_contains(f, &["unreachable"]);
+    assert_contains(function(&ir, "main"), &["store i8 0, ptr", "store i8 1, ptr", "store i8 2, ptr"]);
+}
+
+#[test]
+fn numbers_and_ranges_are_tested_directly() {
+    let source = "fn f(a: i8, b: char, c: bool, d: u64) -> i32 {
+            let n = match (a, b, c) { (-128, _, _) => 1, (_, 'é', _) => 2, (_, _, true) => 3, _ => 4 };
+            n + match d { 18446744073709551615 => 1, 100..=1000 => 2, _ => 3 }
+        }
+        fn main() { f(1, 'a', true, 2); }";
+    let ir = ir(source, Debug);
+    let f = function(&ir, "f");
+    assert_contains(f, &["i8 -128, label", "i32 233, label", "i1 true, label", "i64 -1, label"]);
+    assert_contains(f, &["icmp uge i64", "icmp ule i64"]);
+}
+
+#[test]
+fn null_is_the_empty_variant() {
+    let source = format!(
+        "{ENUMS} fn some(p: *i32) -> Maybe {{ Maybe::Some(p) }} fn none() -> Maybe {{ Maybe::None }}
+        fn get(m: Maybe) -> i32 {{ match m {{ Maybe::Some(p) => *p, Maybe::None => 0 }} }}
+        fn main() {{ let mut x = 1; get(some(&x)); get(none()); }}"
+    );
+    let ir = ir(&source, Debug);
+    let none = function(&ir, "none");
+    assert_contains(none, &["store ptr null, ptr", "internal noundef ptr"]);
+    assert_contains(function(&ir, "some"), &["internal noundef ptr", "(ptr noundef nonnull"]);
+    assert!(!function(&ir, "some").contains("null,"));
+    assert_contains(function(&ir, "get"), &["(ptr noundef %", "icmp "]);
+}
+
+#[test]
+fn a_value_that_may_be_missing_is_not_promised() {
+    let source = format!(
+        "{ENUMS} struct S {{ p: *i32, m: Maybe }} struct Whole {{ p: *i32, n: i32 }}
+        fn text(t: Text) -> Text {{ t }} fn both(b: Both) -> Both {{ b }} fn s(s: S) -> S {{ s }}
+        fn whole(w: Whole) -> Whole {{ w }}
+        fn main() {{
+            let mut x = 1; text(Text::None); both(Both::None);
+            s(S {{ p: &x, m: Maybe::None }}); whole(Whole {{ p: &x, n: 1 }});
+        }}"
+    );
+    let ir = ir(&source, Debug);
+    let first_line = |name: &str| function(&ir, name).lines().next().unwrap().to_string();
+    assert_contains(&first_line("text"), &["internal { ptr, i64 } @", "(ptr noundef %0, i64 %1)"]);
+    assert_contains(&first_line("both"), &["internal { ptr, ptr } @", "(ptr noundef %0, ptr %1)"]);
+    assert_contains(&first_line("s"), &["internal { ptr, ptr } @", "(ptr %0, ptr noundef %1)"]);
+    assert_contains(
+        &first_line("whole"),
+        &["internal noundef { ptr, i32 } @", "(ptr noundef nonnull %0, i32 noundef %1)"],
+    );
+}
+
+#[test]
+fn enums_cost_nothing_when_optimized() {
+    let source = format!(
+        "{ENUMS} fn number(v: V) -> f64 {{ match v {{ V::Number(n) => n, V::Pair {{ a, b }} => (a + b) as f64, _ => 0.0 }} }}
+        fn get(m: Maybe) -> i32 {{ if let Maybe::Some(p) = m {{ *p }} else {{ 0 }} }}
+        fn main() -> i32 {{
+            let mut x = 7;
+            let sum = number(V::Number(1.5)) + number(V::Pair {{ a: 1, b: 2 }}) + number(V::Null);
+            get(Maybe::Some(&x)) + get(Maybe::None) + (sum * 2.0) as i32
+        }}"
+    );
+    assert_contains(&ir(&source, Release), &["ret i32 16"]);
+}

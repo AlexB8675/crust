@@ -19,12 +19,16 @@ pub fn print_graph(program: &Program, types: &Types, names: &Interner) -> String
             // `\l` ends a line and aligns it to the left.
             let lines: String = printer.lines(body, block).iter().map(|line| escape(line) + "\\l").collect();
             out += &format!("        \"{name}.bb{from}\" [label=\"bb{from}\\l{lines}\"];\n");
-            let is_if = matches!(block.terminator.kind, TerminatorKind::If { .. });
             for (index, to) in block.terminator.kind.targets().enumerate() {
-                let label = match (is_if, index) {
-                    (true, 0) => " [label=yes]",
-                    (true, _) => " [label=no]",
-                    (false, _) => "",
+                let label = match &block.terminator.kind {
+                    TerminatorKind::If { .. } => {
+                        if index == 0 { " [label=yes]" } else { " [label=no]" }.into()
+                    }
+                    TerminatorKind::Switch { cases, .. } => match cases.get(index) {
+                        Some((value, _)) => format!(" [label=\"{value}\"]"),
+                        None => " [label=else]".into(),
+                    },
+                    _ => String::new(),
                 };
                 out += &format!("        \"{name}.bb{from}\" -> \"{name}.bb{}\"{label};\n", to.index());
             }

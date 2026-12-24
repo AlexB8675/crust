@@ -1,8 +1,8 @@
-//! Building and collecting errors.
+//! Building and collecting errors and warnings.
 
 use crust_source::Span;
 
-use crate::Code;
+use crate::{Code, Severity};
 
 /// A place in the source, with a short note about it.
 #[derive(Clone, Debug)]
@@ -11,6 +11,7 @@ pub struct Label {
     pub text: String,
 }
 
+/// An error or a warning.
 #[derive(Clone, Debug)]
 pub struct Diagnostic {
     pub code: Code,
@@ -24,9 +25,19 @@ pub struct Diagnostic {
 
 impl Diagnostic {
     pub fn error(code: Code, span: Span, message: impl Into<String>) -> Self {
+        assert_eq!(code.severity(), Severity::Error);
+        Self::new(code, span, message.into())
+    }
+
+    pub fn warning(code: Code, span: Span, message: impl Into<String>) -> Self {
+        assert_eq!(code.severity(), Severity::Warning);
+        Self::new(code, span, message.into())
+    }
+
+    fn new(code: Code, span: Span, message: String) -> Self {
         Self {
             code,
-            message: message.into(),
+            message,
             primary: Label { span, text: String::new() },
             secondary: Vec::new(),
             help: None,
@@ -39,7 +50,7 @@ impl Diagnostic {
         self
     }
 
-    /// Points at another place that helps explain the error.
+    /// Points at another place that helps explain it.
     pub fn also(mut self, span: Span, text: impl Into<String>) -> Self {
         self.secondary.push(Label { span, text: text.into() });
         self
@@ -52,7 +63,7 @@ impl Diagnostic {
     }
 }
 
-/// Every error found so far. No stage stops at the first one.
+/// Every error and warning found so far. No stage stops at the first one.
 #[derive(Default)]
 pub struct Diagnostics {
     all: Vec<Diagnostic>,
@@ -63,11 +74,12 @@ impl Diagnostics {
         self.all.push(diagnostic);
     }
 
+    /// Whether something was found that is more than a warning.
     pub fn has_errors(&self) -> bool {
-        !self.all.is_empty()
+        self.all.iter().any(|found| found.code.severity() == Severity::Error)
     }
 
-    /// The errors in source order, whichever stage found them.
+    /// Everything in source order, whichever stage found it.
     pub fn into_sorted(mut self) -> Vec<Diagnostic> {
         self.all.sort_by_key(|d| (d.primary.span.file, d.primary.span.start, d.code));
         self.all
@@ -90,5 +102,16 @@ mod tests {
         assert!(all.has_errors());
         let order: Vec<_> = all.into_sorted().into_iter().map(|d| d.message).collect();
         assert_eq!(order, ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn a_program_with_only_warnings_has_no_errors() {
+        let at = Span::new(FileId::from_index(0), 0, 1);
+        let mut all = Diagnostics::default();
+        all.push(Diagnostic::warning(Code::W0001, at, "never reached"));
+        assert!(!all.has_errors());
+        all.push(Diagnostic::error(Code::E0300, at, "wrong type"));
+        assert!(all.has_errors());
+        assert_eq!(all.into_sorted().len(), 2);
     }
 }

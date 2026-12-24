@@ -1,0 +1,103 @@
+// exit: 0
+
+// An enum of a pointer and an empty variant is a pointer that can be null, also for C.
+
+enum Maybe {
+    None,
+    Some(*u8),
+}
+
+extern "C" {
+    fn realloc(memory: Maybe, size: usize) -> Maybe;
+    fn strchr(text: *const u8, byte: i32) -> Found;
+    fn free(memory: Maybe);
+    fn exit(code: i32);
+}
+
+enum Found {
+    At(*const u8),
+    Nowhere,
+}
+
+enum Part {
+    None,
+    Some(*const [i32]),
+}
+
+struct Holder {
+    maybe: Maybe,
+    number: i32,
+}
+
+fn check(holds: bool, code: i32) {
+    if !holds {
+        exit(code);
+    }
+}
+
+fn is_some(maybe: Maybe) -> bool {
+    match maybe {
+        Maybe::Some(_) => true,
+        Maybe::None => false,
+    }
+}
+
+fn found(byte: i32) -> i32 {
+    let text = c"abc";
+    match strchr(text, byte) {
+        Found::At(place) => (place - text) as i32,
+        Found::Nowhere => -1,
+    }
+}
+
+fn part(values: *const [i32], from: usize) -> Part {
+    if from < values.len() { Part::Some(&values[from..]) } else { Part::None }
+}
+
+fn sum(part: Part) -> i32 {
+    let mut sum = 0;
+    if let Part::Some(values) = part {
+        let mut index = 0;
+        while index < values.len() {
+            sum += values[index];
+            index += 1;
+        }
+    }
+    sum
+}
+
+fn main() {
+    // Null for `None`, and the memory otherwise.
+    let mut memory = realloc(Maybe::None, 4);
+    if let Maybe::Some(bytes) = memory {
+        bytes[0] = 1;
+        bytes[3] = 4;
+    } else {
+        exit(1);
+    }
+    memory = realloc(memory, 1 << 20);
+    match memory {
+        Maybe::Some(bytes) => check(bytes[0] == 1 && bytes[3] == 4, 2),
+        Maybe::None => exit(3),
+    }
+    check(is_some(memory) && !is_some(Maybe::None), 4);
+    free(memory);
+    free(Maybe::None);
+    check(found(97) == 0 && found(99) == 2 && found(100) == -1, 5);
+
+    let mut numbers = [1, 2, 3];
+    check(sum(part(&numbers[..], 1)) == 5 && sum(part(&numbers[..], 3)) == 0, 6);
+
+    let mut holder = Holder { maybe: Maybe::None, number: 5 };
+    check(!is_some(holder.maybe) && holder.number == 5, 7);
+    let mut byte = 9;
+    holder.maybe = Maybe::Some(&byte);
+    check(is_some(holder.maybe) && holder.number == 5, 8);
+    match &holder.maybe {
+        Maybe::Some(place) => **place = 10,
+        Maybe::None => exit(9),
+    }
+    check(byte == 10, 10);
+    holder.maybe = Maybe::None;
+    check(!is_some(holder.maybe) && holder.number == 5, 11);
+}

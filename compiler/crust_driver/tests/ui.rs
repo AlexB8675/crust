@@ -1,4 +1,4 @@
-//! Checks the exact errors for every program in `tests/ui`.
+//! Checks the exact errors and warnings for every program in `tests/ui`.
 //!
 //! The expected output is in the `.stderr` file beside each program. `CRUST_BLESS=1 cargo test --test ui`
 //! writes these files again; read them before committing. A program that starts with `// build` is built
@@ -29,7 +29,9 @@ fn errors_look_as_expected() {
             .output()
             .unwrap();
         let found = text(&output.stderr);
-        assert_eq!(output.status.code(), Some(1), "{}: {found}", source.display());
+        let code = i32::from(found.contains("error["));
+        assert_eq!(output.status.code(), Some(code), "{}: {found}", source.display());
+        assert!(!found.is_empty(), "nothing is wrong with {}", source.display());
 
         let expected_path = source.with_extension("stderr");
         if bless {
@@ -44,10 +46,10 @@ fn errors_look_as_expected() {
 }
 
 #[test]
-fn every_error_code_is_tested() {
+fn every_code_is_tested() {
     let expected = common::sources("ui").into_iter().map(|source| source.with_extension("stderr"));
     let all: String = expected.map(|path| fs::read_to_string(path).unwrap_or_default()).collect();
-    let is_missing = |code: &&Code| !all.contains(&format!("error[{}]", code.as_str()));
+    let is_missing = |code: &&Code| !all.contains(&format!("{}[{}]", code.severity().name(), code.as_str()));
     let missing: Vec<_> = Code::ALL.iter().filter(is_missing).map(|code| code.as_str()).collect();
     assert!(missing.is_empty(), "no test in tests/ui gives {missing:?}");
 }

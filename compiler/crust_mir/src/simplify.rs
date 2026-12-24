@@ -9,7 +9,10 @@ use crate::mir::*;
 pub fn simplify(body: &mut Body) {
     let mut blocks: Vec<Block> = std::mem::take(&mut body.blocks).into_iter().collect();
     for block in &mut blocks {
-        block.statements.retain(|statement| matches!(statement.kind, StatementKind::Assign { .. }));
+        block.statements.retain(|statement| match statement.kind {
+            StatementKind::Assign { .. } | StatementKind::SetVariant { .. } => true,
+            StatementKind::Declare(_) | StatementKind::Read(_) | StatementKind::Change(_) => false,
+        });
     }
     skip_empty_blocks(&mut blocks);
     join_blocks(&mut blocks);

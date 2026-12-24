@@ -6,11 +6,13 @@ mod adts;
 mod arrays;
 mod check;
 mod convert;
+mod coverage;
 mod errors;
 mod infer;
 pub mod layout;
 mod members;
 mod overlay;
+mod patterns;
 mod pointers;
 mod sizes;
 #[cfg(test)]
@@ -19,6 +21,7 @@ mod types;
 
 pub use check::{BodyTypes, Signature, Typed, check};
 pub use errors::{VariableKind, change_of_immutable};
-pub use layout::{Layout, Layouts, Scalar, ValueKind};
+pub use layout::{Layout, Layouts, Scalar, Tag, ValueKind};
 pub use members::{Adjustment, Builtin, Member};
+pub use patterns::{Pattern, PatternKind};
 pub use types::{Adt, Field, FloatType, IntType, ListId, Type, TypeId, Types, Variant};

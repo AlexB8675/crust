@@ -226,7 +226,7 @@ pub(super) fn closing(open: TokenKind) -> TokenKind {
 
 pub(super) fn starts_item(kind: TokenKind) -> bool {
     use TokenKind::*;
-    matches!(kind, Fn | Pub | Extern | Struct | Impl)
+    matches!(kind, Fn | Pub | Extern | Struct | Enum | Impl)
 }
 
 /// Whether no statement can continue past this token.
@@ -237,5 +237,5 @@ pub(super) fn ends_statements(kind: TokenKind) -> bool {
 /// Whether this keyword is normally found at the start of a statement.
 fn starts_statement(kind: TokenKind) -> bool {
     use TokenKind::*;
-    matches!(kind, Let | If | While | Return | Break | Continue)
+    matches!(kind, Let | If | Match | While | Return | Break | Continue)
 }

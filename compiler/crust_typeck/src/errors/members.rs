@@ -1,15 +1,15 @@
 //! Errors about fields, methods and functions that a type doesn't have.
 
 use crust_diagnostics::{Code, Diagnostic};
-use crust_hir::Shape;
+use crust_hir::{AdtKind, Shape};
 use crust_resolve::FnId;
 use crust_source::{Ident, Span};
 
 use super::arrays::instead_in_c;
 use crate::check::Checker;
 use crate::infer::Look;
-use crate::members::{Builtin, FoundFunction};
-use crate::types::{Type, TypeId, TypeStore};
+use crate::members::{Builtin, FoundFunction, Separator};
+use crate::types::{Adt, Type, TypeId, TypeStore};
 
 impl Checker<'_> {
     pub fn no_such_field(&mut self, ty: TypeId, name: Ident) {
@@ -22,12 +22,14 @@ impl Checker<'_> {
             FoundFunction::Usable(function) => Some(self.how_to_call(function)),
             FoundFunction::Broken | FoundFunction::Missing => match self.infer.look(ty) {
                 Look::Known(Type::Tuple(parts)) => numbered_fields(self.infer.types.list(parts).len()),
-                Look::Known(Type::Adt(adt))
-                    if self.infer.types.adt(adt).variants[0].shape == Shape::Tuple =>
-                {
-                    numbered_fields(self.infer.types.adt(adt).variants[0].fields.len())
-                }
-                _ => self.similar_member(ty, name, false),
+                Look::Known(Type::Adt(adt)) => match self.infer.types.adt(adt) {
+                    Adt { kind: AdtKind::Enum, .. } => Some("a `match` gives the fields of a variant".into()),
+                    Adt { variants, .. } if variants[0].shape == Shape::Tuple => {
+                        numbered_fields(variants[0].fields.len())
+                    }
+                    _ => self.similar_member(ty, name, Separator::Dot),
+                },
+                _ => self.similar_member(ty, name, Separator::Dot),
             },
         };
         self.missing_member(ty, "field", name, help);
@@ -39,7 +41,7 @@ impl Checker<'_> {
             _ if self.find_field(ty, name.name).is_some() => {
                 Some("it is a field: write it without parentheses".into())
             }
-            _ => self.similar_member(ty, name, false),
+            _ => self.similar_member(ty, name, Separator::Dot),
         };
         self.missing_member(ty, "method", name, help);
     }
@@ -49,9 +51,15 @@ impl Checker<'_> {
             Some(_) => {
                 Some(format!("it is a field: use it on a value, as in `a.{}`", self.names.get(name.name)))
             }
-            None => self.similar_member(ty, name, true),
+            None => self.similar_member(ty, name, Separator::Colons),
         };
-        self.missing_member(ty, "function", name, help);
+        let what = match self.infer.look(ty) {
+            Look::Known(Type::Adt(adt)) if self.infer.types.adt(adt).kind == AdtKind::Enum => {
+                "variant or function"
+            }
+            _ => "function",
+        };
+        self.missing_member(ty, what, name, help);
     }
 
     fn missing_member(&mut self, ty: TypeId, what: &str, name: Ident, help: Option<String>) {
@@ -67,13 +75,18 @@ impl Checker<'_> {
         format!("it has no `self`: call it with `{name}()`")
     }
 
-    fn similar_member(&mut self, ty: TypeId, name: Ident, only_functions: bool) -> Option<String> {
+    fn similar_member(&mut self, ty: TypeId, name: Ident, after: Separator) -> Option<String> {
         let (names, members) = (self.names, self.members);
         let written = names.get(name.name);
         let meant = match self.infer.look(ty) {
             Look::Known(Type::Adt(adt)) => {
-                let known = members.names(adt, only_functions).map(|name| names.get(name));
-                self.suggester.closest(written, known)
+                let known = members.names(adt, after).map(|name| names.get(name));
+                let meant = self.suggester.closest(written, known)?;
+                let definition = self.infer.types.adt(adt);
+                if after == Separator::Colons && definition.kind == AdtKind::Enum {
+                    return Some(format!("did you mean `{}::{meant}`?", names.get(definition.name.name)));
+                }
+                Some(meant)
             }
             Look::Known(ty) => {
                 let closest = self.suggester.closest(written, Builtin::of(ty).map(Builtin::name));

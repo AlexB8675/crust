@@ -1,8 +1,9 @@
 //! Checks the rules every MIR program follows, to catch mistakes in the compiler itself.
 
-use crust_hir::{BinaryOp, UnaryOp};
+use crust_hir::{AdtKind, BinaryOp, UnaryOp};
 use crust_source::{Id, IdVec};
 use crust_typeck::{IntType, Type, TypeId, Types};
+use rustc_hash::FxHashSet;
 
 use crate::mir::*;
 
@@ -78,6 +79,9 @@ impl Verifier<'_> {
         };
         for block in self.body.blocks.iter() {
             for statement in &block.statements {
+                if let StatementKind::SetVariant { target, .. } = &statement.kind {
+                    count(*target, true);
+                }
                 if let StatementKind::Assign { target, value } = &statement.kind {
                     count(*target, true);
                     value.for_each_operand(|operand| {
@@ -85,7 +89,7 @@ impl Verifier<'_> {
                             count(*place, false);
                         }
                     });
-                    if let Rvalue::AddressOf(place) = value {
+                    if let Rvalue::AddressOf(place) | Rvalue::VariantOf(place) = value {
                         count(*place, false);
                     }
                 }
@@ -122,9 +126,22 @@ impl Verifier<'_> {
                     let found = self.rvalue(value)?;
                     self.fits(found, target)?;
                 }
+                StatementKind::SetVariant { target, variant } => {
+                    let ty = self.place(*target)?;
+                    ensure(self.variant_count(ty).is_some_and(|count| (*variant as usize) < count), || {
+                        format!("uses variant {variant} of {:?}", self.types.get(ty))
+                    })?;
+                }
             }
         }
         self.terminator(&block.terminator.kind)
+    }
+
+    /// How many variants a type has, if it is an enum.
+    fn variant_count(&self, ty: TypeId) -> Option<usize> {
+        let Type::Adt(adt) = self.types.get(ty) else { return None };
+        let adt = self.types.adt(adt);
+        (adt.kind == AdtKind::Enum).then_some(adt.variants.len())
     }
 
     /// Whether a computed value has the type of its target.
@@ -220,6 +237,13 @@ impl Verifier<'_> {
     fn rvalue(&self, value: &Rvalue) -> Result<Found, String> {
         let ty = match value {
             Rvalue::AddressOf(place) => return Ok(Found::PointerTo(self.place(*place)?)),
+            Rvalue::VariantOf(place) => {
+                let ty = self.place(*place)?;
+                ensure(self.variant_count(ty).is_some(), || {
+                    format!("reads the variant of {:?}", self.types.get(ty))
+                })?;
+                Ok(TypeId::U32)
+            }
             Rvalue::Offset { pointer, by } => {
                 let id = self.operand(pointer)?;
                 self.pointed_to(id)?;
@@ -317,6 +341,20 @@ impl Verifier<'_> {
         }
         match kind {
             TerminatorKind::If { cond, .. } => self.same(self.operand(cond)?, TypeId::BOOL),
+            TerminatorKind::Switch { value, cases, .. } => {
+                let known = match self.types.get(self.operand(value)?) {
+                    Type::Int(ty) => ty.min()..=ty.max(),
+                    Type::Bool => 0..=1,
+                    Type::Char => 0..=u32::from(char::MAX).into(),
+                    ty => return Err(format!("has a switch on {ty:?}")),
+                };
+                let mut seen = FxHashSet::default();
+                for (case, _) in cases {
+                    ensure(known.contains(case), || format!("has a case for {case}, which doesn't exist"))?;
+                    ensure(seen.insert(*case), || format!("has two cases for {case}"))?;
+                }
+                Ok(())
+            }
             TerminatorKind::Assert { cond, panic, .. } => {
                 self.same(self.operand(cond)?, TypeId::BOOL)?;
                 panic.operands().try_for_each(|number| self.same(self.operand(&number)?, TypeId::USIZE))

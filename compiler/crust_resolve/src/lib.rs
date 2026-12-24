@@ -2,6 +2,7 @@
 //!
 //! See `docs/compiler/resolve.md`.
 
+mod patterns;
 mod scopes;
 mod suggest;
 #[cfg(test)]
@@ -10,7 +11,8 @@ mod tests;
 use crust_diagnostics::{Code, Diagnostic, Diagnostics};
 use crust_source::{IdVec, Ident, Interner, Span, Symbol};
 use crust_syntax::ast::{
-    Block, Expr, ExprKind, File, FnItem, ImplItem, Item, NodeId, Path, Stmt, StructItem, TypeExpr,
+    Block, EnumItem, Expr, ExprKind, FieldItem, File, FnItem, ImplItem, Item, NodeId, Path, Shape, Stmt,
+    StructItem, TypeExpr,
 };
 pub use crust_syntax::{PrimitiveType, primitive};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -31,7 +33,7 @@ crust_source::define_id!(
 /// What a name refers to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Resolution {
-    /// The `let`, parameter or `self` with this id.
+    /// The variable that the pattern, parameter or `self` with this id defines.
     Local(NodeId),
     Fn(FnId),
     Adt(AdtId),
@@ -42,8 +44,8 @@ pub enum Resolution {
 pub struct Resolutions {
     pub fns: IdVec<FnId, Ident>,
     pub adts: IdVec<AdtId, Ident>,
-    /// What each name refers to, by the id of the expression or type it is written in. For `P::new`, this is
-    /// `P`. Built-in types are left out.
+    /// What each name refers to, by the id of the expression, type or pattern it is written in. For `P::new`,
+    /// this is `P`. Built-in types are left out, and so are the names of new variables.
     pub names: FxHashMap<NodeId, Resolution>,
     /// The function a program starts at. An `extern` function doesn't count, and neither does a method.
     pub main: Option<FnId>,
@@ -57,7 +59,9 @@ pub fn resolve(file: &File, names: &Interner, out: &mut Diagnostics) -> Resoluti
         out,
         items: FxHashMap::default(),
         item_names: Vec::new(),
+        unit_structs: FxHashSet::default(),
         members: FxHashMap::default(),
+        variants: FxHashMap::default(),
         self_type: None,
         scopes: Scopes::default(),
         reported: FxHashSet::default(),
@@ -89,29 +93,51 @@ pub fn functions(file: &File) -> impl Iterator<Item = (&FnItem, Container<'_>)> 
             Item::Fn(function) => (std::slice::from_ref(function), Container::File),
             Item::Extern(block) => (&block.fns[..], Container::Extern),
             Item::Impl(block) => (&block.fns[..], Container::Impl(block)),
-            Item::Struct(_) | Item::Error(_) => (&[][..], Container::File),
+            Item::Struct(_) | Item::Enum(_) | Item::Error(_) => (&[][..], Container::File),
         };
         functions.iter().map(move |function| (function, container))
     })
 }
 
-/// The structs of a file in source order, which is the order of their [`AdtId`]s.
-pub fn structs(file: &File) -> impl Iterator<Item = &StructItem> {
+/// A type that a file defines.
+#[derive(Clone, Copy)]
+pub enum AdtItem<'a> {
+    Struct(&'a StructItem),
+    Enum(&'a EnumItem),
+}
+
+/// The structs and enums of a file in source order, which is the order of their [`AdtId`]s.
+pub fn adts(file: &File) -> impl Iterator<Item = AdtItem<'_>> {
     file.items.iter().filter_map(|item| match item {
-        Item::Struct(item) => Some(item),
+        Item::Struct(item) => Some(AdtItem::Struct(item)),
+        Item::Enum(item) => Some(AdtItem::Enum(item)),
         _ => None,
     })
+}
+
+/// A function or a type of the file.
+struct KnownItem {
+    /// Where it was first defined.
+    name: Ident,
+    /// `"function"`, `"struct"` or `"enum"`
+    what: &'static str,
+    /// What its name refers to.
+    resolution: Resolution,
 }
 
 struct Resolver<'a> {
     names: &'a Interner,
     out: &'a mut Diagnostics,
-    /// Every function and type of the file, where it was first defined, and what its name refers to.
-    items: FxHashMap<Symbol, (Ident, Resolution)>,
+    /// Every function and type of the file.
+    items: FxHashMap<Symbol, KnownItem>,
     /// The names in `items`, in source order.
     item_names: Vec<Symbol>,
-    /// Where the functions in `impl` blocks are defined.
-    members: FxHashMap<(AdtId, Symbol), Span>,
+    /// The structs without fields. In a pattern, their name isn't a new variable.
+    unit_structs: FxHashSet<AdtId>,
+    /// Where the variants of each enum and the functions in `impl` blocks are defined, and which of both they are.
+    members: FxHashMap<(AdtId, Symbol), (Span, &'static str)>,
+    /// The first enum with a variant of this name.
+    variants: FxHashMap<Symbol, Ident>,
     /// What `Self` stands for, inside an `impl` block.
     self_type: Option<Resolution>,
     scopes: Scopes,
@@ -138,16 +164,38 @@ impl Resolver<'_> {
                 block.fns.iter().for_each(|function| _ = self.result.fns.push(function.name));
             }
             Item::Struct(item) => {
-                let id = self.result.adts.push(item.name);
-                if primitive(self.names.get(item.name.name)).is_some() {
-                    let message = format!("`{}` is a built-in type", self.names.get(item.name.name));
-                    self.out.push(Diagnostic::error(Code::E0201, item.name.span, message));
-                    self.items.entry(item.name.name).or_insert((item.name, Resolution::Error));
-                    return;
+                let id = self.declare_type("struct", item.name, item.is_broken);
+                if item.shape == Shape::Unit {
+                    self.unit_structs.insert(id);
                 }
-                self.define("struct", item.name, Resolution::Adt(id), item.is_broken);
+            }
+            Item::Enum(item) => {
+                let id = self.declare_type("enum", item.name, item.is_broken);
+                for variant in &item.variants {
+                    self.variants.entry(variant.name.name).or_insert(item.name);
+                    self.member(id, "variant", variant.name);
+                }
             }
             Item::Error(_) => {}
+        }
+    }
+
+    fn declare_type(&mut self, what: &'static str, name: Ident, is_broken: bool) -> AdtId {
+        let id = self.result.adts.push(name);
+        if primitive(self.names.get(name.name)).is_some() {
+            let message = format!("`{}` is a built-in type", self.names.get(name.name));
+            self.out.push(Diagnostic::error(Code::E0201, name.span, message));
+            self.items.entry(name.name).or_insert(KnownItem { name, what, resolution: Resolution::Error });
+        } else {
+            self.define(what, name, Resolution::Adt(id), is_broken);
+        }
+        id
+    }
+
+    /// Notes a variant or a function that belongs to a type.
+    fn member(&mut self, adt: AdtId, what: &'static str, name: Ident) {
+        if let Some((first, known)) = self.members.insert((adt, name.name), (name.span, what)) {
+            self.defined_twice(if known == what { what } else { "name" }, name, first);
         }
     }
 
@@ -158,16 +206,15 @@ impl Resolver<'_> {
     }
 
     /// Makes the name of an item known. One that is broken or defined twice is an error wherever it is used.
-    fn define(&mut self, what: &str, name: Ident, resolution: Resolution, is_broken: bool) {
-        if let Some((first, known)) = self.items.get_mut(&name.name) {
-            let is_same_kind = std::mem::discriminant(known) == std::mem::discriminant(&resolution);
-            *known = Resolution::Error;
-            let first = first.span;
+    fn define(&mut self, what: &'static str, name: Ident, resolution: Resolution, is_broken: bool) {
+        if let Some(known) = self.items.get_mut(&name.name) {
+            known.resolution = Resolution::Error;
+            let (first, is_same_kind) = (known.name.span, known.what == what);
             self.defined_twice(if is_same_kind { what } else { "name" }, name, first);
             return;
         }
         let resolution = if is_broken { Resolution::Error } else { resolution };
-        self.items.insert(name.name, (name, resolution));
+        self.items.insert(name.name, KnownItem { name, what, resolution });
         self.item_names.push(name.name);
     }
 
@@ -184,25 +231,15 @@ impl Resolver<'_> {
         match item {
             Item::Fn(function) => self.function(function),
             Item::Extern(block) => block.fns.iter().for_each(|function| self.function(function)),
-            Item::Struct(item) => {
-                let mut seen = FxHashMap::default();
-                for field in &item.fields {
-                    self.ty(&field.ty);
-                    if let Some(name) = field.name {
-                        self.define_once("field", name, &mut seen);
-                    }
-                }
-            }
+            Item::Struct(item) => self.fields(&item.fields),
+            Item::Enum(item) => item.variants.iter().for_each(|variant| self.fields(&variant.fields)),
             Item::Impl(block) => {
                 self.ty(&block.ty);
                 let ty = self.impl_type(&block.ty);
                 self.self_type = Some(ty);
                 for function in &block.fns {
-                    if let Resolution::Adt(adt) = ty
-                        && let name = function.name
-                        && let Some(first) = self.members.insert((adt, name.name), name.span)
-                    {
-                        self.defined_twice("function", name, first);
+                    if let Resolution::Adt(adt) = ty {
+                        self.member(adt, "function", function.name);
                     }
                     self.function(function);
                 }
@@ -212,7 +249,17 @@ impl Resolver<'_> {
         }
     }
 
-    /// The struct that an `impl` block is for. Any other type is reported.
+    fn fields(&mut self, fields: &[FieldItem]) {
+        let mut seen = FxHashMap::default();
+        for field in fields {
+            self.ty(&field.ty);
+            if let Some(name) = field.name {
+                self.define_once("field", name, &mut seen);
+            }
+        }
+    }
+
+    /// The struct or enum that an `impl` block is for. Any other type is reported.
     fn impl_type(&mut self, ty: &TypeExpr) -> Resolution {
         match ty {
             TypeExpr::Name { id, .. } if let Some(resolution) = self.result.names.get(id) => {
@@ -222,8 +269,12 @@ impl Resolver<'_> {
             _ => {}
         }
         self.out.push(
-            Diagnostic::error(Code::E0211, ty.span(), "`impl` only works for structs of this program")
-                .help("write functions outside of an `impl` block instead"),
+            Diagnostic::error(
+                Code::E0211,
+                ty.span(),
+                "`impl` only works for types that this program defines",
+            )
+            .help("write functions outside of an `impl` block instead"),
         );
         Resolution::Error
     }
@@ -278,7 +329,9 @@ impl Resolver<'_> {
         }
         let resolution = match self.items.get(&ident.name) {
             _ if ident.name == Symbol::SELF_TYPE => self.self_type,
-            Some((_, resolution @ (Resolution::Adt(_) | Resolution::Error))) => Some(*resolution),
+            Some(KnownItem { resolution: found @ (Resolution::Adt(_) | Resolution::Error), .. }) => {
+                Some(*found)
+            }
             _ => None,
         };
         if resolution.is_none() {
@@ -294,9 +347,12 @@ impl Resolver<'_> {
             self.out.push(error.help("write the name of the type"));
             return;
         }
-        if let Some((_, Resolution::Fn(_))) = self.items.get(&ident.name) {
+        if let Some(KnownItem { resolution: Resolution::Fn(_), .. }) = self.items.get(&ident.name) {
             let message = format!("expected a type, found the function `{name}`");
             self.out.push(Diagnostic::error(Code::E0202, ident.span, message));
+            return;
+        }
+        if self.suggest_variant(Code::E0202, "type", ident) {
             return;
         }
         let meant = match name {
@@ -306,9 +362,9 @@ impl Resolver<'_> {
             "String" | "string" => Some("str"),
             _ => {
                 let names = self.names;
-                let structs = self.result.adts.iter().map(|ident| names.get(ident.name));
+                let adts = self.result.adts.iter().map(|ident| names.get(ident.name));
                 let types = PrimitiveType::ALL.iter().map(|ty| ty.name());
-                self.suggester.closest(name, types.chain(structs))
+                self.suggester.closest(name, types.chain(adts))
             }
         };
         self.unknown(Code::E0202, "type", ident, meant);
@@ -321,18 +377,29 @@ impl Resolver<'_> {
         self.out.push(diagnostic);
     }
 
+    /// Reports an unknown name that is a variant of an enum, or returns `false` if there is no such variant.
+    fn suggest_variant(&mut self, code: Code, what: &str, ident: Ident) -> bool {
+        let Some(owner) = self.variants.get(&ident.name) else { return false };
+        let meant = format!("{}::{}", self.names.get(owner.name), self.names.get(ident.name));
+        self.unknown(code, what, ident, Some(&meant));
+        true
+    }
+
     /// Finds what a name refers to. `is_called` says whether it is used as a function.
     fn name(&mut self, ident: Ident, is_called: bool) -> Resolution {
         if let Some(local) = self.scopes.find(ident.name) {
             return Resolution::Local(local);
         }
-        if let Some((_, resolution)) = self.items.get(&ident.name) {
-            return *resolution;
+        if let Some(item) = self.items.get(&ident.name) {
+            return item.resolution;
         }
         if ident.name == Symbol::SELF_TYPE
             && let Some(ty) = self.self_type
         {
             return ty;
+        }
+        if self.scopes.is_incomplete {
+            return Resolution::Error;
         }
         let is_new = !is_called || self.reported_calls.insert(ident.name);
         if !is_new || !self.reported.insert(ident.name) {
@@ -345,6 +412,9 @@ impl Resolver<'_> {
         if ident.name == Symbol::SELF_VALUE {
             let error = Diagnostic::error(Code::E0200, ident.span, "`self` only exists in methods");
             self.out.push(error.help("write `self`, `*self` or `*const self` as the first parameter"));
+            return Resolution::Error;
+        }
+        if self.suggest_variant(Code::E0200, "name", ident) {
             return Resolution::Error;
         }
         let names = self.names;
@@ -375,14 +445,18 @@ impl Resolver<'_> {
         }
     }
 
-    /// Finds the struct in `P { … }`, the expression `id`.
-    fn literal_type(&mut self, id: NodeId, path: &Path) {
-        let is_built_in = primitive(self.names.get(path.name.name)).is_some();
-        if path.prefix.is_empty() && !is_built_in {
-            return self.type_name(id, path.name);
+    /// Finds the struct or enum in `P { … }` or `V::Pair { … }`, the expression or pattern `id`.
+    fn constructed_type(&mut self, id: NodeId, path: &Path) {
+        let (ty, what) = match path.prefix[..] {
+            [] => (path.name, "a struct"),
+            [ty] => (ty, "an enum"),
+            _ => return self.path(id, path, false),
+        };
+        if primitive(self.names.get(ty.name)).is_none() {
+            return self.type_name(id, ty);
         }
-        let message = format!("`{}` isn't a struct", self.names.get(path.name.name));
-        self.out.push(Diagnostic::error(Code::E0202, path.name.span, message));
+        let message = format!("`{}` isn't {what}", self.names.get(ty.name));
+        self.out.push(Diagnostic::error(Code::E0202, ty.span, message));
         self.result.names.insert(id, Resolution::Error);
     }
 
@@ -391,12 +465,10 @@ impl Resolver<'_> {
         for stmt in &block.stmts {
             match stmt {
                 Stmt::Expr(expr) => self.expr(expr),
-                Stmt::Let { id, name, ty, init, .. } => {
+                Stmt::Let { pattern, ty, init, .. } => {
                     ty.iter().for_each(|ty| self.ty(ty));
                     self.exprs(init);
-                    if name.name != Symbol::UNDERSCORE {
-                        self.scopes.define(*name, *id);
-                    }
+                    self.pattern(pattern);
                 }
             }
         }
@@ -420,7 +492,7 @@ impl Resolver<'_> {
             }
             ExprKind::MethodCall { base, args, .. } => self.exprs(std::iter::once(&**base).chain(args)),
             ExprKind::StructLiteral { path, fields } => {
-                self.literal_type(expr.id, path);
+                self.constructed_type(expr.id, path);
                 self.exprs(fields.iter().map(|field| &field.value));
             }
             ExprKind::Tuple(values) | ExprKind::Array(values) => self.exprs(values),
@@ -447,9 +519,34 @@ impl Resolver<'_> {
                 self.block(then);
                 self.exprs(otherwise.as_deref());
             }
+            ExprKind::IfLet { pattern, value, then, otherwise } => {
+                self.expr(value);
+                let scope = self.scopes.enter();
+                self.pattern(pattern);
+                self.block(then);
+                self.scopes.leave(scope);
+                self.exprs(otherwise.as_deref());
+            }
+            ExprKind::Match { value, arms } => {
+                self.expr(value);
+                for arm in arms {
+                    let scope = self.scopes.enter();
+                    self.pattern(&arm.pattern);
+                    self.exprs(&arm.guard);
+                    self.expr(&arm.body);
+                    self.scopes.leave(scope);
+                }
+            }
             ExprKind::While { cond, body } => {
                 self.expr(cond);
                 self.block(body);
+            }
+            ExprKind::WhileLet { pattern, value, body } => {
+                self.expr(value);
+                let scope = self.scopes.enter();
+                self.pattern(pattern);
+                self.block(body);
+                self.scopes.leave(scope);
             }
             ExprKind::Block(block) => self.block(block),
             ExprKind::Return(value) => self.exprs(value.as_deref()),

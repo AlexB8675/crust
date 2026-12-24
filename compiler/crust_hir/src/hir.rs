@@ -1,7 +1,7 @@
 //! The data structures of the HIR.
 
 use crust_resolve::{AdtId, FnId, PrimitiveType};
-use crust_source::{IdVec, Ident, Span, Symbol};
+use crust_source::{IdVec, Ident, Interner, Span, Symbol};
 pub use crust_syntax::ast::{BinaryOp, Shape, UnaryOp};
 
 crust_source::define_id!(
@@ -29,9 +29,16 @@ pub struct Program {
 
 /// A type that the program defines ("algebraic data type").
 pub struct Adt {
+    pub kind: AdtKind,
     pub name: Ident,
     /// A struct has exactly one.
     pub variants: Vec<Variant>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AdtKind {
+    Struct,
+    Enum,
 }
 
 pub struct Variant {
@@ -105,8 +112,54 @@ pub struct Body {
 pub struct Local {
     pub name: Ident,
     pub mutable: bool,
-    /// `None` when no type is written.
-    pub ty: Option<TypeRefId>,
+}
+
+/// What a value is compared with, and the variables that parts of it are put into.
+#[derive(Clone, Debug)]
+pub struct Pattern {
+    pub kind: PatternKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum PatternKind {
+    /// `_`
+    Any,
+    /// A variable. In a [`PatternKind::Or`], each alternative has the same ones.
+    Bind(LocalId),
+    /// A number, a character, a text, `true` or `false`, or a number with a `-`.
+    Literal(ExprId),
+    /// From the first literal to the second one, which is included.
+    Range(ExprId, ExprId),
+    /// `&p`: a pointer to something that fits `p`.
+    Pointer(Box<Pattern>),
+    /// Without patterns, this is `()`.
+    Tuple(Vec<Pattern>),
+    /// A struct, or a variant of an enum. The fields are listed by their index in the variant, at most once each.
+    /// Those that are missing can be anything.
+    Adt { adt: AdtId, variant: u32, fields: Vec<(u32, Pattern)> },
+    /// Has at least two alternatives.
+    Or(Vec<Pattern>),
+    /// Stands for a pattern that has been reported. The ones inside it can still define variables.
+    Error(Vec<Pattern>),
+}
+
+/// `pattern if guard => body`
+#[derive(Clone, Debug)]
+pub struct Arm {
+    pub pattern: Pattern,
+    pub guard: Option<ExprId>,
+    pub body: ExprId,
+}
+
+/// What a [`ExprKind::Match`] is in the source.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MatchSource {
+    /// Has an arm for every value.
+    Match,
+    /// An `if let` or `while let`. The second arm, if there is one, is the `else`. Nothing happens if there is none
+    /// and the first arm doesn't fit.
+    IfLet,
 }
 
 #[derive(Clone, Debug)]
@@ -137,8 +190,8 @@ pub enum ExprKind {
         ty: TypeRefId,
         name: Ident,
     },
-    /// A new value of a struct. The fields are in the order they are written, by their index in the variant, and
-    /// each is there exactly once.
+    /// A new value of a struct or an enum. The fields are in the order they are written, by their index in the
+    /// variant, and each is there exactly once.
     Construct {
         adt: AdtId,
         variant: u32,
@@ -194,7 +247,9 @@ pub enum ExprKind {
         args: Vec<ExprId>,
     },
     Let {
-        local: LocalId,
+        pattern: Pattern,
+        /// `None` when no type is written.
+        ty: Option<TypeRefId>,
         init: Option<ExprId>,
     },
     Assign {
@@ -211,6 +266,12 @@ pub enum ExprKind {
         cond: ExprId,
         then: ExprId,
         otherwise: Option<ExprId>,
+    },
+    /// Runs the first arm that fits the value.
+    Match {
+        value: ExprId,
+        arms: Vec<Arm>,
+        source: MatchSource,
     },
     /// Repeats until a `Break`.
     Loop {
@@ -236,6 +297,51 @@ impl Program {
     }
 }
 
+impl AdtKind {
+    /// The word for it in the source.
+    pub fn name(self) -> &'static str {
+        match self {
+            AdtKind::Struct => "struct",
+            AdtKind::Enum => "enum",
+        }
+    }
+}
+
+impl Adt {
+    /// The name of a variant as it is used in the source: `Value::Null`, or only `Point` for a struct.
+    pub fn variant_name(&self, variant: u32, names: &Interner) -> String {
+        let name = names.get(self.name.name);
+        match self.kind {
+            AdtKind::Struct => name.into(),
+            AdtKind::Enum => format!("{name}::{}", names.get(self.variants[variant as usize].name.name)),
+        }
+    }
+}
+
+impl Pattern {
+    /// The patterns directly inside this one, in the order of the source.
+    pub fn parts(&self) -> impl Iterator<Item = &Pattern> {
+        let (patterns, fields): (&[Pattern], &[(u32, Pattern)]) = match &self.kind {
+            PatternKind::Pointer(inner) => (std::slice::from_ref(inner), &[]),
+            PatternKind::Tuple(parts) | PatternKind::Or(parts) | PatternKind::Error(parts) => (parts, &[]),
+            PatternKind::Adt { fields, .. } => (&[], fields),
+            PatternKind::Any | PatternKind::Bind(_) | PatternKind::Literal(_) | PatternKind::Range(..) => {
+                (&[], &[])
+            }
+        };
+        patterns.iter().chain(fields.iter().map(|(_, pattern)| pattern))
+    }
+
+    /// Calls `visit` for each literal in this pattern.
+    pub fn for_each_literal(&self, visit: &mut impl FnMut(ExprId)) {
+        match self.kind {
+            PatternKind::Literal(literal) => visit(literal),
+            PatternKind::Range(from, to) => [from, to].into_iter().for_each(visit),
+            _ => self.parts().for_each(|part| part.for_each_literal(visit)),
+        }
+    }
+}
+
 impl Body {
     pub fn is_block(&self, id: ExprId) -> bool {
         matches!(self.exprs[id].kind, ExprKind::Block { .. })
@@ -249,7 +355,8 @@ impl ExprKind {
         matches!(self, Local(_) | Deref(_) | Index { .. } | Field { .. } | Error)
     }
 
-    /// Calls `visit` for each expression directly inside this one, in the order they are evaluated.
+    /// Calls `visit` for each expression directly inside this one, in the order they are evaluated. The literals in
+    /// patterns are among them.
     pub fn for_each_child(&self, mut visit: impl FnMut(ExprId)) {
         match self {
             ExprKind::Unary { operand: only, .. }
@@ -282,9 +389,18 @@ impl ExprKind {
                 visit(*then);
                 otherwise.iter().copied().for_each(visit);
             }
-            ExprKind::Let { init: optional, .. } | ExprKind::Return(optional) => {
-                optional.iter().copied().for_each(visit);
+            ExprKind::Let { pattern, init, .. } => {
+                init.iter().copied().for_each(&mut visit);
+                pattern.for_each_literal(&mut visit);
             }
+            ExprKind::Match { value, arms, .. } => {
+                visit(*value);
+                for Arm { pattern, guard, body } in arms {
+                    pattern.for_each_literal(&mut visit);
+                    guard.iter().chain([body]).copied().for_each(&mut visit);
+                }
+            }
+            ExprKind::Return(value) => value.iter().copied().for_each(visit),
             ExprKind::Construct { fields, .. } => fields.iter().for_each(|(_, value)| visit(*value)),
             ExprKind::Tuple(values) | ExprKind::Array(values) => values.iter().copied().for_each(visit),
             ExprKind::Block { stmts, tail } => stmts.iter().chain(tail).copied().for_each(visit),

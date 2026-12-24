@@ -1,7 +1,8 @@
 //! Turns the syntax tree into HIR.
 
 mod arrays;
-mod structs;
+mod construct;
+mod patterns;
 mod types;
 
 use crust_diagnostics::{Code, Diagnostic, Diagnostics};
@@ -14,9 +15,10 @@ use crust_syntax::ast::{self, FnItem, NodeId, Receiver, ReceiverKind, Stmt, Type
 use rustc_hash::FxHashMap;
 
 use crate::hir::*;
+use patterns::if_let;
 use types::{Adts, TypeLowerer};
 
-/// Lowers every struct and function of a file.
+/// Lowers every type and function of a file.
 pub fn lower(
     expanded: &Expanded,
     resolutions: &Resolutions,
@@ -56,7 +58,7 @@ struct Lowerer<'a, 'p> {
     suggester: &'a mut Suggester,
     locals: IdVec<LocalId, Local>,
     exprs: IdVec<ExprId, Expr>,
-    /// The local that each `let` and parameter became.
+    /// The local that each parameter and each variable in a pattern became.
     local_ids: FxHashMap<NodeId, LocalId>,
     in_loop: bool,
 }
@@ -73,14 +75,12 @@ impl Lowerer<'_, '_> {
         let mut params = Vec::with_capacity(function.params.len() + 1);
         if let Some(receiver) = function.receiver {
             let name = Ident { name: Symbol::SELF_VALUE, span: receiver.span };
-            let ty = self.receiver_type(receiver, owner);
-            params.push((name, ty));
-            self.local(receiver.id, Local { name, mutable: false, ty: Some(ty) });
+            params.push((name, self.receiver_type(receiver, owner)));
+            self.local(receiver.id, Local { name, mutable: false });
         }
         for param in &function.params {
-            let ty = self.types.ty(&param.ty);
-            params.push((param.name, ty));
-            self.local(param.id, Local { name: param.name, mutable: false, ty: Some(ty) });
+            params.push((param.name, self.types.ty(&param.ty)));
+            self.local(param.id, Local { name: param.name, mutable: false });
         }
         let ret = function.ret.as_ref().map(|ty| self.types.ty(ty));
         let root = function.body.as_ref().map(|body| self.block(body));
@@ -134,12 +134,12 @@ impl Lowerer<'_, '_> {
     fn stmt(&mut self, stmt: &Stmt) -> ExprId {
         match stmt {
             Stmt::Expr(expr) => self.expr(expr),
-            Stmt::Let { id, mutable, name, ty, init, span } => {
-                // The value comes first, because it can't see the new variable.
+            Stmt::Let { pattern, ty, init, span } => {
+                // The value comes first, because it can't see the new variables.
                 let init = init.as_ref().map(|init| self.expr(init));
                 let ty = ty.as_ref().map(|ty| self.types.ty(ty));
-                let local = self.local(*id, Local { name: *name, mutable: *mutable, ty });
-                self.push(ExprKind::Let { local, init }, *span)
+                let pattern = self.pattern(pattern);
+                self.push(ExprKind::Let { pattern, ty, init }, *span)
             }
         }
     }
@@ -174,14 +174,12 @@ impl Lowerer<'_, '_> {
                 self.misplaced_range([from, to].into_iter().flatten().map(|end| &**end), expr.span)
             }
             ast::ExprKind::StructLiteral { path, fields } => {
-                self.struct_literal(self.types.adt(expr.id), path.name, fields, expr.span)
+                let variant = self.variant(expr.id, path, "value");
+                self.struct_literal(variant, path.name.span, fields, expr.span)
             }
             ast::ExprKind::Call { callee, args } => match &callee.kind {
-                ast::ExprKind::Path(path)
-                    if path.prefix.is_empty()
-                        && let Some(adt) = self.types.adt(callee.id) =>
-                {
-                    self.tuple_struct(adt, callee, args)
+                ast::ExprKind::Path(path) if let Some(variant) = self.known_variant(callee.id, path) => {
+                    self.tuple_struct(variant, callee, args)
                 }
                 _ => ExprKind::Call { callee: self.expr(callee), args: self.exprs(args) },
             },
@@ -237,7 +235,30 @@ impl Lowerer<'_, '_> {
                 let otherwise = otherwise.as_ref().map(|otherwise| self.else_branch(otherwise));
                 ExprKind::If { cond, then, otherwise }
             }
-            ast::ExprKind::While { cond, body } => self.while_loop(cond, body, expr.span),
+            ast::ExprKind::IfLet { pattern, value, then, otherwise } => {
+                let value = self.expr(value);
+                let (pattern, then) = (self.pattern(pattern), self.block(then));
+                let otherwise = otherwise.as_ref().map(|otherwise| self.else_branch(otherwise));
+                if_let(value, pattern, then, otherwise)
+            }
+            ast::ExprKind::Match { value, arms } => {
+                let value = self.expr(value);
+                let arms = arms.iter().map(|arm| Arm {
+                    pattern: self.pattern(&arm.pattern),
+                    guard: arm.guard.as_ref().map(|guard| self.expr(guard)),
+                    body: self.expr(&arm.body),
+                });
+                ExprKind::Match { value, arms: arms.collect(), source: MatchSource::Match }
+            }
+            ast::ExprKind::While { cond, body } => {
+                let (cond, then) = self.loop_parts(cond, |lowerer| lowerer.block(body));
+                self.while_loop(expr.span, |leave| ExprKind::If { cond, then, otherwise: Some(leave) })
+            }
+            ast::ExprKind::WhileLet { pattern, value, body } => {
+                let (value, (pattern, then)) =
+                    self.loop_parts(value, |lowerer| (lowerer.pattern(pattern), lowerer.block(body)));
+                self.while_loop(expr.span, |leave| if_let(value, pattern, then, Some(leave)))
+            }
             ast::ExprKind::Block(block) => return self.block(block),
             ast::ExprKind::Return(value) => ExprKind::Return(value.as_ref().map(|value| self.expr(value))),
             ast::ExprKind::Break => self.only_in_loop(ExprKind::Break, "break", expr.span),
@@ -253,6 +274,9 @@ impl Lowerer<'_, '_> {
     }
 
     fn path(&mut self, node: NodeId, path: &ast::Path, span: Span) -> ExprKind {
+        if let Some(variant) = self.known_variant(node, path) {
+            return self.variant_alone(variant, span);
+        }
         match path.prefix[..] {
             [] => {}
             [ty] => return ExprKind::TypeMember { ty: self.types.named(node, ty), name: path.name },
@@ -262,7 +286,10 @@ impl Lowerer<'_, '_> {
         match self.resolutions.names[&node] {
             Resolution::Local(local) => ExprKind::Local(self.local_ids[&local]),
             Resolution::Fn(id) => ExprKind::Fn(id),
-            Resolution::Adt(id) => self.struct_name(id, span),
+            Resolution::Adt(id) => {
+                self.enum_alone(id, "value", span);
+                ExprKind::Error
+            }
             Resolution::Error => ExprKind::Error,
         }
     }
@@ -296,17 +323,22 @@ impl Lowerer<'_, '_> {
         id.unwrap_or_else(|| self.push(ExprKind::Error, place.span))
     }
 
-    /// `while cond { … }` becomes `loop { if cond { … } else { break; } }`.
-    fn while_loop(&mut self, cond: &ast::Expr, body: &ast::Block, span: Span) -> ExprKind {
+    /// Lowers the condition of a `while`, which isn't in the loop yet, and then what `body` does, which is.
+    fn loop_parts<T>(&mut self, cond: &ast::Expr, body: impl FnOnce(&mut Self) -> T) -> (ExprId, T) {
         let in_loop = std::mem::replace(&mut self.in_loop, false);
         let cond = self.expr(cond);
         self.in_loop = true;
-        let then = self.block(body);
+        let body = body(self);
         self.in_loop = in_loop;
+        (cond, body)
+    }
 
+    /// `while cond { … }` becomes `loop { if cond { … } else { break; } }`. `step` makes the `if` from the block that
+    /// leaves the loop.
+    fn while_loop(&mut self, span: Span, step: impl FnOnce(ExprId) -> ExprKind) -> ExprKind {
         let leave = self.push(ExprKind::Break, span);
-        let otherwise = Some(self.push(ExprKind::Block { stmts: vec![leave], tail: None }, span));
-        let step = self.push(ExprKind::If { cond, then, otherwise }, span);
+        let leave = self.push(ExprKind::Block { stmts: vec![leave], tail: None }, span);
+        let step = self.push(step(leave), span);
         ExprKind::Loop { body: self.push(ExprKind::Block { stmts: Vec::new(), tail: Some(step) }, span) }
     }
 

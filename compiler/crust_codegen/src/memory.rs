@@ -1,7 +1,7 @@
 //! Reads and writes memory, and calculates addresses.
 
 use crust_mir::{Operand, Place, Projection, Slot};
-use crust_typeck::{Layout, Scalar, Type, ValueKind};
+use crust_typeck::{Layout, Scalar, Tag, Type, ValueKind};
 use llvm_sys::{LLVMIntPredicate, LLVMOpcode};
 
 use crate::function::FunctionGenerator;
@@ -26,7 +26,7 @@ pub fn scalar_type(session: &Session, kind: Scalar) -> llvm::Type {
         Scalar::Int(bits) => session.int_type(bits),
         Scalar::Float(bits) => session.float_type(bits),
         Scalar::Bool => session.int_type(1),
-        Scalar::Pointer => session.pointer_type(),
+        Scalar::Pointer | Scalar::NullablePointer => session.pointer_type(),
     }
 }
 
@@ -72,6 +72,9 @@ impl FunctionGenerator<'_, '_> {
                     (offset, exists) = (0, is_used);
                 }
                 Projection::Field(index) => offset += self.layout(ty).variants[0][*index as usize],
+                Projection::VariantField { variant, field } => {
+                    offset += self.layout(ty).variants[*variant as usize][*field as usize];
+                }
                 Projection::Element(index) => {
                     offset += u64::from(*index) * self.layout(step.leads_to(ty, types)).size;
                 }
@@ -129,6 +132,46 @@ impl FunctionGenerator<'_, '_> {
                 self.session.copy_overlapping(from, address, layout.size, layout.align);
             }
             (kind, _) => unreachable!("the value doesn't fit {kind:?}"),
+        }
+    }
+
+    /// The number of the variant that an enum is.
+    pub fn variant_of(&self, place: Place) -> Value {
+        let number = self.session.int_type(32);
+        let Some(tag) = self.place_layout(place).tag else { return self.session.int(number, 0, false) };
+        let address = self.address(place, true).expect("a tag is content");
+        match tag {
+            Tag::Number(bits) => {
+                let tag = self.load_scalar(Scalar::Int(bits), address);
+                if bits == 32 { tag } else { self.session.cast(LLVMOpcode::LLVMZExt, tag, number) }
+            }
+            Tag::NullPointer { offset, empty } => {
+                let pointer = self.session.part(address, offset, true);
+                let pointer = self.load_scalar(Scalar::NullablePointer, pointer);
+                // Only true for variant 1.
+                let is_second = match empty {
+                    0 => LLVMIntPredicate::LLVMIntNE,
+                    _ => LLVMIntPredicate::LLVMIntEQ,
+                };
+                let is_second = self.session.compare_ints(is_second, pointer, self.session.null());
+                self.session.cast(LLVMOpcode::LLVMZExt, is_second, number)
+            }
+        }
+    }
+
+    pub fn set_variant(&self, place: Place, variant: u32) {
+        let Some(tag) = self.place_layout(place).tag else { return };
+        let address = || self.address(place, true).expect("a tag is content");
+        match tag {
+            Tag::Number(bits) => {
+                let tag = self.session.int(self.session.int_type(bits), variant.into(), false);
+                self.session.store(tag, address());
+            }
+            Tag::NullPointer { offset, empty } if empty == variant => {
+                self.session.store(self.session.null(), self.session.part(address(), offset, true));
+            }
+            // The pointer in the content says it.
+            Tag::NullPointer { .. } => {}
         }
     }
 

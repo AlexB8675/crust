@@ -1,0 +1,448 @@
+error[E0320]: `Null` is a new variable here, not the variant `V::Null`
+  --> patterns.crust:16:9
+   |
+16 |         Null => { }
+   |         ^^^^ this fits every value
+   |
+   = help: write `V::Null`
+
+error[E0202]: unknown type `Number`
+  --> patterns.crust:17:9
+   |
+17 |         Number(n) => { }
+   |         ^^^^^^ not found
+   |
+   = help: did you mean `V::Number`?
+
+error[E0311]: `V` has no variant `Nul`
+  --> patterns.crust:18:12
+   |
+18 |         V::Nul => { }
+   |            ^^^
+   |
+   = help: did you mean `V::Null`?
+
+error[E0314]: the fields of `V::Number` are in parentheses
+  --> patterns.crust:22:9
+   |
+22 |         V::Number => { }
+   |         ^^^^^^^^^
+   |
+   = help: write `V::Number(…)`
+
+error[E0301]: `V::Number` takes 1 value, but 2 were given
+  --> patterns.crust:23:9
+   |
+ 3 |     Number(f64),
+   |     ------ defined here
+23 |         V::Number(a, b) => { }
+   |         ^^^^^^^^^^^^^^^
+
+error[E0314]: the fields of `V::Number` are in parentheses
+  --> patterns.crust:24:12
+   |
+24 |         V::Number { a } => { }
+   |            ^^^^^^
+   |
+   = help: write `V::Number(…)`
+
+error[E0314]: the fields of `V::Pair` have names
+  --> patterns.crust:25:9
+   |
+25 |         V::Pair(a, b) => { }
+   |         ^^^^^^^^^^^^^
+   |
+   = help: write `V::Pair { … }`
+
+error[E0314]: the field `b` is missing
+  --> patterns.crust:26:12
+   |
+26 |         V::Pair { a } => { }
+   |            ^^^^ missing here
+   |
+   = help: write `..` at the end for fields that aren't needed
+
+error[E0311]: `V::Pair` has no field `c`
+  --> patterns.crust:27:22
+   |
+27 |         V::Pair { a, c, .. } => { }
+   |                      ^
+
+error[E0314]: the field `a` is given twice
+  --> patterns.crust:28:22
+   |
+28 |         V::Pair { a, a: 1, b } => { }
+   |                   - first given here
+   |                      ^ given again here
+
+error[E0314]: `V::Null` has no fields
+  --> patterns.crust:29:9
+   |
+29 |         V::Null() => { }
+   |         ^^^^^^^^^
+   |
+   = help: write `V::Null`, without parentheses
+
+error[E0300]: expected `V`, found `Point`
+  --> patterns.crust:30:9
+   |
+21 |     match v {
+   |           - this is `V`
+30 |         Point { x, y } => { }
+   |         ^^^^^^^^^^^^^^ this is `Point`
+
+error[E0300]: expected `V`, found a whole number
+  --> patterns.crust:31:9
+   |
+21 |     match v {
+   |           - this is `V`
+31 |         1 => { }
+   |         ^ this is a whole number
+
+error[E0300]: expected `V`, found `(_, _)`
+  --> patterns.crust:32:9
+   |
+21 |     match v {
+   |           - this is `V`
+32 |         (a, b) => { }
+   |         ^^^^^^ this is `(_, _)`
+
+error[E0300]: expected `V`, found a whole number
+  --> patterns.crust:36:9
+   |
+35 |     match p {
+   |           - this is `*const V`
+36 |         1 => { }
+   |         ^ this is a whole number
+
+error[E0300]: expected `V`, found a pointer
+  --> patterns.crust:38:10
+   |
+35 |     match p {
+   |           - this is `*const V`
+38 |         &&V::Null => { }
+   |          ^^^^^^^^ `&` in a pattern fits a pointer
+   |
+   = help: leave out the `&`
+
+error[E0300]: expected `i32`, found a number with a decimal point
+  --> patterns.crust:45:9
+   |
+44 |     match n {
+   |           - this is `i32`
+45 |         1.5 => { }
+   |         ^^^ this is a number with a decimal point
+
+error[E0300]: expected `i32`, found `char`
+  --> patterns.crust:46:9
+   |
+44 |     match n {
+   |           - this is `i32`
+46 |         'a' => { }
+   |         ^^^ this is `char`
+
+error[E0300]: expected `i32`, found `bool`
+  --> patterns.crust:47:9
+   |
+44 |     match n {
+   |           - this is `i32`
+47 |         true => { }
+   |         ^^^^ this is `bool`
+
+error[E0300]: expected `i32`, found `str`
+  --> patterns.crust:48:9
+   |
+44 |     match n {
+   |           - this is `i32`
+48 |         "one" => { }
+   |         ^^^^^ this is `str`
+
+error[E0300]: expected `i32`, found a pointer
+  --> patterns.crust:49:9
+   |
+44 |     match n {
+   |           - this is `i32`
+49 |         &m => { }
+   |         ^^ `&` in a pattern fits a pointer
+   |
+   = help: leave out the `&`
+
+error[E0300]: expected `i32`, found `char`
+  --> patterns.crust:50:13
+   |
+44 |     match n {
+   |           - this is `i32`
+50 |         5..='z' => { }
+   |             ^^^ this is `char`
+
+error[E0308]: `256` doesn't fit in `u8`
+  --> patterns.crust:54:9
+   |
+54 |         256 => { }
+   |         ^^^ `u8` holds 0 to 255
+
+error[E0305]: `-` doesn't work on `u8`
+  --> patterns.crust:55:10
+   |
+55 |         -1 => { }
+   |          ^ this is `u8`
+   |
+   = help: `-` works on signed numbers
+
+error[E0308]: `300` doesn't fit in `u8`
+  --> patterns.crust:56:15
+   |
+56 |         250..=300 => { }
+   |               ^^^ `u8` holds 0 to 255
+
+error[E0300]: expected `str`, found a whole number
+  --> patterns.crust:59:18
+   |
+59 |     match text { 1 => { } "a"..="b" => { } _ => { } }
+   |           ---- this is `str`
+   |                  ^ this is a whole number
+
+error[E0300]: only whole numbers and characters have ranges
+  --> patterns.crust:59:27
+   |
+59 |     match text { 1 => { } "a"..="b" => { } _ => { } }
+   |                           ^^^^^^^^^ this is a range of `str`
+   |
+   = help: compare it in an `if` after the pattern
+
+error[E0300]: expected `f64`, found a whole number
+  --> patterns.crust:60:15
+   |
+60 |     match x { 1 => { } 1.0..=2.0 => { } _ => { } }
+   |           - this is `f64`
+   |               ^ this is a whole number
+   |
+   = help: write `1.0`
+
+error[E0300]: only whole numbers and characters have ranges
+  --> patterns.crust:60:24
+   |
+60 |     match x { 1 => { } 1.0..=2.0 => { } _ => { } }
+   |                        ^^^^^^^^^ this is a range of `f64`
+   |
+   = help: compare it in an `if` after the pattern
+
+error[E0300]: expected `bool`, found a whole number
+  --> patterns.crust:61:19
+   |
+61 |     match t { (1, 2) => { } (a, b, c) => { } _ => { } }
+   |           - this is `(i32, bool)`
+   |                   ^ this is a whole number
+
+error[E0300]: expected `(i32, bool)`, found `(_, _, _)`
+  --> patterns.crust:61:29
+   |
+61 |     match t { (1, 2) => { } (a, b, c) => { } _ => { } }
+   |           - this is `(i32, bool)`
+   |                             ^^^^^^^^^ this is `(_, _, _)`
+
+error[E0301]: `Two` takes 2 values, but 1 was given
+  --> patterns.crust:62:9
+   |
+12 | struct Two(i32, i32);
+   |        --- defined here
+62 |     let Two(first) = Two(1, 2);
+   |         ^^^^^^^^^^
+
+error[E0314]: the field `y` is missing
+  --> patterns.crust:63:9
+   |
+63 |     let Point { x } = point;
+   |         ^^^^^ missing here
+   |
+   = help: write `..` at the end for fields that aren't needed
+
+error[E0300]: expected `i32`, found `bool`
+  --> patterns.crust:64:34
+   |
+64 |     let (a, b): (i32, i32) = (1, true);
+   |                 ---------- expected `i32` because of this
+   |                                  ^^^^ this is `bool`
+
+error[E0201]: the variable `c` is defined twice
+  --> patterns.crust:65:13
+   |
+65 |     let (c, c) = (1, 2);
+   |          - first defined here
+   |             ^ defined again here
+
+error[E0321]: the variable `a` isn't in every alternative
+  --> patterns.crust:70:29
+   |
+70 |         V::Pair { a, .. } | V::Null => { }
+   |                   - defined here
+   |                             ^^^^^^^ missing here
+   |
+   = help: write `_` for a value that isn't needed
+
+error[E0300]: expected `i32`, found `f64`
+  --> patterns.crust:71:42
+   |
+71 |         V::Pair { a: n, .. } | V::Number(n) => { }
+   |                      - this variable is `i32`
+   |                                          ^ this is `f64`
+
+error[E0320]: `Null` is a new variable here, not a variant
+  --> patterns.crust:75:10
+   |
+75 |         (Null | Number, _) => { }
+   |          ^^^^ this fits every value
+   |
+   = help: write `V::Null`
+
+error[E0320]: `Number` is a new variable here, not a variant
+  --> patterns.crust:75:17
+   |
+75 |         (Null | Number, _) => { }
+   |                 ^^^^^^ this fits every value
+   |
+   = help: write `V::Number`
+
+error[E0300]: expected `str`, found a whole number
+  --> patterns.crust:81:48
+   |
+81 |     let text: str = match n { 1 => "one", 2 => 2, _ => "many" };
+   |               --- expected `str` because of this
+   |                                                ^ this is a whole number
+
+error[E0300]: expected a whole number, found `bool`
+  --> patterns.crust:82:36
+   |
+82 |     let a = match n { 1 => 1, _ => true };
+   |                            - this is a whole number
+   |                                    ^^^^ this is `bool`
+
+error[E0300]: expected `bool`, found `i32`
+  --> patterns.crust:83:20
+   |
+83 |     match n { 1 if n => { } _ => { } }
+   |                    ^ this is `i32`
+
+error[E0300]: expected `()`, found a whole number
+  --> patterns.crust:84:39
+   |
+84 |     let b = if let V::Number(n) = v { 1 };
+   |                                       ^ this is a whole number
+
+error[E0300]: expected `i32`, found `()`
+  --> patterns.crust:86:36
+   |
+80 | fn arms(v: V, n: i32) -> i32 {
+   |                          --- expected `i32` because of this
+86 |     match v { V::Null => 1, _ => { } }
+   |                                    ^ the block ends without a value
+
+error[E0300]: expected a value, found the enum `V`
+  --> patterns.crust:90:5
+   |
+90 |     V { };
+   |     ^
+   |
+   = help: write one of its variants, such as `V::Null`
+
+error[E0300]: expected a value, found the variant `V::Number`
+  --> patterns.crust:91:5
+   |
+91 |     V::Number;
+   |     ^^^^^^^^^
+   |
+   = help: write `V::Number(…)`
+
+error[E0300]: expected `f64`, found a whole number
+  --> patterns.crust:92:15
+   |
+ 3 |     Number(f64),
+   |            --- expected `f64` because of this
+92 |     V::Number(1);
+   |               ^ this is a whole number
+   |
+   = help: write `1.0`
+
+error[E0314]: the field `b` has no value
+  --> patterns.crust:93:8
+   |
+93 |     V::Pair { a: 1 };
+   |        ^^^^ missing here
+
+error[E0300]: expected a value, found the variant `V::Pair`
+  --> patterns.crust:94:5
+   |
+94 |     V::Pair(1, 2);
+   |     ^^^^^^^
+   |
+   = help: write `V::Pair { … }`
+
+error[E0311]: `V` has no variant or function `Other`
+  --> patterns.crust:96:8
+   |
+96 |     V::Other;
+   |        ^^^^^
+
+error[E0311]: `V` has no variant or function `number`
+  --> patterns.crust:97:8
+   |
+97 |     V::number(1.0);
+   |        ^^^^^^
+   |
+   = help: did you mean `V::Number`?
+
+error[E0311]: `V` has no field `a`
+  --> patterns.crust:98:7
+   |
+98 |     v.a;
+   |       ^
+   |
+   = help: a `match` gives the fields of a variant
+
+error[E0311]: `V` has no field `Null`
+  --> patterns.crust:99:7
+   |
+99 |     v.Null;
+   |       ^^^^
+   |
+   = help: a `match` gives the fields of a variant
+
+error[E0305]: `==` doesn't work on `V`
+   --> patterns.crust:100:5
+    |
+100 |     v == V::Null;
+    |     ^ this is `V`
+    |
+    = help: `==` works on numbers, characters, text, pointers and `bool`
+
+error[E0306]: `V` can't be converted to `i32`
+   --> patterns.crust:101:5
+    |
+101 |     v as i32;
+    |     ^ this is `V`
+
+error[E0200]: unknown name `Null`
+   --> patterns.crust:102:16
+    |
+102 |     let w: V = Null;
+    |                ^^^^ not found
+    |
+    = help: did you mean `V::Null`?
+
+error[E0312]: the enum `Itself` contains itself, so it would never end
+   --> patterns.crust:105:25
+    |
+105 | enum Itself { End, More(Itself) }
+    |      ------ `Itself` starts here
+    |                         ^^^^^^ another `Itself` is in here
+    |
+    = help: a pointer always has the same size: write `*Itself`
+
+error[E0201]: the variant `A` is defined twice
+   --> patterns.crust:107:25
+    |
+107 | enum Twice { A, B(i32), A }
+    |              - first defined here
+    |                         ^ defined again here
+
+58 errors

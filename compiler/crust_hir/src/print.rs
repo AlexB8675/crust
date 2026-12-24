@@ -16,11 +16,11 @@ const UNARY: u8 = 11;
 const CALL: u8 = 12;
 const ATOM: u8 = 13;
 
-/// Prints every struct and function, with empty lines around functions.
+/// Prints every type and function, with empty lines around functions.
 pub fn print_hir(program: &Program, names: &Interner) -> String {
     let mut out = String::new();
     for adt in program.adts.iter() {
-        print_struct(program, adt, names, &mut out);
+        print_adt(program, adt, names, &mut out);
     }
     for function in program.fns.iter() {
         if !out.is_empty() {
@@ -31,19 +31,28 @@ pub fn print_hir(program: &Program, names: &Interner) -> String {
     out
 }
 
-fn print_struct(program: &Program, adt: &Adt, names: &Interner, out: &mut String) {
-    let Variant { name, shape, fields } = &adt.variants[0];
-    let fields = fields.iter().map(|field| {
-        let name = field.name.map_or(String::new(), |name| format!("{}: ", names.get(name.name)));
-        name + &program.type_name(field.ty, names)
-    });
-    let fields = fields.collect::<Vec<_>>().join(", ");
-    *out += &format!("struct {}", names.get(name.name));
-    *out += &match shape {
-        Shape::Unit => ";\n".into(),
-        Shape::Tuple => format!("({fields});\n"),
-        Shape::Named if fields.is_empty() => " { }\n".into(),
-        Shape::Named => format!(" {{ {fields} }}\n"),
+fn print_adt(program: &Program, adt: &Adt, names: &Interner, out: &mut String) {
+    let variant = |Variant { name, shape, fields }: &Variant| {
+        let fields = fields.iter().map(|field| {
+            let name = field.name.map_or(String::new(), |name| format!("{}: ", names.get(name.name)));
+            name + &program.type_name(field.ty, names)
+        });
+        let (name, fields) = (names.get(name.name), fields.collect::<Vec<_>>().join(", "));
+        match shape {
+            Shape::Unit => name.into(),
+            Shape::Tuple => format!("{name}({fields})"),
+            Shape::Named if fields.is_empty() => format!("{name} {{ }}"),
+            Shape::Named => format!("{name} {{ {fields} }}"),
+        }
+    };
+    let variants: Vec<_> = adt.variants.iter().map(variant).collect();
+    *out += &match adt.kind {
+        AdtKind::Struct => {
+            let end = if adt.variants[0].shape == Shape::Named { "" } else { ";" };
+            format!("struct {}{end}\n", variants[0])
+        }
+        AdtKind::Enum if variants.is_empty() => format!("enum {} {{ }}\n", names.get(adt.name.name)),
+        AdtKind::Enum => format!("enum {} {{ {} }}\n", names.get(adt.name.name), variants.join(", ")),
     };
 }
 
@@ -241,14 +250,12 @@ impl Printer<'_> {
                 self.expr(*callee, if is_field { ATOM } else { CALL });
                 self.list(args.iter().copied());
             }
-            ExprKind::Let { local, init } => {
-                let body = self.body;
-                let declared = &body.locals[*local];
-                self.text(if declared.mutable { "let mut " } else { "let " });
-                self.local(*local);
-                if let Some(ty) = declared.ty {
+            ExprKind::Let { pattern, ty, init } => {
+                self.text("let ");
+                self.pattern(pattern);
+                if let Some(ty) = ty {
                     self.text(": ");
-                    self.ty(ty);
+                    self.ty(*ty);
                 }
                 if let Some(init) = init {
                     self.text(" = ");
@@ -275,6 +282,23 @@ impl Printer<'_> {
                     self.branch(*otherwise);
                 }
             }
+            ExprKind::Match { value, arms, source: MatchSource::IfLet } => {
+                self.text("if let ");
+                self.pattern(&arms[0].pattern);
+                self.text(" = ");
+                self.expr(*value, 1);
+                self.text(" ");
+                self.branch(arms[0].body);
+                if let Some(otherwise) = arms.get(1) {
+                    self.text(" else ");
+                    self.branch(otherwise.body);
+                }
+            }
+            ExprKind::Match { value, arms, source: MatchSource::Match } => {
+                self.text("match ");
+                self.expr(*value, 1);
+                self.arms(arms);
+            }
             ExprKind::Loop { body } => {
                 self.text("loop ");
                 self.branch(*body);
@@ -293,6 +317,99 @@ impl Printer<'_> {
                 self.text(")");
             }
             ExprKind::Error => self.text("error"),
+        }
+    }
+
+    fn arms(&mut self, arms: &[Arm]) {
+        if arms.is_empty() {
+            self.text(" { }");
+            return;
+        }
+        self.text(" {");
+        self.indent += 1;
+        for Arm { pattern, guard, body } in arms {
+            self.new_line();
+            self.pattern(pattern);
+            if let Some(guard) = guard {
+                self.text(" if ");
+                self.expr(*guard, 0);
+            }
+            self.text(" => ");
+            self.expr(*body, 0);
+            if !self.body.is_block(*body) {
+                self.text(",");
+            }
+        }
+        self.indent -= 1;
+        self.new_line();
+        self.text("}");
+    }
+
+    fn pattern(&mut self, pattern: &Pattern) {
+        match &pattern.kind {
+            PatternKind::Any => self.text("_"),
+            PatternKind::Bind(local) => {
+                self.text(if self.body.locals[*local].mutable { "mut " } else { "" });
+                self.local(*local);
+            }
+            PatternKind::Literal(literal) => self.expr(*literal, 0),
+            PatternKind::Range(from, to) => {
+                self.expr(*from, 0);
+                self.text("..=");
+                self.expr(*to, 0);
+            }
+            PatternKind::Pointer(inner) => {
+                let needs_parentheses = matches!(inner.kind, PatternKind::Or(_));
+                self.text(if needs_parentheses { "&(" } else { "&" });
+                self.pattern(inner);
+                self.text(if needs_parentheses { ")" } else { "" });
+            }
+            PatternKind::Tuple(parts) => {
+                self.text("(");
+                self.patterns(parts.iter(), ", ");
+                self.text(if parts.len() == 1 { ",)" } else { ")" });
+            }
+            PatternKind::Adt { adt, variant, fields } => self.adt_pattern(*adt, *variant, fields),
+            PatternKind::Or(alternatives) => self.patterns(alternatives.iter(), " | "),
+            PatternKind::Error(_) => self.text("error"),
+        }
+    }
+
+    fn patterns<'p>(&mut self, patterns: impl Iterator<Item = &'p Pattern>, separator: &str) {
+        for (index, pattern) in patterns.enumerate() {
+            self.text(if index == 0 { "" } else { separator });
+            self.pattern(pattern);
+        }
+    }
+
+    fn adt_pattern(&mut self, adt: AdtId, variant: u32, fields: &[(u32, Pattern)]) {
+        let adt = &self.program.adts[adt];
+        self.text(&adt.variant_name(variant, self.names));
+        let variant = &adt.variants[variant as usize];
+        match variant.shape {
+            Shape::Unit => {}
+            Shape::Tuple => {
+                self.text("(");
+                self.patterns(fields.iter().map(|(_, pattern)| pattern), ", ");
+                self.text(")");
+            }
+            Shape::Named => {
+                self.text(" { ");
+                for (index, pattern) in fields {
+                    if let Some(name) = variant.fields[*index as usize].name {
+                        self.text(self.names.get(name.name));
+                        self.text(": ");
+                    }
+                    self.pattern(pattern);
+                    self.text(", ");
+                }
+                if fields.len() < variant.fields.len() {
+                    self.text("..");
+                } else if !fields.is_empty() {
+                    self.out.truncate(self.out.len() - 2);
+                }
+                self.text(if fields.is_empty() && variant.fields.is_empty() { "}" } else { " }" });
+            }
         }
     }
 
@@ -321,8 +438,9 @@ impl Printer<'_> {
     }
 
     fn construct(&mut self, adt: AdtId, variant: u32, fields: &[(u32, ExprId)]) {
-        let variant = &self.program.adts[adt].variants[variant as usize];
-        self.text(self.names.get(variant.name.name));
+        let adt = &self.program.adts[adt];
+        self.text(&adt.variant_name(variant, self.names));
+        let variant = &adt.variants[variant as usize];
         match variant.shape {
             Shape::Unit => {}
             Shape::Tuple => self.list(fields.iter().map(|(_, value)| *value)),
@@ -385,7 +503,8 @@ impl Printer<'_> {
 
 /// Whether a statement of this kind needs no `;`.
 fn ends_itself(kind: &ExprKind) -> bool {
-    matches!(kind, ExprKind::If { .. } | ExprKind::Loop { .. } | ExprKind::Block { .. })
+    use ExprKind::*;
+    matches!(kind, If { .. } | Match { .. } | Loop { .. } | Block { .. })
 }
 
 fn precedence(kind: &ExprKind) -> u8 {
@@ -394,6 +513,7 @@ fn precedence(kind: &ExprKind) -> u8 {
         | ExprKind::Assign { .. }
         | ExprKind::AssignOp { .. }
         | ExprKind::If { .. }
+        | ExprKind::Match { .. }
         | ExprKind::Loop { .. }
         | ExprKind::Return(_)
         | ExprKind::Block { .. } => 0,

@@ -216,7 +216,7 @@ fn program(kinds: Vec<ExprKind>) -> Program {
     let ty = types.push(TypeRef { kind: TypeRefKind::Unit, span });
     let field = || Field { name: Some(name), ty };
     let variants = vec![Variant { name, shape: Shape::Named, fields: vec![field(), field()] }];
-    adts.push(Adt { name, variants });
+    adts.push(Adt { kind: AdtKind::Struct, name, variants });
     Program { fns, adts, types, main: None }
 }
 
@@ -226,6 +226,10 @@ fn the_verifier_rejects_broken_programs() {
     let unit = || ExprKind::Block { stmts: vec![], tail: None };
     let construct =
         |adt, variant, fields| ExprKind::Construct { adt: AdtId::from_index(adt), variant, fields };
+    let pattern = |kind| Pattern { kind, span: some_name().span };
+    let bind = |kind| ExprKind::Let { pattern: pattern(kind), ty: None, init: None };
+    let any = || pattern(PatternKind::Any);
+    let fields = |variant, fields| PatternKind::Adt { adt: AdtId::from_index(0), variant, fields };
     for (kinds, want) in [
         (vec![ExprKind::Local(LocalId::from_index(9))], "_9"),
         (vec![ExprKind::Fn(crust_resolve::FnId::from_index(4))], "function 4"),
@@ -237,7 +241,20 @@ fn the_verifier_rejects_broken_programs() {
             vec![ExprKind::Bool(true), ExprKind::Bool(true), ExprKind::Assign { place: id(0), value: id(1) }],
             "assigned",
         ),
-        (vec![construct(1, 0, vec![])], "struct 1"),
+        (vec![bind(PatternKind::Bind(LocalId::from_index(9)))], "_9"),
+        (vec![bind(PatternKind::Tuple(vec![pattern(PatternKind::Bind(LocalId::from_index(8)))]))], "_8"),
+        (vec![bind(PatternKind::Or(vec![any()]))], "fewer than two"),
+        (vec![bind(fields(1, vec![]))], "variant 1"),
+        (vec![bind(fields(0, vec![(2, any())]))], "a field that doesn't exist"),
+        (vec![bind(fields(0, vec![(1, any()), (1, any())]))], "a field that doesn't exist"),
+        (vec![unit(), bind(PatternKind::Literal(id(0)))], "isn't a literal"),
+        (vec![unit(), bind(PatternKind::Range(id(0), id(0)))], "isn't a literal"),
+        (vec![bind(PatternKind::Literal(id(7)))], "expression 7"),
+        (
+            vec![unit(), ExprKind::Match { value: id(0), arms: vec![], source: MatchSource::IfLet }],
+            "`if let` with 0 arms",
+        ),
+        (vec![construct(1, 0, vec![])], "type definition 1"),
         (vec![construct(0, 1, vec![])], "variant 1"),
         (vec![unit(), construct(0, 0, vec![(0, id(0))])], "every field once"),
         (vec![unit(), unit(), construct(0, 0, vec![(1, id(0)), (1, id(1))])], "every field once"),
@@ -290,8 +307,10 @@ fn the_verifier_rejects_types_that_do_not_exist() {
         },
         |program, ty| {
             let function = program.fns.iter_mut().next().unwrap();
-            let local = Local { name: function.name, ty: Some(ty), mutable: false };
-            function.body.as_mut().unwrap().locals.push(local);
+            let pattern = Pattern { kind: PatternKind::Any, span: function.span };
+            let kind = ExprKind::Let { pattern, ty: Some(ty), init: None };
+            let body = function.body.as_mut().unwrap();
+            body.exprs[body.root].kind = kind;
         },
         |program, ty| {
             let span = program.fns.iter().next().unwrap().span;
@@ -433,9 +452,9 @@ fn the_verifier_rejects_broken_items() {
     let source = "struct P { x: i32 } impl P { fn f(self) { } }";
     type Change = fn(&mut Program);
     let broken: [(Change, &str); 4] = [
-        (|program| program.adts.iter_mut().for_each(|adt| adt.variants.clear()), "struct 0 has no variant"),
+        (|program| program.adts.iter_mut().for_each(|adt| adt.variants.clear()), "struct 0 has 0 variants"),
         (|program| function(program).params.clear(), "has no parameter for `self`"),
-        (|program| function(program).owner = Some(AdtId::from_index(9)), "uses struct 9"),
+        (|program| function(program).owner = Some(AdtId::from_index(9)), "uses type definition 9"),
         (
             |program| {
                 let span = function(program).span;
@@ -452,6 +471,174 @@ fn the_verifier_rejects_broken_items() {
         change(&mut program);
         let error = verify(&program).unwrap_err();
         assert!(error.contains(want), "{error}");
+    }
+}
+
+const V: &str = "enum V { Null, Number(f64), Pair { a: i32, b: *V } }";
+
+/// The printed form of an expression that can use `V`.
+fn with_v(source: &str) -> String {
+    let text = hir(&format!(
+        "{V} struct Unit; struct P {{ x: i32, y: i32 }} fn f(v: V, p: *V, i: i32) {{ {source} }}"
+    ));
+    let body = text.split_once("-> () {\n    ").unwrap().1;
+    body.strip_suffix("\n}\n").unwrap().into()
+}
+
+#[test]
+fn enums() {
+    let source = "enum V { Null, Number(f64), Pair { a: i32, b: *V } } enum Empty { }
+        struct After; impl V { fn f(*self) -> Self { Self::Null } }";
+    assert_eq!(
+        hir(source),
+        "\
+enum V { Null, Number(f64), Pair { a: i32, b: *V } }
+enum Empty { }
+struct After;
+
+fn V::f(self: *V) -> V {
+    V::Null
+}
+"
+    );
+    for source in ["V::Null", "V::Number(1.5)", "V::Pair { b: p, a: 1 }", "V::new(1)", "V::new"] {
+        assert_eq!(with_v(source), source);
+    }
+}
+
+#[test]
+fn patterns() {
+    for pattern in [
+        "_",
+        "a",
+        "mut a",
+        "1",
+        "-1",
+        "1.5",
+        "-0.5f32",
+        "'a'",
+        "true",
+        "\"é\"",
+        "-3..=4",
+        "'a'..='z'",
+        "&a",
+        "&&(1 | 2)",
+        "()",
+        "(a,)",
+        "(a, (_, 2 | 3))",
+        "Unit",
+        "P { x: 1, y: a }",
+        "P { y: a, .. }",
+        "P { .. }",
+        "V::Null | V::Number(1.0)",
+        "V::Number(_)",
+        "V::Pair { a: _, b: &V::Null }",
+    ] {
+        let source = format!("let {pattern} = v;");
+        assert_eq!(with_v(&source), source);
+    }
+    assert_eq!(with_v("let P { x, mut y } = v;"), "let P { x: x, y: mut y } = v;");
+    assert_eq!(with_v("let (a, 1) | (1, mut a) = v; a"), "let (mut a, 1) | (1, mut a) = v;\n    a");
+    assert_eq!(
+        with_v("let a: i32 = 1; let (a, b): (i32, i32) = v; a"),
+        "\
+let a: i32 = 1;
+    let (a#2, b): (i32, i32) = v;
+    a#2"
+    );
+}
+
+#[test]
+fn matches() {
+    assert_eq!(
+        with_v("match v { V::Number(n) if n > 1.0 => n, V::Null => { i; } a => (a, 1) } match v { }"),
+        "\
+match v {
+        V::Number(n) if n > 1.0 => n,
+        V::Null => {
+            i;
+        }
+        a => (a, 1),
+    }
+    match v { }"
+    );
+    assert_eq!(
+        with_v("if let V::Number(n) = v { n } else if let a = 1 { a }"),
+        "\
+if let V::Number(n) = v {
+        n
+    } else {
+        if let a = 1 {
+            a
+        }
+    }"
+    );
+    assert_eq!(
+        with_v("while let V::Number(n) = v { break; }"),
+        "\
+loop {
+        if let V::Number(n) = v {
+            break;
+        } else {
+            break;
+        }
+    }"
+    );
+    assert_eq!(codes("fn f(a: bool) { while let true = break { } }"), [E0203]);
+}
+
+#[test]
+fn values_and_patterns_must_fit_their_variant() {
+    for (source, want) in [
+        ("V::Number;", vec![E0300]),
+        ("V::Pair;", vec![E0300]),
+        ("V::Null();", vec![E0300]),
+        ("V::Null { a: 1 };", vec![E0311]),
+        ("V::Number { };", vec![E0314]),
+        ("V::Pair { a: 1 };", vec![E0314]),
+        ("V::Pair { a: 1, b: 1, c: 1 };", vec![E0311]),
+        ("V::Number(1.0, 2.0);", vec![E0301]),
+        ("V::Nope { a: 1 };", vec![E0311]),
+        ("P::Nope { a: 1 };", vec![E0311]),
+        ("V;", vec![E0300]),
+        ("V(1);", vec![E0300]),
+        ("V { a: 1 };", vec![E0300]),
+        ("let V::Nope = 1;", vec![E0311]),
+        ("let V::Nope(a) = 1; a;", vec![E0311]),
+        ("let V::Nope { a } = 1; a;", vec![E0311]),
+        ("let P::Nope = 1;", vec![E0311]),
+        ("let V(a) = 1; a;", vec![E0300]),
+        ("let V { a } = 1; a;", vec![E0300]),
+        ("let V::Null(a) = 1; a;", vec![E0314]),
+        ("let V::Number = 1;", vec![E0314]),
+        ("let V::Number(a, b) = 1; a; b;", vec![E0301]),
+        ("let V::Number { a } = 1; a;", vec![E0314]),
+        ("let V::Pair(a, b) = 1; a; b;", vec![E0314]),
+        ("let V::Pair { a } = 1; a;", vec![E0314]),
+        ("let V::Pair { a, a: b, .. } = 1; a; b;", vec![E0314]),
+        ("let V::Pair { a, c, .. } = 1; a; c;", vec![E0311]),
+        ("let V::Null { .. } = 1; let Unit { } = 1;", vec![]),
+        ("let P(a) = 1; a;", vec![E0314]),
+    ] {
+        let source = format!("{V} struct Unit; struct P {{ x: i32 }} fn f() {{ {source} }}");
+        assert_eq!(codes(&source), want, "{source}");
+    }
+    let one = |source: &str| {
+        let error = errors(&format!("{V} fn f() {{ {source}; }}")).remove(0);
+        (error.message, error.help.unwrap_or_default())
+    };
+    for (source, message, help) in [
+        ("let V::Nul = 1", "`V` has no variant `Nul`", "did you mean `V::Null`?"),
+        ("V::Number", "expected a value, found the variant `V::Number`", "write `V::Number(…)`"),
+        ("V", "expected a value, found the enum `V`", "write one of its variants, such as `V::Null`"),
+        ("let V::Number = 1", "the fields of `V::Number` are in parentheses", "write `V::Number(…)`"),
+        (
+            "let V::Pair { a } = 1",
+            "the field `b` is missing",
+            "write `..` at the end for fields that aren't needed",
+        ),
+    ] {
+        assert_eq!(one(source), (message.into(), help.into()), "{source}");
     }
 }
 

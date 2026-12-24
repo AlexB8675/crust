@@ -1,10 +1,10 @@
 use crust_diagnostics::Code::*;
 use crust_diagnostics::{Code, Diagnostic, Diagnostics};
 use crust_source::{Id, Interner, SourceMap};
-use crust_syntax::ast::{Block, Expr, ExprKind, File, Item, Stmt};
+use crust_syntax::ast::{Block, Expr, ExprKind, File, Item, NodeId, Pattern, PatternKind, Stmt};
 use crust_syntax::{lex, parse};
 
-use crate::{Resolution, Resolutions, resolve};
+use crate::{AdtId, Resolution, Resolutions, resolve};
 
 struct Resolved {
     file: File,
@@ -40,6 +40,14 @@ fn body(file: &File) -> &Block {
     }
 }
 
+/// The id of a pattern that is only a name.
+fn variable(pattern: &Pattern) -> NodeId {
+    match pattern.kind {
+        PatternKind::Bind { id, .. } => id,
+        _ => panic!("{pattern:?} isn't a variable"),
+    }
+}
+
 #[test]
 fn functions_can_be_used_before_they_are_defined() {
     assert_eq!(codes("fn a() { b() } fn b() { }"), []);
@@ -51,13 +59,14 @@ fn a_later_let_shadows_an_earlier_one_after_its_own_value() {
     let resolved = resolved("fn f() { let x = 1; let x = x; x }");
     assert_eq!(resolved.errors.len(), 0);
     let body = body(&resolved.file);
-    let [Stmt::Let { id: first, .. }, Stmt::Let { id: second, init: Some(value), .. }] = &body.stmts[..]
+    let [Stmt::Let { pattern: first, .. }, Stmt::Let { pattern: second, init: Some(value), .. }] =
+        &body.stmts[..]
     else {
         panic!("expected two variables");
     };
     let refers_to = |expr: &Expr| resolved.resolutions.names[&expr.id];
-    assert_eq!(refers_to(value), Resolution::Local(*first));
-    assert_eq!(refers_to(body.tail.as_ref().unwrap()), Resolution::Local(*second));
+    assert_eq!(refers_to(value), Resolution::Local(variable(first)));
+    assert_eq!(refers_to(body.tail.as_ref().unwrap()), Resolution::Local(variable(second)));
 }
 
 #[test]
@@ -262,7 +271,7 @@ fn everything_in_a_file_shares_one_set_of_names() {
 }
 
 #[test]
-fn impl_only_works_for_structs() {
+fn impl_only_works_for_types_of_the_program() {
     for ty in ["i32", "()", "(P, P)", "*P"] {
         let source = format!("struct P; impl {ty} {{ fn f(self) {{ self; }} fn g(a: Self) {{ }} }}");
         assert_eq!(codes(&source), [E0211], "{source}");
@@ -274,6 +283,137 @@ fn uses_of_a_broken_struct_are_quiet() {
     let uses = "fn f(p: P) -> P { P { a: 1 }; P::new(); P } impl P { fn g(self) -> Self { self.a } }";
     assert_eq!(codes(&format!("struct P {{ a i32 }} {uses}")), [E0100]);
     assert_eq!(codes(&format!("struct P; struct P; {uses}")), [E0201]);
+}
+
+const V: &str = "enum V { Null, Number(f64), Pair { a: i32, b: *V } } struct Unit; struct M(i32);";
+
+#[test]
+fn enums_are_types_with_variants() {
+    let uses = "fn f(v: V) -> *V { V::Null; V::Number(1.0); V::Pair { a: 1, b: p() }; Self2::Null; p() }
+        fn p() -> *V { p() } enum Self2 { Null } impl V { fn g() -> Self { Self::Pair { a: 1, b: p() } } }";
+    assert_eq!(codes(&format!("{V} {uses}")), []);
+    for (source, want) in [
+        ("enum V { A } struct V;", E0201),
+        ("enum V { A, A }", E0201),
+        ("enum V { A(i32), A }", E0201),
+        ("enum V { A { x: i32, x: i32 } }", E0201),
+        ("enum V { A } impl V { fn A() { } }", E0201),
+        ("enum bool { A }", E0201),
+        ("enum V { A(X) }", E0202),
+        ("fn f() { i32::A { x: 1 }; }", E0202),
+        ("enum V { A } fn f() { V::A::B { x: 1 }; }", E0202),
+        ("enum V { A } fn f() { X::A { x: 1 }; }", E0202),
+    ] {
+        assert_eq!(codes(source), [want], "{source}");
+    }
+    let message = |source: &str| resolved(source).errors[0].message.clone();
+    assert_eq!(message("struct V; enum V { A }"), "the name `V` is defined twice");
+    assert_eq!(message("enum V { A } enum V { A }"), "the enum `V` is defined twice");
+    assert_eq!(message("enum V { A, A }"), "the variant `A` is defined twice");
+    assert_eq!(message("enum V { A } impl V { fn A() { } }"), "the name `A` is defined twice");
+    assert_eq!(codes("enum V { A, B(i32) } enum W { A, B } fn A() { }"), [], "variants belong to their enum");
+    let uses = "fn f(v: V) -> V { V::A; V { a: 1 }; V::f(); match v { V::B(x) => x, V { a } => a } }";
+    assert_eq!(codes(&format!("enum V {{ A i32 }} {uses}")), [E0100]);
+}
+
+#[test]
+fn a_variant_without_its_enum_is_suggested() {
+    for (source, want) in [
+        ("fn f() { Null; }", "did you mean `V::Null`?"),
+        ("fn f() { Number(1.0); }", "did you mean `V::Number`?"),
+        ("fn f() { Pair { a: 1 }; }", "did you mean `V::Pair`?"),
+        ("fn f(v: V) { match v { Number(n) => 1 } }", "did you mean `V::Number`?"),
+    ] {
+        assert_eq!(help(&format!("{V} {source}")).as_deref(), Some(want), "{source}");
+    }
+}
+
+#[test]
+fn patterns_define_variables() {
+    for body in [
+        "let (a, mut b) = 1; a + b",
+        "let M(a) = 1; a",
+        "let V::Pair { a, b: (c, &d) } = 1; a + c + d",
+        "match 1 { V::Number(a) if a > 1 => a, b => b, _ => 1 }",
+        "if let V::Number(a) = 1 { a } else { 1 }",
+        "while let a = 1 { a; }",
+        "let a = 2; match a { a => a }",
+        "let (a, 1) | (1, a) = 1; a",
+        "let ((a, b) | (b, a)) | (a, (b | b)) = 1; a + b",
+        "let _ = 1; let (_, _) = 1; let Unit = 1; let _ = Unit; let f = 1; f",
+        "match 1 { V::Null => 1, Unit => 2, 'a' | 'b'..='c' => 3 }",
+    ] {
+        assert_eq!(codes(&format!("fn f() {{ {body} }} {V}")), [], "{body}");
+    }
+    for (body, want) in [
+        ("if let a = 1 { } a", E0200),
+        ("if let a = 1 { } else { a; }", E0200),
+        ("if let a = a { }", E0200),
+        ("while let a = 1 { } a", E0200),
+        ("match 1 { a => 1, _ => a }", E0200),
+        ("match 1 { a => 1, _ if a => 1 }", E0200),
+        ("let (a, a) = 1; a", E0201),
+        ("let (b, (1 | a)) = 1; a", E0321),
+        ("let (a, (a | a)) = 1; a", E0201),
+        ("let (a, 1) | (1, b) = 1; a + b", E0321),
+        ("let (a, 1) | (1, 1) | (1, a) = 1; a", E0321),
+        ("match 1 { Null | V::Null => Null }", E0320),
+        ("match 1 { (Null, a) | (V::Null, a) => Null + a }", E0320),
+        ("let X(a) = 1; a", E0202),
+        ("let X { a } = 1; a", E0202),
+        ("let X::A = 1;", E0202),
+        ("let f(a) = 1; a", E0202),
+        ("let i32::A = 1;", E0202),
+        ("let i32(a) = 1; a", E0202),
+        ("let V::A::B = 1;", E0202),
+        ("let Self = 1;", E0202),
+        ("let Self::A = 1;", E0202),
+    ] {
+        assert_eq!(codes(&format!("fn f() {{ {body} }} {V}")), [want], "{body}");
+    }
+    assert_eq!(codes(&format!("{V} impl V {{ fn f() {{ let Self::Null | Self::Number(_) = 1; }} }}")), []);
+    assert_eq!(codes(&format!("fn f() {{ match 1 {{ Null | Number => 1, _ => 2 }} }} {V}")), [E0320, E0320]);
+    assert_eq!(codes(&format!("fn f() {{ match 1 {{ (Null, 1) | (1, Null) => 1, _ => 2 }} }} {V}")), []);
+}
+
+#[test]
+fn a_name_that_fits_a_struct_without_fields_is_not_a_variable() {
+    let resolved =
+        resolved("fn f() { let Unit = 1; let V = 1; let M = 1; } struct Unit; enum V { A } struct M(i32);");
+    let found = body(&resolved.file).stmts.iter().map(|stmt| match stmt {
+        Stmt::Let { pattern, .. } => resolved.resolutions.names.get(&variable(pattern)).copied(),
+        Stmt::Expr(_) => None,
+    });
+    let unit = Resolution::Adt(AdtId::from_index(0));
+    assert_eq!(found.collect::<Vec<_>>(), [Some(unit), None, None]);
+}
+
+#[test]
+fn a_variable_in_two_alternatives_is_the_same_one() {
+    let resolved = resolved("fn f() { let (a, 1) | (1, a) = 1; a }");
+    let body = body(&resolved.file);
+    let Stmt::Let { pattern: Pattern { kind: PatternKind::Or(alternatives), .. }, .. } = &body.stmts[0]
+    else {
+        panic!("expected alternatives");
+    };
+    let ids = alternatives.iter().zip([0, 1]).map(|(pattern, index)| match &pattern.kind {
+        PatternKind::Tuple(parts) => variable(&parts[index]),
+        _ => panic!("expected a tuple"),
+    });
+    let [first, second] = ids.collect::<Vec<_>>()[..] else { panic!("expected two alternatives") };
+    let names = &resolved.resolutions.names;
+    assert_eq!(names.get(&first), None);
+    assert_eq!(names[&second], Resolution::Local(first));
+    assert_eq!(names[&body.tail.as_ref().unwrap().id], Resolution::Local(first));
+}
+
+/// What a broken pattern would have defined is unknown.
+#[test]
+fn names_after_a_broken_pattern_are_quiet() {
+    assert_eq!(codes("fn f() { let (a, +) = 1; a; f(a); let b = a; { a } } fn g() { a; }"), [E0100, E0200]);
+    assert_eq!(codes("fn f() { match 1 { (a, +) => a, _ => a } }"), [E0100, E0200]);
+    assert_eq!(codes("fn f() { let (a, +) | b = 1; a + b }"), [E0100]);
+    assert_eq!(codes("fn f() { { let (a, +) = 1; } a }"), [E0100, E0200]);
 }
 
 #[test]

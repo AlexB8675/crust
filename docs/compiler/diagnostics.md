@@ -2,21 +2,24 @@
 
 ## Purpose
 
-Builds, collects and prints errors. Every stage reports into one `Diagnostics` and keeps going, so one
+Builds, collects and prints errors and warnings. Every stage reports into one `Diagnostics` and keeps going, so one
 run shows every independent mistake.
 
 ## Data structures
 
 | Type | What it is |
 |---|---|
-| `Code` | The code of an error, such as `E0200`. Each has a page in `docs/errors/`, which `crust explain` prints. |
-| `Diagnostic` | One error: its code, message, primary label, other labels, and an optional suggestion. |
+| `Code` | The code of an error, such as `E0200`, or of a warning, such as `W0001`. Each has a page in `docs/errors/`, which `crust explain` prints. |
+| `Severity` | Whether it is an error or a warning, which the first letter of the code says. |
+| `Diagnostic` | One error or warning: its code, message, primary label, other labels, and an optional suggestion. |
 | `Label` | A span and a short note. The primary label marks the mistake with `^`, the others with `-`. |
-| `Diagnostics` | All errors found so far. |
+| `Diagnostics` | Everything found so far. |
 
 ## Invariants
 
-- Every error has a code, and every code has a page with a wrong and a corrected example.
+- Everything has a code, and every code has a page with a wrong and a corrected example.
+- A warning never stops a program from being built, and never changes the exit code of `crust`. It is only for
+  code that does nothing, where nobody can want it that way.
 - All labels of an error are in the same file. This changes when modules arrive.
 - Stages may report in any order. `into_sorted` puts errors in source order, so output never depends on
   how the compiler works inside.
@@ -30,7 +33,7 @@ run shows every independent mistake.
 - **Long lines** are cut to 160 columns around the marker, with a `…` where something is missing. If two
   labels on one line are too far apart for that, the line is printed once for each.
 - **Cost:** sorting takes `n log n` for `n` errors. Printing one error only touches the lines it shows, and
-  `crust` prints at most 100 errors.
+  `crust` prints at most 100 errors and warnings. If there are more, errors come first.
 
 ## Writing a good error
 

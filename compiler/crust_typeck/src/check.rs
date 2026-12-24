@@ -12,6 +12,7 @@ use crate::infer::{Inference, Kind, Look};
 use crate::layout::Layouts;
 use crate::members::{Adjustment, Member, Members};
 use crate::overlay::{Added, Remap};
+use crate::patterns::Pattern;
 use crate::sizes::check_sizes;
 use crate::types::{FloatType, IntType, Type, TypeId, TypeStore, Types, written_type};
 
@@ -33,6 +34,9 @@ pub struct BodyTypes {
     /// The expressions that give a pointer to an array, which then becomes a slice by itself. Here is the type
     /// of the pointer, and in `exprs` that of the slice.
     pub array_pointers: FxHashMap<ExprId, TypeId>,
+    /// The patterns of each `match`, one for each arm, and of each `let` that has more than a name. There are none
+    /// if the matched value never arrives.
+    pub patterns: FxHashMap<ExprId, Vec<Pattern>>,
 }
 
 impl BodyTypes {
@@ -60,16 +64,11 @@ pub struct Typed {
     pub bodies: IdVec<FnId, Option<BodyTypes>>,
 }
 
-/// Checks a whole program: all structs and signatures first, then each body on its own.
+/// Checks a whole program: all type definitions and signatures first, then each body on its own.
 pub fn check(program: &Program, names: &Interner, out: &mut Diagnostics) -> Typed {
     let mut types = Types::default();
-    let structs = adts::define(program, &mut types, names, out);
+    let adts = adts::define(program, &mut types, names, out);
     let signatures = program.fns.iter().map(|function| signature(program, function, &mut types)).collect();
-    for (function, signature) in program.fns.iter().zip(IdVec::iter(&signatures)) {
-        if function.is_extern {
-            check_types_for_c(program, function, signature, &types, names, out);
-        }
-    }
     let members = Members::new(program);
     let mut suggester = Suggester::default();
     let mut bodies = IdVec::new();
@@ -82,30 +81,28 @@ pub fn check(program: &Program, names: &Interner, out: &mut Diagnostics) -> Type
             result.translate(&types.absorb(added))
         }));
     }
-    let layouts = Layouts::compute(&types, &structs);
+    let layouts = Layouts::compute(&types, &adts);
     let typed = Typed { types, layouts, signatures, bodies };
     check_sizes(program, &typed, names, out);
+    check_types_for_c(program, &typed, names, out);
     typed
 }
 
-/// Reports the types in the signature of a C function that C doesn't have. The layout of a struct is up to Crust,
-/// so C couldn't read one.
-fn check_types_for_c(
-    program: &Program,
-    function: &hir::Function,
-    signature: &Signature,
-    types: &Types,
-    names: &Interner,
-    out: &mut Diagnostics,
-) {
-    let params = signature.params.iter().copied().zip(function.params.iter().map(|(_, ty)| *ty));
-    for (ty, written) in params.chain(function.ret.map(|written| (signature.ret, written))) {
-        let fits = matches!(
-            types.get(ty),
-            Type::Int(_) | Type::Float(_) | Type::Bool | Type::Unit | Type::Pointer { .. } | Type::Error
-        );
-        if !fits {
-            out.push(not_for_c(&types.name(ty, names), types.get(ty), program.type_span(written)));
+/// Reports the types in the signatures of C functions that C doesn't have. The layout of a struct is up to Crust,
+/// so C couldn't read one. An enum around a pointer is a pointer that can be null.
+fn check_types_for_c(program: &Program, typed: &Typed, names: &Interner, out: &mut Diagnostics) {
+    let Typed { types, layouts, signatures, .. } = typed;
+    for (function, signature) in program.fns.iter().zip(signatures.iter()).filter(|(all, _)| all.is_extern) {
+        let params = signature.params.iter().copied().zip(function.params.iter().map(|(_, ty)| *ty));
+        for (ty, written) in params.chain(function.ret.map(|written| (signature.ret, written))) {
+            let known = types.get(layouts.nullable_pointer(ty, types).unwrap_or(ty));
+            let fits = matches!(
+                known,
+                Type::Int(_) | Type::Float(_) | Type::Bool | Type::Unit | Type::Pointer { .. } | Type::Error
+            );
+            if !fits {
+                out.push(not_for_c(&types.name(ty, names), types.get(ty), program.type_span(written)));
+            }
         }
     }
 }
@@ -245,6 +242,9 @@ pub(crate) struct Checker<'a> {
     pub members_used: FxHashMap<ExprId, Member>,
     pub adjustments: FxHashMap<ExprId, Adjustment>,
     pub array_pointers: FxHashMap<ExprId, TypeId>,
+    /// Each `match` and `let` whose patterns fit the type of the value.
+    pub matches: Vec<ExprId>,
+    pub patterns: FxHashMap<ExprId, Vec<Pattern>>,
     /// Arrays without values, when nothing said what they could hold.
     pub empty_arrays: Vec<ExprId>,
     later: Vec<Later>,
@@ -253,7 +253,7 @@ pub(crate) struct Checker<'a> {
     /// Whether a type that is too deep has been reported. There can be many that contain it.
     pub has_deep_type: bool,
     /// Whether the code at this point can't be reached, because of a `return`, `break` or `continue`.
-    diverges: bool,
+    pub diverges: bool,
 }
 
 impl<'a> Checker<'a> {
@@ -266,8 +266,9 @@ impl<'a> Checker<'a> {
     ) -> Self {
         let Globals { program, names, types, signatures, members } = globals;
         let mut infer = Inference::new(types);
-        let mut local = |local: &hir::Local| match local.ty {
-            Some(ty) => written_type(program, ty, &mut infer.types),
+        let mut params = function.params.iter();
+        let mut local = |_| match params.next() {
+            Some((_, ty)) => written_type(program, *ty, &mut infer.types),
             None => infer.fresh(Kind::Any),
         };
         let locals = body.locals.iter().map(&mut local).collect();
@@ -295,6 +296,8 @@ impl<'a> Checker<'a> {
             members_used: FxHashMap::default(),
             adjustments: FxHashMap::default(),
             array_pointers: FxHashMap::default(),
+            matches: Vec::new(),
+            patterns: FxHashMap::default(),
             empty_arrays: Vec::new(),
             later: Vec::new(),
             counts: Vec::new(),
@@ -323,8 +326,12 @@ impl<'a> Checker<'a> {
         for (id, local) in self.body.locals.iter_enumerated() {
             self.locals[id] = self.finish(self.locals[id], local.name.span).unwrap_or(TypeId::ERROR);
         }
-        let Self { exprs, locals, members_used: members, adjustments, array_pointers, .. } = self;
-        (BodyTypes { exprs, locals, members, adjustments, array_pointers }, self.infer.types.finish())
+        self.finish_patterns();
+        let Self { exprs, locals, members_used: members, adjustments, array_pointers, patterns, .. } = self;
+        (
+            BodyTypes { exprs, locals, members, adjustments, array_pointers, patterns },
+            self.infer.types.finish(),
+        )
     }
 
     /// The final type of the expression or variable at `at`. Reports the first one that is too deep.
@@ -414,6 +421,7 @@ impl<'a> Checker<'a> {
             // These pass `expected` on, so that errors point at the value inside.
             ExprKind::Block { stmts, tail } => self.block(id, stmts, *tail, expected),
             ExprKind::If { cond, then, otherwise } => self.if_expr(id, *cond, *then, *otherwise, expected),
+            ExprKind::Match { value, arms, source } => self.match_expr(id, *value, arms, *source, expected),
             ExprKind::Tuple(values) => {
                 let found = self.tuple(id, values, expected);
                 self.fit(id, found, expected)
@@ -441,7 +449,7 @@ impl<'a> Checker<'a> {
         ty
     }
 
-    fn kind(&mut self, id: ExprId, kind: &ExprKind) -> TypeId {
+    fn kind(&mut self, id: ExprId, kind: &'a ExprKind) -> TypeId {
         match kind {
             ExprKind::Int { suffix, .. } => {
                 self.later.push(Later::Literal { literal: id, whole: id });
@@ -482,8 +490,8 @@ impl<'a> Checker<'a> {
                 self.cast(*value, to)
             }
             ExprKind::Call { callee, args } => self.call(id, *callee, args),
-            ExprKind::Let { local, init } => {
-                self.let_statement(*local, *init);
+            ExprKind::Let { pattern, ty, init } => {
+                self.let_statement(id, pattern, *ty, *init);
                 TypeId::UNIT
             }
             ExprKind::Assign { place, value } => {
@@ -515,6 +523,7 @@ impl<'a> Checker<'a> {
             ExprKind::Error => TypeId::ERROR,
             ExprKind::Block { .. }
             | ExprKind::If { .. }
+            | ExprKind::Match { .. }
             | ExprKind::Tuple(_)
             | ExprKind::Array(_)
             | ExprKind::Repeat { .. }
@@ -564,7 +573,7 @@ impl<'a> Checker<'a> {
         self.expr(cond, Some(bool_needed));
         let before = self.diverges;
         let Some(otherwise) = otherwise else {
-            let ty = self.if_without_else(id, then, expected);
+            let ty = self.without_else(id, then, expected);
             self.diverges = before;
             return ty;
         };
@@ -588,7 +597,8 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn if_without_else(&mut self, id: ExprId, then: ExprId, expected: Option<Expected>) -> TypeId {
+    /// Checks the body of an `if` or `if let` that has no `else`.
+    pub fn without_else(&mut self, id: ExprId, then: ExprId, expected: Option<Expected>) -> TypeId {
         if let Some(expected) = expected
             && !self.infer.unify(TypeId::UNIT, expected.ty)
         {
@@ -614,28 +624,11 @@ impl<'a> Checker<'a> {
     }
 
     /// The expression that gives a block its value, or the block itself when it has none.
-    fn value_of(&self, mut id: ExprId) -> ExprId {
+    pub fn value_of(&self, mut id: ExprId) -> ExprId {
         while let ExprKind::Block { tail: Some(tail), .. } = self.body.exprs[id].kind {
             id = tail;
         }
         id
-    }
-
-    fn let_statement(&mut self, local: LocalId, init: Option<ExprId>) {
-        let Some(init) = init else { return };
-        let ty = self.locals[local];
-        if let Some(declared) = self.body.locals[local].ty {
-            let because = Because::Declared(self.program.type_span(declared));
-            self.expr(init, Some(Expected { ty, because }));
-            self.check_kept_addresses(init);
-            return;
-        }
-        let mut found = self.expr(init, None);
-        if found == TypeId::NEVER {
-            found = self.infer.fresh(Kind::Diverging);
-        }
-        self.infer.unify(ty, found);
-        self.check_kept_addresses(init);
     }
 
     fn assignment(&mut self, place: ExprId, value: ExprId) {

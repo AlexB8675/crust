@@ -1,0 +1,153 @@
+error[E0313]: `Light::Yellow` is not covered
+  --> coverage.crust:15:11
+   |
+15 |     match light { Light::Red => { } Light::Green => { } }
+   |           ^^^^^ every value needs an arm
+   |
+   = help: add an arm for it, or one with `_` for everything that is left
+
+error[E0313]: `V::Pair { a: -2147483648..=0, b: false }` is not covered
+  --> coverage.crust:16:11
+   |
+16 |     match v { V::Null => { } V::Number(_) => { } V::Pair { a: 1, .. } => { } V::Pair { b: true, .. } => { } }
+   |           ^ every value needs an arm
+   |
+   = help: add an arm for it, or one with `_` for everything that is left
+
+error[E0313]: `V::Null` is not covered
+  --> coverage.crust:17:11
+   |
+17 |     match p { V::Number(_) => { } V::Pair { .. } => { } }
+   |           ^ every value needs an arm
+   |
+   = help: add an arm for it, or one with `_` for everything that is left
+
+error[E0313]: `(Light::Yellow, Light::Green)` is not covered
+  --> coverage.crust:18:11
+   |
+18 |     match both { (Light::Red, _) => { } (_, Light::Red) => { } (Light::Yellow, Light::Yellow) => { } }
+   |           ^^^^ every value needs an arm
+   |
+   = help: add an arm for it, or one with `_` for everything that is left
+
+error[E0313]: `Point { x: 255, y: Light::Yellow }` is not covered
+  --> coverage.crust:19:11
+   |
+19 |     match point { Point { x: 0..=254, .. } => { } Point { y: Light::Red | Light::Green, .. } => { } }
+   |           ^^^^^ every value needs an arm
+   |
+   = help: add an arm for it, or one with `_` for everything that is left
+
+error[E0313]: `_` is not covered
+  --> coverage.crust:20:11
+   |
+20 |     match light { }
+   |           ^^^^^ every value needs an arm
+   |
+   = help: add an arm for it, or one with `_` for everything that is left
+
+error[E0313]: `-2147483648..=-1` is not covered
+  --> coverage.crust:24:11
+   |
+24 |     match n { 0 => { } }
+   |           ^ every value needs an arm
+   |
+   = help: add an arm for it, or one with `_` for everything that is left
+
+error[E0313]: `6` is not covered
+  --> coverage.crust:25:11
+   |
+25 |     match n { -2147483648..=5 => { } 7..=2147483647 => { } }
+   |           ^ every value needs an arm
+   |
+   = help: add an arm for it, or one with `_` for everything that is left
+
+error[E0313]: `100` is not covered
+  --> coverage.crust:26:11
+   |
+26 |     match small { 0..=99 => { } 101..=255 => { } }
+   |           ^^^^^ every value needs an arm
+   |
+   = help: add an arm for it, or one with `_` for everything that is left
+
+error[E0313]: `255` is not covered
+  --> coverage.crust:27:11
+   |
+27 |     match small { 0..=254 => { } }
+   |           ^^^^^ every value needs an arm
+   |
+   = help: add an arm for it, or one with `_` for everything that is left
+
+error[E0313]: `'b'` is not covered
+  --> coverage.crust:28:11
+   |
+28 |     match c { '\0'..='a' => { } 'c'..='\u{10ffff}' => { } }
+   |           ^ every value needs an arm
+   |
+   = help: add an arm for it, or one with `_` for everything that is left
+
+error[E0313]: `false` is not covered
+  --> coverage.crust:29:11
+   |
+29 |     match b { true => { } }
+   |           ^ every value needs an arm
+   |
+   = help: add an arm for it, or one with `_` for everything that is left
+
+error[E0313]: `true` is not covered
+  --> coverage.crust:30:11
+   |
+30 |     match b { true if n > 1 => { } false => { } }
+   |           ^ every value needs an arm
+   |
+   = help: add an arm for it, or one with `_` for everything that is left
+
+error[E0313]: `_` is not covered
+  --> coverage.crust:31:11
+   |
+31 |     match x { 0.0 => { } }
+   |           ^ every value needs an arm
+   |
+   = help: add an arm for it, or one with `_` for everything that is left
+
+error[E0313]: `_` is not covered
+  --> coverage.crust:32:11
+   |
+32 |     match text { "" => { } }
+   |           ^^^^ every value needs an arm
+   |
+   = help: add an arm for it, or one with `_` for everything that is left
+
+error[E0313]: `(-2147483648..=0, false)` is not covered
+  --> coverage.crust:33:11
+   |
+33 |     match (n, b) { (1, _) => { } (_, true) => { } }
+   |           ^^^^^^ every value needs an arm
+   |
+   = help: add an arm for it, or one with `_` for everything that is left
+
+error[E0313]: `V::Null` is not covered
+  --> coverage.crust:37:9
+   |
+37 |     let V::Number(n) = v;
+   |         ^^^^^^^^^^^^ this must fit every value
+   |
+   = help: write `if let` or `match` instead
+
+error[E0313]: `(-2147483648..=0, _)` is not covered
+  --> coverage.crust:38:9
+   |
+38 |     let (1, l) = pair;
+   |         ^^^^^^ this must fit every value
+   |
+   = help: write `if let` or `match` instead
+
+error[E0313]: `(_, Light::Yellow)` is not covered
+  --> coverage.crust:39:9
+   |
+39 |     let (_, Light::Red) = pair;
+   |         ^^^^^^^^^^^^^^^ this must fit every value
+   |
+   = help: write `if let` or `match` instead
+
+19 errors

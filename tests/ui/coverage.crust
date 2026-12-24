@@ -1,0 +1,42 @@
+enum V {
+    Null,
+    Number(f64),
+    Pair { a: i32, b: bool },
+}
+
+enum Light { Red, Yellow, Green }
+
+struct Point {
+    x: u8,
+    y: Light,
+}
+
+fn enums(v: V, light: Light, p: *const V, both: (Light, Light), point: Point) {
+    match light { Light::Red => { } Light::Green => { } }
+    match v { V::Null => { } V::Number(_) => { } V::Pair { a: 1, .. } => { } V::Pair { b: true, .. } => { } }
+    match p { V::Number(_) => { } V::Pair { .. } => { } }
+    match both { (Light::Red, _) => { } (_, Light::Red) => { } (Light::Yellow, Light::Yellow) => { } }
+    match point { Point { x: 0..=254, .. } => { } Point { y: Light::Red | Light::Green, .. } => { } }
+    match light { }
+}
+
+fn numbers(n: i32, small: u8, c: char, b: bool, x: f64, text: str) {
+    match n { 0 => { } }
+    match n { -2147483648..=5 => { } 7..=2147483647 => { } }
+    match small { 0..=99 => { } 101..=255 => { } }
+    match small { 0..=254 => { } }
+    match c { '\0'..='a' => { } 'c'..='\u{10ffff}' => { } }
+    match b { true => { } }
+    match b { true if n > 1 => { } false => { } }
+    match x { 0.0 => { } }
+    match text { "" => { } }
+    match (n, b) { (1, _) => { } (_, true) => { } }
+}
+
+fn lets(v: V, light: Light, pair: (i32, Light)) {
+    let V::Number(n) = v;
+    let (1, l) = pair;
+    let (_, Light::Red) = pair;
+}
+
+fn main() { }

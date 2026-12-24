@@ -5,6 +5,7 @@
 
 mod expressions;
 mod items;
+mod patterns;
 mod recovery;
 mod statements;
 #[cfg(test)]

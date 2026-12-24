@@ -24,6 +24,9 @@ uses LLVM.
 | Slot | An `alloca` at the start of the function. LLVM turns them into registers. A struct or tuple is just a number of bytes there, such as `[24 x i8]`. |
 | `_1.2`, `_1[2]` | The address of `_1` and the distance from the layout. |
 | `_1[_2]` | `getelementptr`, which counts in bytes times the size of a value. |
+| `(_1 as Pair).0` | The address of `_1` and the distance of this field in the layout. |
+| `variant(_1)` | The number at the start of the enum, or whether its pointer is null. |
+| `switch` | `switch` |
 | `str`, slices | Two values: a `ptr` and an `i64`. |
 | `"text"`, `c"text"` | The address of a constant, and the length. Only the second ends with a zero byte. |
 | `[x; n]` | `llvm.memset` if all bytes are the same, as in `[0; 1000]`. Otherwise a loop. |
@@ -78,11 +81,12 @@ path.
 always hold, removes them, and then vectorizes the loop.
 
 **Promises to LLVM.** Parameters and results of Crust functions are marked `noundef`, since they always have a
-value, and pointers also `nonnull`. Pointers to the memory of an argument or a result are also `noalias`,
-`writable` and `dereferenceable`, since nothing else uses that memory during the call. C functions get none of
-this. Two things are never promised: that a pointer leads to memory (`dereferenceable`), because it may dangle
-while nobody uses it, and that memory doesn't change because a `*const T` leads to it (`readonly`), because other
-pointers may change it.
+value, and pointers also `nonnull`. An enum that uses null for a variant isn't `nonnull`, and what is passed beside
+its pointer isn't `noundef`, because the empty variant has no value there. Pointers to the memory of an argument or
+a result are also `noalias`, `writable` and `dereferenceable`, since nothing else uses that memory during the call.
+C functions get none of this. Two things are never promised: that a pointer leads to memory (`dereferenceable`),
+because it may dangle while nobody uses it, and that memory doesn't change because a `*const T` leads to it
+(`readonly`), because other pointers may change it.
 
 ## Invariants
 

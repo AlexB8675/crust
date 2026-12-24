@@ -946,3 +946,385 @@ fn types_that_contain_large_arrays() {
     assert_eq!(codes("fn f() { [[0; 4294967296]; 4294967296]; }"), [E0312]);
     assert_eq!(codes("fn f(p: *u8) -> *const [u8] { p as *const [u8; 3000000000] }"), [E0312]);
 }
+
+const V: &str = "enum V { Null, Number(f64), Pair { a: i32, b: i32 } }";
+
+#[test]
+fn binding_follows_what_is_matched() {
+    for (ty, pattern, want) in [
+        ("V", "V::Number(n)", "f64"),
+        ("*V", "V::Number(n)", "*f64"),
+        ("*const V", "V::Number(n)", "*const f64"),
+        ("*const *V", "V::Number(n)", "*f64"),
+        ("* *const V", "V::Number(n)", "*const f64"),
+        ("*V", "V::Number(&n)", "f64"),
+        ("*V", "V::Number(&mut n)", "f64"),
+        ("*V", "&V::Number(n)", "f64"),
+        ("*V", "n", "*V"),
+        ("*V", "mut n", "*V"),
+        ("*V", "&n", "V"),
+        ("V", "V::Pair { a: 1, b: n }", "i32"),
+        ("*V", "V::Pair { b: n, .. }", "*i32"),
+        ("*W", "W(n)", "**i32"),
+        ("*W", "W(&n)", "*i32"),
+        ("W", "W(&n)", "i32"),
+        ("W", "W(n)", "*i32"),
+        ("(V, *const V)", "(_, V::Number(n))", "*const f64"),
+        ("*(V, V)", "(V::Number(n), _) | (_, V::Number(n))", "*f64"),
+        ("*const (i32, (str, u8))", "(-1..=5, (\"a\", n))", "*const u8"),
+    ] {
+        let source = format!(
+            "{V} struct W(*i32); fn f(v: {ty}) {{ match v {{ {pattern} if true => {{ }} _ => {{ }} }} }}"
+        );
+        assert_eq!(type_of(&source, "n"), want, "{source}");
+    }
+    let source = |ty: &str, pattern: &str| {
+        format!("{V} fn f(v: {ty}) {{ match v {{ V::Number({pattern}) => {{ n; }} _ => {{ }} }} }}")
+    };
+    let error = error(&source("*V", "mut n"));
+    assert_eq!(error.code, E0300);
+    assert_eq!(error.help.as_deref(), Some("write `&mut n` to copy the value, or `n` for a pointer to it"));
+}
+
+#[test]
+fn patterns_decide_types() {
+    assert_eq!(
+        type_of(&format!("{V} fn f() {{ let x; match x {{ V::Null => 1, _ => 2 }}; x = V::Null; }}"), "x"),
+        "V"
+    );
+    assert_eq!(type_of("fn f() { let x = 1; match x { 1u8 => 1, _ => 2 }; }", "x"), "u8");
+    assert_eq!(type_of("fn f(a: u8) { let (x, y) = (1, 2.5); a + x; }", "x"), "u8");
+    assert_eq!(type_of("fn f() { let (x, y): (i64, f32) = (1, 2.5); }", "y"), "f32");
+    assert_eq!(type_of("fn f() { let (x, y) = return; }", "y"), "()");
+    assert_eq!(type_of("fn f(a: (i32, (bool, u8))) { let (_, (_, x)) = a; }", "x"), "u8");
+}
+
+/// The codes of `fn f(v: V) -> i32 { match v { … } }`.
+fn match_codes(arms: &str) -> Vec<Code> {
+    codes(&format!("{V} fn f(v: V) -> i32 {{ match v {{ {arms} }} }}"))
+}
+
+#[test]
+fn coverage() {
+    for (arms, want) in [
+        ("V::Null => 1, V::Number(_) => 2, V::Pair { .. } => 3", vec![]),
+        ("V::Null => 1, V::Number(_) => 2", vec![E0313]),
+        ("V::Null => 1, V::Pair { a: 0, .. } => 2, V::Number(_) => 3", vec![E0313]),
+        ("V::Null if true => 1, _ => 2", vec![]),
+        ("V::Null if true => 1, V::Number(_) | V::Pair { .. } => 2", vec![E0313]),
+        ("_ => 1, V::Null => 2", vec![W0001]),
+        ("Null => 1", vec![E0320]),
+        ("V::Number(a) | V::Null => 1, _ => 2", vec![E0321]),
+        ("V::Nothing => 1, _ => 2", vec![E0311]),
+        ("V::Number => 1, _ => 2", vec![E0314]),
+        ("V::Number(a, b) => 1, _ => 2", vec![E0301]),
+    ] {
+        assert_eq!(match_codes(arms), want, "{arms}");
+    }
+    assert_eq!(codes("fn f(n: u8) -> i32 { match n { 0..=99 => 1, 100..=255 => 2 } }"), []);
+    assert_eq!(codes("fn f(n: i8) -> i32 { match n { -128..=0 => 1, 2..=127 => 2 } }"), [E0313]);
+    assert_eq!(codes("fn f(n: u64) -> i32 { match n { 0 => 1, 1..=18446744073709551615 => 2 } }"), []);
+    assert_eq!(codes(&format!("{V} fn f(v: V) {{ let V::Number(n) = v; }}")), [E0313]);
+}
+
+#[test]
+fn a_missing_value_is_named() {
+    let missing = |ty: &str, arms: &str| {
+        let items = "enum E { A, B } struct P { x: i32, e: E } struct T(bool, bool); enum One { Only(E) }
+            enum Odd { A, B { }, C() }";
+        let error = error(&format!("{V} {items} fn f(v: {ty}) {{ match v {{ {arms} }} }}"));
+        assert_eq!(error.code, E0313, "{ty}: {arms}");
+        error.message.strip_suffix(" is not covered").unwrap().trim_matches('`').to_string()
+    };
+    for (ty, arms, want) in [
+        ("V", "V::Null => { } V::Number(_) => { }", "V::Pair { .. }"),
+        ("V", "V::Null => { } V::Pair { .. } => { }", "V::Number(_)"),
+        (
+            "V",
+            "V::Null => { } V::Pair { a: 0, .. } => { } V::Number(_) => { }",
+            "V::Pair { a: -2147483648..=-1, .. }",
+        ),
+        ("V", "", "_"),
+        ("i32", "", "_"),
+        ("*const V", "V::Number(_) => { }", "V::Null"),
+        ("i8", "-128..=0 => { } 2..=127 => { }", "1"),
+        ("u8", "0..=9 => { } 5..=100 => { } 200..=255 => { }", "101..=199"),
+        ("bool", "true => { }", "false"),
+        ("char", "'\\0'..='a' => { } 'c'..='\\u{10ffff}' => { }", "'b'"),
+        ("char", "'\\0'..='a' => { }", "'b'..='\\u{d7ff}'"),
+        ("char", "'\\0'..='\\u{d7ff}' => { }", "'\\u{e000}'..='\\u{10ffff}'"),
+        ("str", "\"a\" => { }", "_"),
+        ("f64", "1.0 => { }", "_"),
+        ("(f64, bool)", "(0.0, true) => { } (_, false) => { }", "(_, true)"),
+        ("(f64, bool)", "(1.5, true) => { } (0.0, _) => { } (_, true) => { }", "(1.5, false)"),
+        ("(bool, bool)", "(true, _) => { } (_, true) => { }", "(false, false)"),
+        ("(E, E)", "(E::A, _) => { } (E::B, E::B) => { }", "(E::B, E::A)"),
+        ("P", "P { x: 1, .. } => { } P { e: E::A, .. } => { }", "P { x: -2147483648..=0, e: E::B }"),
+        ("P", "P { e: E::A, .. } => { }", "P { e: E::B, .. }"),
+        ("T", "T(true, _) => { }", "T(false, _)"),
+        ("One", "One::Only(E::A) => { }", "One::Only(E::B)"),
+        ("(P, i32)", "(P { x: 1, .. }, _) => { }", "(P { x: -2147483648..=0, .. }, _)"),
+        ("*(E, *E)", "(_, E::B) => { }", "(_, E::A)"),
+        ("Odd", "", "_"),
+        ("Odd", "Odd::A => { }", "Odd::B { }"),
+        ("Odd", "Odd::A => { } Odd::B { } => { }", "Odd::C()"),
+        ("(i32,)", "(1,) => { } (2..=2147483647,) => { }", "(-2147483648..=0,)"),
+    ] {
+        assert_eq!(missing(ty, arms), want, "{ty}: {arms}");
+    }
+}
+
+#[test]
+fn covered_matches() {
+    for (ty, arms) in [
+        ("char", "'\\0'..='\\u{d7ff}' => 1, '\\u{e000}'..='\\u{10ffff}' => 2"),
+        ("bool", "true => 1, false => 2"),
+        ("(bool, bool)", "(true, _) => 1, (_, true) => 2, (false, false) => 3"),
+        ("(bool, bool)", "(true, true) | (false, false) => 1, (true, false) | (false, true) => 2"),
+        ("((bool, bool), bool)", "((true, _) | (_, true), _) => 1, ((false, false), _) => 2"),
+        ("Empty", ""),
+        ("*Empty", ""),
+        ("isize", "-9223372036854775808..=-1 => 1, 0..=9223372036854775807 => 2"),
+        ("()", "() => 1"),
+        ("str", "\"a\" | \"b\" => 1, _ => 2"),
+        ("f64", "0.0 => 1, -1.5 => 2, n => 3"),
+        ("P", "P { x: 0, .. } => 1, P { x, .. } => x"),
+        ("P", "P { .. } => 1"),
+        ("One", "One::Only(n) => n"),
+    ] {
+        let source = format!(
+            "enum Empty {{ }} enum One {{ Only(i32) }} struct P {{ x: i32 }} fn f(v: {ty}) -> i32 {{ match v {{ {arms} }} }}"
+        );
+        assert_eq!(codes(&source), [], "{source}");
+    }
+    let lets = "let (a, b) = (1, 2); let P { x } = P { x: 1 }; let One::Only(n) = One::Only(1); let _ = 1; let &c = &a;";
+    assert_eq!(codes(&format!("enum One {{ Only(i32) }} struct P {{ x: i32 }} fn f() {{ {lets} }}")), []);
+}
+
+#[test]
+fn patterns_that_are_never_reached() {
+    /// Where the warnings are, as the text they point at.
+    fn never_reached(ty: &str, arms: &str) -> Vec<String> {
+        let source = format!("{V} fn f(v: {ty}) {{ match v {{ {arms} }} }}");
+        let errors = checked(&source).errors;
+        assert!(errors.iter().all(|error| error.code == W0001), "{source}: {errors:?}");
+        let text = |error: &Diagnostic| {
+            let span = error.primary.span;
+            source[span.start as usize..span.end as usize].to_string()
+        };
+        errors.iter().map(text).collect()
+    }
+    for (ty, arms, want) in [
+        ("V", "_ => { } V::Null => { } V::Number(_) => { }", vec!["V::Null", "V::Number(_)"]),
+        ("V", "V::Null | V::Null => { } _ => { }", vec!["V::Null"]),
+        ("V", "V::Null => { } V::Null | V::Number(_) => { } _ => { }", vec!["V::Null"]),
+        ("V", "V::Null => { } V::Null | V::Null => { } _ => { }", vec!["V::Null | V::Null"]),
+        ("V", "V::Pair { a: 1 | 2, .. } => { } V::Pair { a: 2 | 3, .. } => { } _ => { }", vec!["2"]),
+        ("i32", "0..=9 => { } 5 => { } 3..=10 => { } _ => { }", vec!["5"]),
+        ("i32", "1 if true => { } 1 => { } 1 => { } _ => { }", vec!["1"]),
+        ("i32", "5..=1 => { } _ => { }", vec!["5..=1"]),
+        ("f64", "0.0 => { } -0.0 => { } _ => { }", vec!["-0.0"]),
+        ("str", "\"a\" => { } \"b\" => { } \"a\" => { } _ => { }", vec!["\"a\""]),
+        ("bool", "true => { } false => { } _ => { }", vec!["_"]),
+        (
+            "(bool, bool)",
+            "(true, _) => { } (_, true) => { } (true, true) => { } _ => { }",
+            vec!["(true, true)"],
+        ),
+    ] {
+        assert_eq!(never_reached(ty, arms), want, "{ty}: {arms}");
+    }
+    assert_eq!(codes("fn f(v: i32) { if let x = v { } while let x = v { } if let 1 = v { } else { } }"), []);
+}
+
+#[test]
+fn a_mistake_in_a_pattern_is_one_error() {
+    let source =
+        |body: &str| format!("{V} struct W(*i32); fn f(v: V, p: *V, n: i32, x: f64, b: bool) {{ {body} }}");
+    for (body, want) in [
+        ("match n { true => { } }", E0300),
+        ("match n { 1.5 => { } }", E0300),
+        ("match x { 1 => { } }", E0300),
+        ("match n { \"a\" => { } }", E0300),
+        ("match n { (a, b) => { } }", E0300),
+        ("match n { V::Null => { } }", E0300),
+        ("match v { W(a) => { a; } }", E0300),
+        ("match (n, x) { (a, b, c) => { } }", E0300),
+        ("match n { &a => { } }", E0300),
+        ("match n { 1u8 => { } }", E0300),
+        ("match x { 1.0..=2.0 => { } }", E0300),
+        ("match b { false..=true => { } }", E0300),
+        ("match n { 'a'..=5 => { } }", E0300),
+        ("match n { 9999999999 => { } _ => { } }", E0308),
+        ("match n { 1 => { } 1..=9999999999 => { } }", E0308),
+        ("let a = 1u8; match a { -1 => { } _ => { } }", E0305),
+        ("match (n, x) { (a, _) | (_, a) => { } }", E0300),
+        ("match p { Null => { } }", E0320),
+        ("let Null = v;", E0320),
+        ("let x; match x { &a => { } } x = p;", E0304),
+        ("match n { 1 => 1, _ => { } }", E0300),
+        ("let a: i32 = match n { 1 => 1, _ => 1.5 };", E0300),
+        ("let a: i32 = match n { 1 => 1, _ => { } };", E0300),
+        ("match n { a if a => { } _ => { } }", E0300),
+        ("let a: i32 = if let 1 = n { 1 };", E0300),
+        ("if let 1 = n { 1 }", E0300),
+        ("match v { V::Number(1) => { } _ => { } }", E0300),
+        ("let (a, b): (i32, i32) = (1, 2.5);", E0300),
+        ("let (a, b): (i32, i32, i32) = (1, 2, 3);", E0300),
+    ] {
+        assert_eq!(codes(&source(body)), [want], "{body}");
+    }
+    let help = |body: &str| help(&source(body));
+    assert_eq!(help("match x { 1 => { } }"), "write `1.0`");
+    assert_eq!(help("let Null = v;"), "write `V::Null`");
+    assert_eq!(help("match n { &a => { } }"), "leave out the `&`");
+}
+
+#[test]
+fn variants_without_their_enum() {
+    let source =
+        |arms: &str| format!("enum Color {{ Red, Green }} fn f(c: Color) {{ match c {{ {arms} }} }}");
+    assert_eq!(codes(&source("Red | Green => { }")), [E0320, E0320]);
+    assert_eq!(codes(&source("Red => { } Green => { }")), [E0320, E0320]);
+    assert_eq!(codes(&source("Red | Color::Green => { Red; }")), [E0320]);
+    assert_eq!(help(&source("Color::Red | Green => { }")), "write `Color::Green`");
+}
+
+#[test]
+fn a_match_has_the_type_of_its_arms() {
+    assert_eq!(
+        type_of(&format!("{V} fn f(v: V) {{ let x = match v {{ V::Number(n) => n, _ => 1.0 }}; }}"), "x"),
+        "f64"
+    );
+    assert_eq!(type_of("fn f(n: i32) { let x = match n { 1 => return, 2 => 5, _ => 1u8 }; }", "x"), "u8");
+    assert_eq!(type_of("fn f(n: i32) { let x = if let 1 = n { 1u8 } else { 2 }; }", "x"), "u8");
+    assert_eq!(
+        type_of("fn f(p: *i32, q: *const i32) { let x = match 1 { 1 => p, _ => q }; }", "x"),
+        "*const i32"
+    );
+    for body in [
+        "match n { 1 => return 1, _ => return 2 }",
+        "match n { 1 => return 1, _ => return 2 } 1 + true",
+        "match n { 1 => 1, _ => panic!(\"no\") }",
+        "match return 1 { 1 => 1, _ => 2 }",
+        "if let 1 = n { return 1; } else { return 2; }",
+        "enum_without_values(n)",
+    ] {
+        let items = "enum Empty { } fn empty(n: i32) -> Empty { panic!(\"no\") }
+            fn enum_without_values(n: i32) -> i32 { match empty(n) { } }";
+        let want = if body.contains("true") { vec![E0300] } else { vec![] };
+        assert_eq!(codes(&format!("{items} fn f(n: i32) -> i32 {{ {body} }}")), want, "{body}");
+    }
+    let temporary = "fn f(n: i32) { let x = match n { 1 => &n, _ => &(n + 1) }; }";
+    assert_eq!(codes(temporary), [E0316], "the arms are looked at");
+}
+
+#[test]
+fn members_of_enums() {
+    let source = |body: &str| {
+        format!(
+            "{V} impl V {{ fn new() -> Self {{ Self::Null }} fn is_null(*const self) -> bool {{ true }} }}
+            fn f(v: V, p: *V) {{ {body} }}"
+        )
+    };
+    assert_eq!(codes(&source("V::new().is_null(); p.is_null(); V::Pair { a: 1, b: 2 };")), []);
+    for (body, want, help_text) in [
+        ("v.a;", E0311, "a `match` gives the fields of a variant"),
+        ("V::Nul;", E0311, "did you mean `V::Null`?"),
+        ("V::nev();", E0311, "did you mean `V::new`?"),
+        ("v.is_nul();", E0311, "did you mean `is_null`?"),
+        ("V::Number(1);", E0300, "write `1.0`"),
+        ("V::Pair { a: 1, b: 2.0 };", E0300, ""),
+        ("v == v;", E0305, "`==` works on numbers, characters, text, pointers and `bool`"),
+    ] {
+        let error = error(&source(body));
+        assert_eq!((error.code, error.help.as_deref().unwrap_or_default()), (want, help_text), "{body}");
+    }
+    let error = error(&source("V::nothing_like_it();"));
+    assert_eq!(error.message, "`V` has no variant or function `nothing_like_it`");
+}
+
+#[test]
+fn enums_that_contain_themselves() {
+    assert_eq!(codes("enum L { End, Node(i32, *L) }"), []);
+    assert_eq!(codes("enum L { End, Node(i32, L) }"), [E0312]);
+    let error = error("enum L { End, Node { rest: (i32, L) } }");
+    assert_eq!(error.message, "the enum `L` contains itself, so it would never end");
+    assert_eq!(codes("enum L { End, Node(S) } struct S { l: L }"), [E0312]);
+}
+
+#[test]
+fn a_nullable_pointer_can_go_to_c() {
+    let items = "enum Maybe { None, Some(*i32) } enum Text { None, Some(str) } enum E { A, B }
+        struct H(*i32); enum Handle { None, Some(H) } enum Const { Some(*const u8), None }";
+    let c = |ty: &str| codes(&format!("{items} extern \"C\" {{ fn f(p: {ty}) -> {ty}; }}"));
+    assert_eq!(c("Maybe"), []);
+    assert_eq!(c("Const"), []);
+    for ty in ["Text", "E", "Handle", "(Maybe,)"] {
+        assert_eq!(c(ty), [E0318, E0318], "{ty}");
+    }
+}
+
+/// The time it takes to check a program, which must have these errors.
+fn time_to_check(source: &str, want: &[Code]) -> std::time::Duration {
+    let start = std::time::Instant::now();
+    assert_eq!(codes(source), want);
+    start.elapsed()
+}
+
+#[test]
+fn large_matches_stay_fast() {
+    let arms: String = (0..1000).map(|n| format!("{n} => {n}, ")).collect();
+    let numbers = format!("fn f(n: i32) -> i32 {{ match n {{ {arms} _ => 0 }} }}");
+    // For each column from the last to the first, one row for each variant. The first column decides nothing.
+    let rows = (0..48).map(|row| {
+        let part = |column| if column == 7 - row / 6 { format!("E::V{}", row % 6) } else { "_".into() };
+        format!("({}) => {row}, ", (0..8).map(part).collect::<Vec<_>>().join(", "))
+    });
+    let enums = format!(
+        "enum E {{ V0, V1, V2, V3, V4, V5 }} fn f(v: (E, E, E, E, E, E, E, E)) -> i32 {{ match v {{ {} }} }}",
+        rows.collect::<String>()
+    );
+    let ranges: String = (0..1000).map(|n| format!("{}..={} => {n}, ", n * 10, n * 10 + 15)).collect();
+    let ranges = format!("fn f(n: i32) -> i32 {{ match n {{ {ranges} _ => 0 }} }}");
+    let never_reached = vec![W0001; 42];
+    for (source, want) in [(numbers, &[][..]), (enums, &never_reached), (ranges, &[])] {
+        // Other tests run at the same time, so the best of a few tries counts.
+        let time = (0..5).map(|_| time_to_check(&source, want)).min().unwrap();
+        assert!(time.as_millis() < 100, "took {time:?}");
+    }
+}
+
+/// Each value of the first part leaves all arms that only test the second one.
+#[test]
+fn arms_that_test_different_parts_stay_fast() {
+    let arms: String = (0..3000).map(|n| format!("({n}, _) => 1, (_, {n}) => 2, ")).collect();
+    let source = format!("fn f(v: (i32, i32)) -> i32 {{ match v {{ {arms} _ => 0 }} }}");
+    let time = (0..3).map(|_| time_to_check(&source, &[])).min().unwrap();
+    assert!(time.as_millis() < 1000, "took {time:?}");
+}
+
+/// Each row tests three parts that have nothing to do with each other. Nobody knows a fast way to find out whether
+/// such rows cover everything.
+#[test]
+fn a_match_that_is_too_complicated_is_reported() {
+    let (columns, mut random) = (60, 1_u32);
+    let mut next = |end: u32| {
+        random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (random >> 16) % end
+    };
+    let mut row = || {
+        let mut parts = vec!["_"; columns];
+        for _ in 0..3 {
+            parts[next(columns as u32) as usize] = ["true", "false"][next(2) as usize];
+        }
+        format!("({}) => 1, ", parts.join(", "))
+    };
+    let rows: String = (0..400).map(|_| row()).collect();
+    let ty = vec!["bool"; columns].join(", ");
+    let source = |rest: &str| format!("fn f(v: ({ty})) -> i32 {{ match v {{ {rows} {rest} }} }}");
+    let error = error(&source(""));
+    assert_eq!((error.code, &error.message[..]), (E0313, "this `match` is too complicated to check"));
+    assert_eq!(error.help.as_deref(), Some("add an arm with `_` at the end"));
+    assert_eq!(codes(&source("_ => 2")), []);
+}

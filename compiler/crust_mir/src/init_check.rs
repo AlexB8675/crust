@@ -144,7 +144,7 @@ impl<'a> Checker<'a> {
                     state.sometimes.insert(variable);
                 }
             }
-            StatementKind::Read(_) | StatementKind::Assign { .. } => {}
+            StatementKind::Read(_) | StatementKind::Assign { .. } | StatementKind::SetVariant { .. } => {}
         }
     }
 
@@ -162,7 +162,9 @@ impl<'a> Checker<'a> {
                     StatementKind::Change(slot) => {
                         self.change(slot, statement.span, &state).filter(|_| reported_changes.insert(slot))
                     }
-                    StatementKind::Declare(_) | StatementKind::Assign { .. } => None,
+                    StatementKind::Declare(_)
+                    | StatementKind::Assign { .. }
+                    | StatementKind::SetVariant { .. } => None,
                 };
                 if let Some(error) = error {
                     out.push(error);

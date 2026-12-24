@@ -1,0 +1,212 @@
+//! Lowers expressions that make structs and enums, and checks that every field gets one value.
+
+use crust_diagnostics::{Code, Diagnostic};
+use crust_resolve::AdtId;
+use crust_source::{Ident, Span};
+use crust_syntax::ast::{self, FieldValue, NodeId};
+
+use super::Lowerer;
+use super::types::VariantId;
+use crate::hir::*;
+
+impl Lowerer<'_, '_> {
+    /// The struct or variant that a path refers to, if it is one.
+    pub(super) fn known_variant(&self, node: NodeId, path: &ast::Path) -> Option<VariantId> {
+        let adt = self.types.adt(node)?;
+        match self.adts.all[adt].kind {
+            AdtKind::Struct => path.prefix.is_empty().then_some((adt, 0)),
+            AdtKind::Enum if path.prefix.is_empty() => None,
+            AdtKind::Enum => self.adts.variants.get(&(adt, path.name.name)).map(|variant| (adt, *variant)),
+        }
+    }
+
+    /// The struct or variant that a path must refer to. Reports it if there is none, unless that has been reported.
+    /// `wanted` is what the path would be then: a value or a pattern.
+    pub(super) fn variant(&mut self, node: NodeId, path: &ast::Path, wanted: &str) -> Option<VariantId> {
+        let adt = self.types.adt(node)?;
+        let known = self.known_variant(node, path);
+        if known.is_none() && path.prefix.is_empty() {
+            self.enum_alone(adt, wanted, path.name.span);
+        } else if known.is_none() {
+            self.unknown_variant(adt, path.name);
+        }
+        known
+    }
+
+    /// Lowers `P { x: 1 }`. `variant` is `None` if there is nothing with this name, which was reported.
+    pub(super) fn struct_literal(
+        &mut self,
+        variant: Option<VariantId>,
+        name: Span,
+        fields: &[FieldValue],
+        span: Span,
+    ) -> ExprKind {
+        let values: Vec<_> = fields.iter().map(|field| self.expr(&field.value)).collect();
+        let Some((adt, variant)) = variant else { return self.broken(values, span) };
+        if self.adts.all[adt].variants[variant as usize].shape == Shape::Tuple {
+            let shown = self.adts.all[adt].variant_name(variant, self.names);
+            let message = format!("the fields of `{shown}` have no names");
+            let error = Diagnostic::error(Code::E0314, name, message);
+            self.out.push(error.help(format!("write `{shown}(…)`")));
+            return self.broken(values, span);
+        }
+        match self.field_indexes((adt, variant), fields.iter().map(|field| field.name)) {
+            Ok((indexes, missing)) if missing.is_empty() => {
+                ExprKind::Construct { adt, variant, fields: indexes.into_iter().zip(values).collect() }
+            }
+            Ok((_, missing)) => {
+                let (fields, _) = self.list_fields(&missing);
+                let have = if missing.len() == 1 { "has" } else { "have" };
+                let message = format!("{fields} {have} no value");
+                self.out.push(Diagnostic::error(Code::E0314, name, message).label("missing here"));
+                self.broken(values, span)
+            }
+            Err(()) => self.broken(values, span),
+        }
+    }
+
+    /// Finds the fields with these names. Returns their indexes, and the fields that aren't among them.
+    ///
+    /// Fails if a field doesn't exist or is there twice, which is reported.
+    pub(super) fn field_indexes(
+        &mut self,
+        id: VariantId,
+        names: impl Iterator<Item = Ident>,
+    ) -> Result<(Vec<u32>, Vec<Ident>), ()> {
+        let adts = self.adts;
+        let known = &adts.all[id.0].variants[id.1 as usize].fields;
+        let mut given: Vec<Option<Span>> = vec![None; known.len()];
+        let mut found = Vec::new();
+        let mut is_broken = false;
+        for name in names {
+            let Some(&index) = adts.fields.get(&(id, name.name)) else {
+                self.unknown_field(id, name, known);
+                is_broken = true;
+                continue;
+            };
+            if let Some(first) = given[index as usize].replace(name.span) {
+                let message = format!("the field `{}` is given twice", self.names.get(name.name));
+                let error = Diagnostic::error(Code::E0314, name.span, message).label("given again here");
+                self.out.push(error.also(first, "first given here"));
+                is_broken = true;
+            }
+            found.push(index);
+        }
+        // If a name is wrong, it was probably meant for one that is missing.
+        if is_broken {
+            return Err(());
+        }
+        let missing = known.iter().zip(&given).filter(|(_, given)| given.is_none());
+        Ok((found, missing.filter_map(|(field, _)| field.name).collect()))
+    }
+
+    /// Lowers `Meters(1.5)`, where `callee` is the name of a struct or a variant.
+    pub(super) fn tuple_struct(
+        &mut self,
+        (adt, variant): VariantId,
+        callee: &ast::Expr,
+        args: &[ast::Expr],
+    ) -> ExprKind {
+        let values: Vec<_> = args.iter().map(|arg| self.expr(arg)).collect();
+        let definition = &self.adts.all[adt].variants[variant as usize];
+        if definition.shape != Shape::Tuple {
+            self.not_a_value((adt, variant), callee.span);
+            return self.broken(values, callee.span);
+        }
+        if values.len() == definition.fields.len() {
+            return ExprKind::Construct { adt, variant, fields: (0..).zip(values).collect() };
+        }
+        // The parser puts an error at the end if it couldn't read all values.
+        if !args.last().is_some_and(|arg| matches!(arg.kind, ast::ExprKind::Error)) {
+            self.wrong_count((adt, variant), values.len(), callee.span);
+        }
+        self.broken(values, callee.span)
+    }
+
+    /// Lowers the name of a struct or variant that stands alone. That is a value only if it has no fields.
+    pub(super) fn variant_alone(&mut self, (adt, variant): VariantId, span: Span) -> ExprKind {
+        if self.adts.all[adt].variants[variant as usize].shape == Shape::Unit {
+            return ExprKind::Construct { adt, variant, fields: Vec::new() };
+        }
+        self.not_a_value((adt, variant), span);
+        ExprKind::Error
+    }
+
+    /// An unknown value that still has the expressions in it, so that they are checked.
+    pub(super) fn broken(&mut self, stmts: Vec<ExprId>, span: Span) -> ExprKind {
+        let tail = Some(self.push(ExprKind::Error, span));
+        ExprKind::Block { stmts, tail }
+    }
+
+    /// How a value or a pattern of this kind is written.
+    pub(super) fn how_to_write(&self, (adt, variant): VariantId) -> String {
+        let name = self.adts.all[adt].variant_name(variant, self.names);
+        match self.adts.all[adt].variants[variant as usize].shape {
+            Shape::Unit => format!("write `{name}`, without parentheses"),
+            Shape::Tuple => format!("write `{name}(…)`"),
+            Shape::Named => format!("write `{name} {{ … }}`"),
+        }
+    }
+
+    fn not_a_value(&mut self, (adt, variant): VariantId, span: Span) {
+        let help = self.how_to_write((adt, variant));
+        let what = match self.adts.all[adt].kind {
+            AdtKind::Struct => "struct",
+            AdtKind::Enum => "variant",
+        };
+        let name = self.adts.all[adt].variant_name(variant, self.names);
+        let message = format!("expected a value, found the {what} `{name}`");
+        self.out.push(Diagnostic::error(Code::E0300, span, message).help(help));
+    }
+
+    /// Reports the name of an enum where a value or a pattern is needed.
+    pub(super) fn enum_alone(&mut self, adt: AdtId, wanted: &str, span: Span) {
+        let definition = &self.adts.all[adt];
+        let message =
+            format!("expected a {wanted}, found the enum `{}`", self.names.get(definition.name.name));
+        let mut error = Diagnostic::error(Code::E0300, span, message);
+        if !definition.variants.is_empty() {
+            let first = definition.variant_name(0, self.names);
+            error = error.help(format!("write one of its variants, such as `{first}`"));
+        }
+        self.out.push(error);
+    }
+
+    fn unknown_variant(&mut self, adt: AdtId, wanted: Ident) {
+        let (names, definition) = (self.names, &self.adts.all[adt]);
+        let (ty, shown) = (names.get(definition.name.name), names.get(wanted.name));
+        let message = format!("`{ty}` has no variant `{shown}`");
+        let mut error = Diagnostic::error(Code::E0311, wanted.span, message);
+        error.help = match definition.kind {
+            AdtKind::Struct => Some(format!("`{ty}` is a struct: {}", self.how_to_write((adt, 0)))),
+            AdtKind::Enum => {
+                let known = definition.variants.iter().map(|variant| names.get(variant.name.name));
+                let meant = self.suggester.closest(shown, known);
+                meant.map(|meant| format!("did you mean `{ty}::{meant}`?"))
+            }
+        };
+        self.out.push(error);
+    }
+
+    fn unknown_field(&mut self, (adt, variant): VariantId, field: Ident, known: &[Field]) {
+        let names = self.names;
+        let ty = self.adts.all[adt].variant_name(variant, names);
+        let wanted = names.get(field.name);
+        let message = format!("`{ty}` has no field `{wanted}`");
+        let mut error = Diagnostic::error(Code::E0311, field.span, message);
+        let known = known.iter().filter_map(|field| field.name).map(|name| names.get(name.name));
+        error.help = self.suggester.closest(wanted, known).map(|meant| format!("did you mean `{meant}`?"));
+        self.out.push(error);
+    }
+
+    pub(super) fn wrong_count(&mut self, (adt, variant): VariantId, given: usize, at: Span) {
+        let definition = &self.adts.all[adt];
+        let takes = definition.variants[variant as usize].fields.len();
+        let noun = if takes == 1 { "value" } else { "values" };
+        let were = if given == 1 { "was" } else { "were" };
+        let shown = definition.variant_name(variant, self.names);
+        let message = format!("`{shown}` takes {takes} {noun}, but {given} {were} given");
+        let error = Diagnostic::error(Code::E0301, at, message);
+        self.out.push(error.also(definition.variants[variant as usize].name.span, "defined here"));
+    }
+}

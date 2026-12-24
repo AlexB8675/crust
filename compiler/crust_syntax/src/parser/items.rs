@@ -1,11 +1,11 @@
-//! Functions, structs, and the blocks that functions can be in.
+//! Functions, structs, enums, and the blocks that functions can be in.
 
 use super::Parser;
 use super::recovery::{closing, ends_statements};
 use super::types::starts_type;
 use crate::ast::{
-    Block, ExternBlock, FieldItem, FnItem, ImplItem, Item, Param, Receiver, ReceiverKind, Shape, StructItem,
-    TypeExpr,
+    Block, EnumItem, ExternBlock, FieldItem, FnItem, ImplItem, Item, Param, Receiver, ReceiverKind, Shape,
+    StructItem, TypeExpr, VariantItem,
 };
 use crate::token::TokenKind;
 
@@ -25,6 +25,7 @@ impl Parser<'_> {
             let item = match self.after_pub() {
                 TokenKind::Fn => self.function(Container::File).map(Item::Fn),
                 TokenKind::Struct => self.structure().map(Item::Struct),
+                TokenKind::Enum => self.enumeration().map(Item::Enum),
                 TokenKind::Extern => self.extern_block().map(Item::Extern),
                 TokenKind::Impl => self.impl_block().map(Item::Impl),
                 _ => {
@@ -125,31 +126,75 @@ impl Parser<'_> {
         self.expect(TokenKind::Struct);
         let name = self.name("a struct name")?;
         let errors_before = self.recovery.count;
-        let open = self.position;
-        let (shape, fields) = match self.peek().kind {
-            TokenKind::LeftBrace => {
-                self.advance();
-                (Shape::Named, self.list(open, "a field", starts_field, Self::field))
-            }
-            TokenKind::LeftParen => {
-                self.advance();
-                let fields = self.list(open, "a type", starts_tuple_field, Self::tuple_field);
-                self.end_statement();
-                (Shape::Tuple, fields.into_iter().map(Some).collect())
-            }
-            _ => {
-                self.end_statement();
-                (Shape::Unit, Vec::new())
-            }
-        };
-        let fields = fields.into_iter().flatten().collect();
+        let (shape, fields) = self.fields(false);
+        if shape != Shape::Named {
+            self.end_statement();
+        }
         let is_broken = self.recovery.count > errors_before;
         Some(StructItem { is_pub, name, shape, fields, is_broken, span: self.span_from(start) })
     }
 
-    /// Reads a field, or returns `None` when it has no name, or a keyword as its name.
-    fn field(&mut self) -> Option<FieldItem> {
+    /// Reads the fields of a struct or of a variant in an enum, if there are any.
+    fn fields(&mut self, in_enum: bool) -> (Shape, Vec<FieldItem>) {
+        let open = self.position;
+        match self.peek().kind {
+            TokenKind::LeftBrace => {
+                self.advance();
+                let fields = self.list(open, "a field", starts_field, |parser| parser.field(in_enum));
+                (Shape::Named, fields.into_iter().flatten().collect())
+            }
+            TokenKind::LeftParen => {
+                self.advance();
+                let read = |parser: &mut Self| {
+                    let is_pub = parser.is_pub("a type", in_enum);
+                    FieldItem { is_pub, name: None, ty: parser.ty() }
+                };
+                (Shape::Tuple, self.list(open, "a type", starts_tuple_field, read))
+            }
+            _ => (Shape::Unit, Vec::new()),
+        }
+    }
+
+    /// Reads an enum, or returns `None` when it has no name.
+    fn enumeration(&mut self) -> Option<EnumItem> {
+        let start = self.peek().span;
         let is_pub = self.eat(TokenKind::Pub);
+        self.expect(TokenKind::Enum);
+        let name = self.name("an enum name")?;
+        let (open, errors_before) = (self.position, self.recovery.count);
+        let variants = if self.expect(TokenKind::LeftBrace) {
+            self.list(open, "a variant", starts_field, Self::variant)
+        } else {
+            Vec::new()
+        };
+        let variants = variants.into_iter().flatten().collect();
+        let is_broken = self.recovery.count > errors_before;
+        Some(EnumItem { is_pub, name, variants, is_broken, span: self.span_from(start) })
+    }
+
+    /// Reads a variant, or returns `None` when its name is a keyword.
+    fn variant(&mut self) -> Option<VariantItem> {
+        self.is_pub("a variant", true);
+        let name = self.name("a variant");
+        if name.is_none() {
+            self.advance();
+        }
+        let (shape, fields) = self.fields(true);
+        name.map(|name| VariantItem { name, shape, fields })
+    }
+
+    /// Reads the `pub` in front of `what`, if there is one. Inside an enum, reports it.
+    fn is_pub(&mut self, what: &str, in_enum: bool) -> bool {
+        if in_enum && self.at(TokenKind::Pub) {
+            let help = "a variant and its fields are as public as their enum";
+            self.unexpected_with_help(what, Some(help));
+        }
+        self.eat(TokenKind::Pub)
+    }
+
+    /// Reads a field, or returns `None` when it has no name, or a keyword as its name.
+    fn field(&mut self, in_enum: bool) -> Option<FieldItem> {
+        let is_pub = self.is_pub("a field name", in_enum);
         let name = self.name("a field name");
         match self.peek().kind {
             _ if name.is_some() => {}
@@ -160,11 +205,6 @@ impl Parser<'_> {
         self.expect(TokenKind::Colon);
         let ty = self.ty();
         name.map(|name| FieldItem { is_pub, name: Some(name), ty })
-    }
-
-    fn tuple_field(&mut self) -> FieldItem {
-        let is_pub = self.eat(TokenKind::Pub);
-        FieldItem { is_pub, name: None, ty: self.ty() }
     }
 
     /// Reads a function, or returns `None` when it has no name.

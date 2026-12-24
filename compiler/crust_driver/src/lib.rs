@@ -8,6 +8,7 @@ mod pipeline;
 
 use std::ffi::OsString;
 use std::io::Write;
+use std::path::Path;
 use std::process::Command as Process;
 
 pub use cli::{Action, Command, Compile, USAGE};
@@ -38,30 +39,38 @@ fn run_compiler(compile: &Compile) -> i32 {
         Err(problem) => return fail(&problem),
     };
     let request = &compile.request;
-    let result = match (compile.dump, compile.action) {
-        (Some(stage), _) => dump(&mut session, file, request, stage).map(|text| print(&text)),
+    let program = match (compile.dump, compile.action) {
+        (Some(stage), _) => dump(&mut session, file, request, stage).map(|text| {
+            print(&text);
+            None
+        }),
         (None, Action::Check) => {
             check(&mut session, file, request.profile);
-            Ok(())
+            Ok(None)
         }
-        (None, Action::Build) => build(&mut session, file, request)
-            .map(|output| print_error(&format!("built {}\n", output.display()))),
-        (None, Action::Run) => match build(&mut session, file, request) {
-            // Without a folder in front, Windows would look for a program with this name everywhere.
-            Ok(program) => match std::path::absolute(&program).and_then(|path| Process::new(path).status()) {
-                // Only a signal ends a program without a code, which Windows doesn't have.
-                Ok(status) => return status.code().unwrap_or(EXIT_FAILURE),
-                Err(error) => Err(BuildError::Tool(format!("can't run `{}`: {error}", program.display()))),
-            },
-            Err(error) => Err(error),
-        },
+        (None, Action::Build | Action::Run) => build(&mut session, file, request).map(Some),
     };
     let has_errors = session.diagnostics.has_errors();
-    print_error(&session.take_errors());
-    match result {
+    print_error(&session.take_messages());
+    match program {
         Err(BuildError::Tool(problem)) => fail(&problem),
         _ if has_errors => EXIT_ERRORS,
+        Ok(Some(program)) if compile.action == Action::Run => start(&program),
+        Ok(Some(program)) => {
+            print_error(&format!("built {}\n", program.display()));
+            0
+        }
         _ => 0,
+    }
+}
+
+/// Runs a program that was built, and returns its exit code.
+fn start(program: &Path) -> i32 {
+    // Without a folder in front, Windows would look for a program with this name everywhere.
+    match std::path::absolute(program).and_then(|path| Process::new(path).status()) {
+        // Only a signal ends a program without a code, which Windows doesn't have.
+        Ok(status) => status.code().unwrap_or(EXIT_FAILURE),
+        Err(error) => fail(&format!("can't run `{}`: {error}", program.display())),
     }
 }
 

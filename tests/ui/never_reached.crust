@@ -1,0 +1,23 @@
+enum V {
+    Null,
+    Number(i32),
+    Pair { a: i32, b: bool },
+}
+
+fn f(v: V, n: i32, small: u8, text: str) {
+    match n { 0 => { } _ => { } 1 => { } }
+    match n { 1 | 2 | 1 => { } 0..=10 => { } 5..=8 | 11 => { } _ => { } }
+    match n { 10..=1 => { } m => { } }
+    match v {
+        V::Null => { }
+        V::Pair { b: true, .. } | V::Pair { b: false, .. } => { }
+        V::Pair { a: 1, b: true } => { }
+        V::Number(_) if n > 1 => { }
+        V::Number(_) => { }
+        V::Null => { }
+    }
+    match small { 0..=127 => { } 128..=255 => { } _ => { } }
+    match text { "a" => { } "b" | "a" => { } _ => { } }
+}
+
+fn main() { }

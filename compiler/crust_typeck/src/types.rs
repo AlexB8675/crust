@@ -1,6 +1,6 @@
 //! The types of the language.
 
-use crust_hir::{Program, Shape, TypeRefId, TypeRefKind};
+use crust_hir::{AdtKind, Program, Shape, TypeRefId, TypeRefKind};
 use crust_resolve::{AdtId, PrimitiveType};
 use crust_source::{Id, IdVec, Ident, Interner};
 use rustc_hash::FxHashMap;
@@ -58,6 +58,7 @@ pub enum Type {
 /// A type that the program defines.
 #[derive(Clone, Debug)]
 pub struct Adt {
+    pub kind: AdtKind,
     pub name: Ident,
     /// A struct has exactly one.
     pub variants: Vec<Variant>,

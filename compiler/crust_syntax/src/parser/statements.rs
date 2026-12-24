@@ -2,7 +2,7 @@
 
 use super::Parser;
 use super::recovery::ends_statements;
-use crate::ast::{Block, Expr, ExprKind, Stmt};
+use crate::ast::{Block, Expr, ExprKind, PatternKind, Stmt};
 use crate::token::TokenKind;
 
 impl Parser<'_> {
@@ -66,27 +66,39 @@ impl Parser<'_> {
 
     /// Reads an expression at the start of a statement, and returns whether a `;` must follow it.
     ///
-    /// `if`, `while` and blocks end the statement here: in `if a { } -1`, the `-1` is a new one.
-    fn statement_expression(&mut self) -> (Expr, bool) {
+    /// `if`, `match`, `while` and blocks end the statement here: in `if a { } -1`, the `-1` is a new one.
+    pub(super) fn statement_expression(&mut self) -> (Expr, bool) {
         match self.peek().kind {
-            TokenKind::If | TokenKind::While | TokenKind::LeftBrace => (self.nested(Self::primary), false),
+            TokenKind::If | TokenKind::Match | TokenKind::While | TokenKind::LeftBrace => {
+                (self.nested(Self::primary), false)
+            }
             _ => (self.expression(), true),
         }
     }
 
-    /// Reads a `let`, or returns `None` when it has no name.
+    /// Reads a `let`, or returns `None` when it has neither a name nor another pattern.
     fn let_statement(&mut self) -> Option<Stmt> {
         let start = self.advance().span;
-        let mutable = self.eat(TokenKind::Mut);
-        let Some(name) = self.name_or_underscore("a variable name") else {
+        let mut pattern = self.pattern("a variable name");
+        if matches!(pattern.kind, PatternKind::Error) && self.has_error_here() {
             self.skip_statement();
             return None;
-        };
-        let id = self.node();
+        }
         let ty = self.eat(TokenKind::Colon).then(|| self.ty());
         let init = self.eat(TokenKind::Equal).then(|| self.expression());
+        let is_name =
+            matches!(pattern.kind, PatternKind::Bind { .. } | PatternKind::Any | PatternKind::Error);
+        if init.is_none() && !is_name {
+            self.unexpected_with_help("`=`", Some("only a single name can get its value later"));
+            pattern.kind = PatternKind::Error;
+        } else if self.at(TokenKind::Else) {
+            self.unexpected_with_help("`;`", Some("write a `match`, or `if let`, for other values"));
+            self.advance();
+            self.skip_token();
+            pattern.kind = PatternKind::Error;
+        }
         let span = self.span_from(start);
         self.end_statement();
-        Some(Stmt::Let { id, mutable, name, ty, init, span })
+        Some(Stmt::Let { pattern, ty, init, span })
     }
 }

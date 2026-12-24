@@ -1,0 +1,206 @@
+// exit: 0
+
+// Each check that fails gives another exit code.
+
+extern "C" {
+    fn malloc(size: usize) -> *u8;
+    fn free(memory: *u8);
+    fn exit(code: i32);
+}
+
+fn check(holds: bool, code: i32) {
+    if !holds {
+        exit(code);
+    }
+}
+
+enum Direction {
+    North,
+    East,
+    South,
+    West,
+}
+
+impl Direction {
+    fn turned(self) -> Direction {
+        match self {
+            Direction::North => Direction::East,
+            Direction::East => Direction::South,
+            Direction::South => Direction::West,
+            Direction::West => Direction::North,
+        }
+    }
+
+    fn number(*const self) -> i32 {
+        match self {
+            Direction::North => 0,
+            Direction::East => 1,
+            Direction::South => 2,
+            Direction::West => 3,
+        }
+    }
+
+    fn turn(*self) {
+        *self = self.turned();
+    }
+}
+
+// The fields of the variants have every size and alignment.
+enum Value {
+    Null,
+    Flag(bool),
+    Small(u8, u16),
+    Number(f64),
+    Pair { a: i32, b: i64 },
+    Text(str),
+    Many([i32; 5], u8),
+    Unit(()),
+}
+
+impl Value {
+    fn sum(self) -> f64 {
+        match self {
+            Value::Null | Value::Unit(_) => 0.0,
+            Value::Flag(flag) => if flag { 1.0 } else { 0.5 },
+            Value::Small(a, b) => a as f64 + b as f64,
+            Value::Number(number) => number,
+            Value::Pair { b, a } => (a as i64 - b) as f64,
+            Value::Text(text) => text.len() as f64,
+            Value::Many(numbers, last) => (numbers[0] + numbers[4]) as f64 + last as f64,
+        }
+    }
+
+    // Changes the content where it lies.
+    fn double(*self) {
+        match self {
+            Value::Number(number) => *number *= 2.0,
+            Value::Pair { a, b } => {
+                *a *= 2;
+                *b *= 2;
+            }
+            Value::Many(numbers, last) => {
+                numbers[4] += 1;
+                *last += 1;
+            }
+            Value::Flag(flag) => *flag = !*flag,
+            _ => {}
+        }
+    }
+}
+
+enum Only {
+    One { x: i32, y: i32 },
+}
+
+enum List {
+    End,
+    More(i32, *List),
+}
+
+fn length(list: *const List) -> i32 {
+    match list {
+        List::End => 0,
+        List::More(_, rest) => 1 + length(*rest),
+    }
+}
+
+enum Tree {
+    Leaf(i32),
+    Node { left: *Tree, right: *Tree },
+}
+
+fn total(tree: *const Tree) -> i32 {
+    match *tree {
+        Tree::Leaf(value) => value,
+        Tree::Node { left, right } => total(left) + total(right),
+    }
+}
+
+struct Named {
+    id: u8,
+    value: Value,
+    direction: Direction,
+}
+
+fn made(number: i32) -> Value {
+    if number == 0 {
+        return Value::Null;
+    }
+    if number == 1 { Value::Pair { b: 5, a: 7 } } else { Value::Number(number as f64) }
+}
+
+fn main() {
+    let mut direction = Direction::South;
+    check(direction.number() == 2 && direction.turned().number() == 3, 1);
+    direction.turn();
+    direction.turn();
+    check(direction.number() == 0, 2);
+
+    check(Value::Null.sum() == 0.0 && Value::Unit(()).sum() == 0.0, 3);
+    check(Value::Flag(true).sum() == 1.0 && Value::Flag(false).sum() == 0.5, 4);
+    check(Value::Small(200, 60000).sum() == 60200.0, 5);
+    check(Value::Pair { a: 7, b: 1 << 40 }.sum() == -1099511627769.0, 6);
+    check(Value::Text("four").sum() == 4.0, 7);
+    check(Value::Many([1, 2, 3, 4, 5], 6).sum() == 12.0, 8);
+    check(made(0).sum() == 0.0 && made(1).sum() == 2.0 && made(9).sum() == 9.0, 9);
+
+    let mut value = Value::Many([1, 2, 3, 4, 5], 6);
+    let copy = value;
+    value.double();
+    check(value.sum() == 14.0 && copy.sum() == 12.0, 10);
+    value = Value::Pair { a: 1, b: 2 };
+    value.double();
+    check(value.sum() == -2.0, 11);
+    // The new value reads the old one.
+    value = match value {
+        Value::Pair { a, b } => Value::Pair { a: b as i32 * 10, b: a as i64 },
+        other => other,
+    };
+    check(value.sum() == 38.0, 12);
+    value = Value::Null;
+    check(value.sum() == 0.0, 13);
+
+    let Only::One { x, y } = Only::One { y: 2, x: 1 };
+    check(x == 1 && y == 2, 14);
+
+    let mut end = List::End;
+    let mut second = List::More(2, &end);
+    let first = List::More(1, &second);
+    check(length(&first) == 2 && length(&end) == 0, 15);
+    if let List::More(value, _) = &second {
+        *value = 20;
+    }
+    check(match second { List::More(value, _) => value == 20, List::End => false }, 16);
+
+    let memory = malloc(4 * 24) as *Tree;
+    memory[0] = Tree::Leaf(3);
+    memory[1] = Tree::Leaf(4);
+    memory[2] = Tree::Node { left: memory, right: memory + 1 };
+    memory[3] = Tree::Node { left: memory + 2, right: memory };
+    check(total(memory + 3) == 10, 17);
+    free(memory as *u8);
+
+    // In structs, tuples and arrays.
+    let mut named = Named { value: Value::Small(1, 2), id: 9, direction: Direction::West };
+    named.direction.turn();
+    named.value.double();
+    check(named.value.sum() == 3.0 && named.id == 9 && named.direction.number() == 0, 18);
+    named.value = Value::Flag(false);
+    named.value.double();
+    check(named.value.sum() == 1.0 && named.id == 9 && named.direction.number() == 0, 19);
+
+    let mut all = [Value::Null; 4];
+    all[1] = Value::Number(1.5);
+    all[2] = Value::Text("ab");
+    all[3] = Value::Many([10, 0, 0, 0, 20], 1);
+    let mut sum = 0.0;
+    let mut index = 0;
+    while index < 4 {
+        all[index].double();
+        sum += all[index].sum();
+        index += 1;
+    }
+    check(sum == 3.0 + 2.0 + 33.0, 20);
+    let pair = (Direction::East, Value::Number(2.0));
+    check(pair.0.number() == 1 && pair.1.sum() == 2.0, 21);
+}

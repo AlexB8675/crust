@@ -1,4 +1,4 @@
-//! The code of every error, each with a page in `docs/errors/`.
+//! The code of every error and warning, each with a page in `docs/errors/`.
 
 macro_rules! codes {
     ($($code:ident)*) => {
@@ -16,6 +16,11 @@ macro_rules! codes {
                 }
             }
 
+            /// Codes with a `W` are warnings.
+            pub fn severity(self) -> Severity {
+                if self.as_str().starts_with('W') { Severity::Warning } else { Severity::Error }
+            }
+
             /// The page shown by `crust explain`.
             pub fn explanation(self) -> &'static str {
                 match self {
@@ -26,12 +31,32 @@ macro_rules! codes {
     };
 }
 
+/// How bad a mistake is.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum Severity {
+    /// The program can't be built.
+    Error,
+    /// The program can be built, but it probably doesn't do what was meant.
+    Warning,
+}
+
+impl Severity {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Error => "error",
+            Self::Warning => "warning",
+        }
+    }
+}
+
 codes! {
     E0001 E0002 E0003 E0004
     E0100 E0101 E0102 E0103 E0105
     E0200 E0201 E0202 E0203 E0204 E0205 E0206 E0211
     E0300 E0301 E0303 E0304 E0305 E0306 E0307 E0308 E0309 E0310
-    E0311 E0312 E0314 E0315 E0316 E0318
+    E0311 E0312 E0313 E0314 E0315 E0316 E0318
+    E0320 E0321
+    W0001
 }
 
 #[cfg(test)]

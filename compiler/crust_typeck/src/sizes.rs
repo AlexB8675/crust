@@ -1,7 +1,7 @@
 //! Reports types that are too large.
 
 use crust_diagnostics::{Code, Diagnostic, Diagnostics};
-use crust_hir::Program;
+use crust_hir::{ExprKind, PatternKind, Program};
 use crust_source::{Interner, Span};
 use rustc_hash::FxHashSet;
 
@@ -39,9 +39,15 @@ pub(crate) fn check_sizes(program: &Program, typed: &Typed, names: &Interner, ou
             checker.find(signature.ret, program.type_span(written));
         }
         let Some((body, types)) = function.body.as_ref().zip(typed.bodies[id].as_ref()) else { continue };
+        for expr in body.exprs.iter() {
+            if let ExprKind::Let { pattern, ty: Some(ty), .. } = &expr.kind
+                && let PatternKind::Bind(local) = pattern.kind
+            {
+                checker.find(types.locals[local], program.type_span(*ty));
+            }
+        }
         for (id, local) in body.locals.iter_enumerated() {
-            let span = local.ty.map_or(local.name.span, |ty| program.type_span(ty));
-            checker.find(types.locals[id], span);
+            checker.find(types.locals[id], local.name.span);
         }
         for (id, expr) in body.exprs.iter_enumerated() {
             checker.find(types.exprs[id], expr.span);

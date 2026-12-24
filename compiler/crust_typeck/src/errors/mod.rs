@@ -3,6 +3,7 @@
 mod arrays;
 mod changes;
 mod members;
+mod patterns;
 
 pub use changes::{VariableKind, change_of_immutable};
 pub(crate) use members::not_for_c;

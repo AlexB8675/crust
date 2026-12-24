@@ -151,6 +151,7 @@ impl FunctionGenerator<'_, '_> {
                 let value = self.rvalue(value);
                 self.store(*target, value);
             }
+            StatementKind::SetVariant { target, variant } => self.set_variant(*target, *variant),
             StatementKind::Declare(_) | StatementKind::Read(_) | StatementKind::Change(_) => {}
         }
     }
@@ -176,6 +177,7 @@ impl FunctionGenerator<'_, '_> {
             Rvalue::AddressOf(place) => {
                 self.address(*place, false).expect("a slot whose address is taken has one")
             }
+            Rvalue::VariantOf(place) => self.variant_of(*place),
             Rvalue::Offset { pointer, by } => self.offset(pointer, by),
             Rvalue::Distance(left, right) => self.distance(left, right),
             Rvalue::Slice { pointer, len } => return Loaded::Two(self.scalar(pointer), self.scalar(len)),
@@ -294,6 +296,16 @@ impl FunctionGenerator<'_, '_> {
             TerminatorKind::Goto(next) => self.session.jump(self.blocks[*next]),
             TerminatorKind::If { cond, then, otherwise } => {
                 self.session.branch(self.scalar(cond), self.blocks[*then], self.blocks[*otherwise]);
+            }
+            TerminatorKind::Switch { value, cases, otherwise } => {
+                let signed = Kind::of(self.type_of(value)) == Kind::Signed;
+                let value = self.scalar(value);
+                let ty = self.session.type_of(value);
+                let case = |(case, block): &(i128, BlockId)| {
+                    (self.session.int(ty, *case, signed), self.blocks[*block])
+                };
+                let cases: Vec<_> = cases.iter().map(case).collect();
+                self.session.switch(value, &cases, self.blocks[*otherwise]);
             }
             TerminatorKind::Call { callee, args, target, next } => {
                 self.call(*callee, args, *target);

@@ -155,13 +155,14 @@ fn compile(source: &str, profile: Profile) -> bool {
     let file = session.sources.add("random.crust".into(), source.into());
     let request = BuildRequest { profile, cpu: "x86-64-v3".into(), output: None };
     let result = dump(&mut session, file, &request, Dump::LlvmIr);
-    let errors = session.take_errors();
+    let has_errors = session.diagnostics.has_errors();
+    let messages = session.take_messages();
     match result {
-        Ok(_) => assert!(errors.is_empty(), "{errors}"),
-        Err(BuildError::Program) => assert!(!errors.is_empty(), "it failed without an error"),
+        Ok(_) => assert!(!has_errors, "{messages}"),
+        Err(BuildError::Program) => assert!(has_errors, "it failed without an error"),
         Err(BuildError::Tool(problem)) => panic!("{problem}"),
     }
-    errors.is_empty()
+    !has_errors
 }
 
 /// Compiles `count` programs on all processors, and returns how many of them have no errors.

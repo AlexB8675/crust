@@ -1,7 +1,7 @@
 //! Prints MIR as text, for tests and `--dump=mir`.
 
 use crust_source::{Id, Interner};
-use crust_typeck::{TypeId, Types};
+use crust_typeck::{Type, TypeId, Types};
 
 use crate::mir::*;
 
@@ -76,18 +76,37 @@ impl Printer<'_> {
     }
 
     fn place(&self, body: &Body, place: Place) -> String {
-        body.steps(place).iter().fold(format!("_{}", place.slot.index()), |text, step| match step {
-            Projection::Deref => format!("(*{text})"),
-            Projection::Field(index) => format!("{text}.{index}"),
-            Projection::Element(index) => format!("{text}[{index}]"),
-            Projection::Index(slot) => format!("{text}[_{}]", slot.index()),
+        let mut ty = body.slots[place.slot].ty;
+        body.steps(place).iter().fold(format!("_{}", place.slot.index()), |text, step| {
+            let from = ty;
+            ty = step.leads_to(from, self.types);
+            match step {
+                Projection::Deref => format!("(*{text})"),
+                Projection::Field(index) => format!("{text}.{index}"),
+                Projection::VariantField { variant, field } => {
+                    format!("({text} as {}).{field}", self.variant(from, *variant))
+                }
+                Projection::Element(index) => format!("{text}[{index}]"),
+                Projection::Index(slot) => format!("{text}[_{}]", slot.index()),
+            }
         })
+    }
+
+    fn variant(&self, ty: TypeId, variant: u32) -> &str {
+        match self.types.get(ty) {
+            Type::Adt(adt) => self.names.get(self.types.adt(adt).variants[variant as usize].name.name),
+            ty => unreachable!("{ty:?} has no variants"),
+        }
     }
 
     fn statement(&self, body: &Body, statement: &Statement) -> String {
         match &statement.kind {
             StatementKind::Assign { target, value } => {
                 format!("{} = {};", self.place(body, *target), self.rvalue(body, value))
+            }
+            StatementKind::SetVariant { target, variant } => {
+                let name = self.variant(body.place_type(*target, self.types), *variant);
+                format!("variant({}) = {name};", self.place(body, *target))
             }
             StatementKind::Declare(slot) => format!("declare _{};", slot.index()),
             StatementKind::Read(slot) => format!("read _{};", slot.index()),
@@ -108,6 +127,7 @@ impl Printer<'_> {
             }
             Rvalue::Cast(value, ty) => format!("{} as {}", operand(value), self.ty(*ty)),
             Rvalue::AddressOf(place) => format!("&{}", self.place(body, *place)),
+            Rvalue::VariantOf(place) => format!("variant({})", self.place(body, *place)),
             Rvalue::Offset { pointer, by } => format!("offset({}, {})", operand(pointer), operand(by)),
             Rvalue::Distance(left, right) => format!("distance({}, {})", operand(left), operand(right)),
             Rvalue::Slice { pointer, len } => format!("slice({}, {})", operand(pointer), operand(len)),
@@ -141,6 +161,24 @@ impl Printer<'_> {
             TerminatorKind::Goto(next) => format!("goto -> bb{};", next.index()),
             TerminatorKind::If { cond, then, otherwise } => {
                 format!("if {} -> bb{} else bb{};", operand(cond), then.index(), otherwise.index())
+            }
+            TerminatorKind::Switch { value, cases, otherwise } => {
+                let is_char = body.type_of(value, self.types) == TypeId::CHAR;
+                let number = |value: i128| match u32::try_from(value).ok().and_then(char::from_u32) {
+                    Some(value) if is_char => format!("{value:?}"),
+                    _ => value.to_string(),
+                };
+                let mut text = format!("switch {} {{ ", operand(value));
+                // Neighbours that lead to the same block are written as a range.
+                for run in cases.chunk_by(|a, b| a.0 + 1 == b.0 && a.1 == b.1) {
+                    let (first, last) = (run[0], run[run.len() - 1]);
+                    text += &number(first.0);
+                    if run.len() > 1 {
+                        text += &format!("..={}", number(last.0));
+                    }
+                    text += &format!(" -> bb{}, ", first.1.index());
+                }
+                format!("{text}else bb{} }};", otherwise.index())
             }
             TerminatorKind::Call { callee, args, target, next } => {
                 let args: Vec<_> = args.iter().map(operand).collect();

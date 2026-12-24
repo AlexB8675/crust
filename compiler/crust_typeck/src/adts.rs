@@ -1,4 +1,4 @@
-//! Finds the types of the fields of every struct, and structs that contain themselves.
+//! Finds the types of the fields of every struct and enum, and those that contain themselves.
 
 use crust_diagnostics::{Code, Diagnostic, Diagnostics};
 use crust_hir::{self as hir, Program};
@@ -8,7 +8,7 @@ use rustc_hash::FxHashSet;
 
 use crate::types::{Adt, Field, Type, TypeStore, Types, Variant, written_type};
 
-/// Adds the structs of a program to its types, and reports those that contain themselves.
+/// Adds the structs and enums of a program to its types, and reports those that contain themselves.
 ///
 /// Returns them in an order in which each one comes after those inside it.
 pub(crate) fn define(
@@ -29,17 +29,17 @@ pub(crate) fn define(
             }
         });
         let variants = variants.collect();
-        types.adts.push(Adt { name: adt.name, variants });
+        types.adts.push(Adt { kind: adt.kind, name: adt.name, variants });
     }
-    let insides = program.adts.iter_enumerated().map(|(id, _)| structs_inside(program, types, id)).collect();
+    let insides = program.adts.iter_enumerated().map(|(id, _)| types_inside(program, types, id)).collect();
     sort(&insides, |outer, inner, field| out.push(contains_itself(types, names, outer, inner, field)))
 }
 
-/// A struct that is inside another one, and the type of the field it is in.
+/// A struct or enum that is inside another one, and the type of the field it is in.
 type Inside = (AdtId, Span);
 
-/// The structs that a struct holds directly, also as a part of a tuple or an array. Each is listed once.
-fn structs_inside(program: &Program, types: &Types, id: AdtId) -> Vec<Inside> {
+/// Those that one holds directly, also as a part of a tuple or an array. Each is listed once.
+fn types_inside(program: &Program, types: &Types, id: AdtId) -> Vec<Inside> {
     let (mut seen, mut found) = (FxHashSet::default(), Vec::new());
     for (variant, written) in types.adt(id).variants.iter().zip(&program.adts[id].variants) {
         for (field, written) in variant.fields.iter().zip(&written.fields) {
@@ -67,10 +67,10 @@ enum State {
     Done,
 }
 
-/// Sorts structs so that each comes after those inside it. Calls `report` with the outer struct, the inner one
-/// and the field wherever that is impossible, because the outer one is already inside the inner one.
+/// Sorts structs and enums so that each comes after those inside it. Calls `report` with the outer one, the inner
+/// one and the field wherever that is impossible, because the outer one is already inside the inner one.
 ///
-/// This is a depth-first search with its own stack, since structs can be nested as deep as a file is long.
+/// This is a depth-first search with its own stack, since they can be nested as deep as a file is long.
 fn sort(insides: &IdVec<AdtId, Vec<Inside>>, mut report: impl FnMut(AdtId, AdtId, Span)) -> Vec<AdtId> {
     let mut states: IdVec<AdtId, State> = insides.iter().map(|_| State::New).collect();
     let mut order = Vec::with_capacity(insides.len());
@@ -79,7 +79,7 @@ fn sort(insides: &IdVec<AdtId, Vec<Inside>>, mut report: impl FnMut(AdtId, AdtId
             continue;
         }
         states[first] = State::Open;
-        // The structs that are open, each with how many of those inside it have been looked at.
+        // The ones that are open, each with how many of those inside it have been looked at.
         let mut open = vec![(first, 0)];
         while let Some((outer, next)) = open.last_mut() {
             let outer = *outer;
@@ -105,8 +105,8 @@ fn sort(insides: &IdVec<AdtId, Vec<Inside>>, mut report: impl FnMut(AdtId, AdtId
 
 fn contains_itself(types: &Types, names: &Interner, outer: AdtId, inner: AdtId, field: Span) -> Diagnostic {
     let (outer_name, name) = (types.adt(outer).name, types.adt(inner).name);
-    let shown = names.get(name.name);
-    let message = format!("the struct `{shown}` contains itself, so it would never end");
+    let (kind, shown) = (types.adt(inner).kind.name(), names.get(name.name));
+    let message = format!("the {kind} `{shown}` contains itself, so it would never end");
     let mut error =
         Diagnostic::error(Code::E0312, field, message).label(format!("another `{shown}` is in here"));
     error = error.also(name.span, format!("`{shown}` starts here"));

@@ -93,6 +93,7 @@ fn starts_expression(kind: TokenKind) -> bool {
             | AndAnd
             | Not
             | If
+            | Match
             | While
             | Return
             | Break
@@ -108,7 +109,7 @@ fn starts_argument(kind: TokenKind) -> bool {
 
 impl Parser<'_> {
     /// Creates a node on top of the finished ones in the current frame, and checks the height of the tree.
-    fn expr(&mut self, kind: ExprKind, span: Span) -> Expr {
+    pub(super) fn expr(&mut self, kind: ExprKind, span: Span) -> Expr {
         self.height += 1;
         if self.depth + self.height > MAX_DEPTH {
             self.too_deep();
@@ -253,6 +254,11 @@ impl Parser<'_> {
         );
     }
 
+    /// Reads an expression without `&&` and `||`, unless they are in parentheses.
+    pub(super) fn comparison(&mut self) -> Expr {
+        self.binary(BinaryOp::Eq.precedence())
+    }
+
     /// Reads a value and the conversions after it.
     fn cast(&mut self) -> Expr {
         let mut value = self.unary();
@@ -303,7 +309,7 @@ impl Parser<'_> {
             let start = value.span;
             let kind = match next.kind {
                 TokenKind::Error if !next.starts_line => {
-                    self.reported();
+                    self.skip_reported();
                     ExprKind::Error
                 }
                 TokenKind::LeftBracket => {
@@ -354,15 +360,15 @@ impl Parser<'_> {
     }
 
     /// Reads something inside brackets, where a `{` can start a struct literal again.
-    fn in_brackets<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
+    pub(super) fn in_brackets<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
         let in_condition = std::mem::take(&mut self.in_condition);
         let result = read(self);
         self.in_condition = in_condition;
         result
     }
 
-    /// Reads the condition of an `if` or `while`. One with a syntax error is unknown.
-    fn condition(&mut self) -> Expr {
+    /// Reads the condition of an `if` or `while`, or the value of a `match`. One with a syntax error is unknown.
+    pub(super) fn condition(&mut self) -> Expr {
         let errors_before = self.recovery.count;
         let in_condition = std::mem::replace(&mut self.in_condition, true);
         let mut cond = self.expression();
@@ -438,7 +444,7 @@ impl Parser<'_> {
         self.advance();
         let has_value = self.eat(TokenKind::Comma) && starts_argument(self.peek().kind);
         if has_value || self.names.get(text).contains(['{', '}']) {
-            let help = "this can only be text without `{` and `}` for now; values need formatted printing, which comes later";
+            let help = "only text without `{` and `}` works for now; showing values comes later";
             self.report(first.span, "`panic!` can't show values yet", help);
             return None;
         }
@@ -490,14 +496,12 @@ impl Parser<'_> {
 
     /// Skips something the lexer has reported, and the values after it on the same line. They are part of the
     /// same mistake: `$5`, or `a § b`.
-    fn reported(&mut self) -> Expr {
-        let start = self.advance().span;
+    pub(super) fn skip_reported(&mut self) {
+        self.advance();
         self.recovery.count += 1;
         while !self.peek().starts_line && is_single_value(self.peek().kind) {
             self.advance();
         }
-        let span = self.span_from(start);
-        self.expr(ExprKind::Error, span)
     }
 
     /// Reads an expression that has no operators around it.
@@ -505,6 +509,7 @@ impl Parser<'_> {
         let token = self.peek();
         let kind = match token.kind {
             TokenKind::If => return self.if_expression(),
+            TokenKind::Match => return self.match_expression(),
             TokenKind::LeftParen => return self.parenthesized(),
             TokenKind::LeftBracket => return self.array(),
             TokenKind::LeftBrace => {
@@ -517,10 +522,13 @@ impl Parser<'_> {
             TokenKind::SelfType => return self.path(Symbol::SELF_TYPE),
             TokenKind::While => {
                 self.advance();
-                let cond = Box::new(self.condition());
-                let body = self.block();
+                let kind = if let Some((pattern, value)) = self.let_condition() {
+                    ExprKind::WhileLet { pattern, value: Box::new(value), body: self.block() }
+                } else {
+                    ExprKind::While { cond: Box::new(self.condition()), body: self.block() }
+                };
                 let span = self.span_from(token.span);
-                return self.expr(ExprKind::While { cond, body }, span);
+                return self.expr(kind, span);
             }
             TokenKind::Return => {
                 self.advance();
@@ -538,10 +546,17 @@ impl Parser<'_> {
             TokenKind::False => ExprKind::Bool(false),
             TokenKind::Break => ExprKind::Break,
             TokenKind::Continue => ExprKind::Continue,
-            TokenKind::Error => return self.reported(),
+            TokenKind::Error => {
+                self.skip_reported();
+                let span = self.span_from(token.span);
+                return self.expr(ExprKind::Error, span);
+            }
             found => {
-                let help = "`_` only stands for a name that is never used";
-                let help = (found == TokenKind::Underscore).then_some(help);
+                let help = match found {
+                    TokenKind::Underscore => Some("`_` only stands for a name that is never used"),
+                    TokenKind::Let => Some("put this `let` into an `if` inside"),
+                    _ => None,
+                };
                 self.unexpected_with_help("an expression", help);
                 return self.expr(ExprKind::Error, token.span);
             }
@@ -589,7 +604,8 @@ impl Parser<'_> {
 
     fn if_expression(&mut self) -> Expr {
         let start = self.advance().span;
-        let cond = Box::new(self.condition());
+        let pattern = self.let_condition();
+        let cond = pattern.is_none().then(|| Box::new(self.condition()));
         let then = self.block();
         let otherwise = self.eat(TokenKind::Else).then(|| {
             Box::new(self.nested(|parser| {
@@ -602,6 +618,13 @@ impl Parser<'_> {
             }))
         });
         let span = self.span_from(start);
-        self.expr(ExprKind::If { cond, then, otherwise }, span)
+        let kind = match (cond, pattern) {
+            (Some(cond), _) => ExprKind::If { cond, then, otherwise },
+            (None, Some((pattern, value))) => {
+                ExprKind::IfLet { pattern, value: Box::new(value), then, otherwise }
+            }
+            (None, None) => unreachable!("an `if` has a condition"),
+        };
+        self.expr(kind, span)
     }
 }

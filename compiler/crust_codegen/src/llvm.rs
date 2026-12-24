@@ -217,6 +217,11 @@ impl Session {
         Value(unsafe { LLVMConstReal(ty.0, value) })
     }
 
+    pub fn null(&self) -> Value {
+        // SAFETY: the type belongs to this session.
+        Value(unsafe { LLVMConstNull(self.pointer_type().0) })
+    }
+
     /// The address of a constant text. It doesn't end with a zero byte.
     pub fn text(&self, text: &str) -> Value {
         // SAFETY: LLVM copies the text, and the new constant belongs to the module.
@@ -334,6 +339,15 @@ impl Session {
     pub fn branch(&self, cond: Value, then: Block, otherwise: Block) {
         // SAFETY: the value and the blocks belong to this session.
         unsafe { LLVMBuildCondBr(self.builder, cond.0, then.0, otherwise.0) };
+    }
+
+    /// Goes on in the block of the constant that the value is equal to.
+    pub fn switch(&self, value: Value, cases: &[(Value, Block)], otherwise: Block) {
+        // SAFETY: the values and the blocks belong to this session, and the cases are different constants.
+        unsafe {
+            let switch = LLVMBuildSwitch(self.builder, value.0, otherwise.0, cases.len() as u32);
+            cases.iter().for_each(|(case, block)| LLVMAddCase(switch, case.0, block.0));
+        }
     }
 
     pub fn return_value(&self, value: Value) {

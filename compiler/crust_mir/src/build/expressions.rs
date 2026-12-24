@@ -4,7 +4,7 @@
 //! and the expression gives a pointer to an array, they turn it into one. What the expression gives by itself comes
 //! from `own_value_into`, `own_operand` and `own_rvalue`.
 
-use crust_hir::{BinaryOp, ExprId, ExprKind, FloatValue, UnaryOp};
+use crust_hir::{AdtKind, BinaryOp, ExprId, ExprKind, FloatValue, PatternKind, UnaryOp};
 use crust_source::{Id, Span};
 use crust_typeck::{Builtin, Member, Type, TypeId};
 
@@ -70,6 +70,7 @@ impl Builder<'_> {
                 }
             }
             ExprKind::If { cond, then, otherwise } => self.if_into(target, *cond, *then, *otherwise, span),
+            ExprKind::Match { value, arms, source } => self.match_into(target, id, *value, arms, *source),
             ExprKind::Loop { body } => {
                 let blocks = LoopBlocks { start: self.new_block(), exit: self.new_block() };
                 let LoopBlocks { start, exit } = blocks;
@@ -87,9 +88,16 @@ impl Builder<'_> {
                 let receiver = self.receiver(*base, may_write);
                 self.call_into(target, id, id, vec![receiver], args);
             }
-            ExprKind::Construct { fields, .. } => {
-                let fields = fields.iter().map(|(index, value)| (Projection::Field(*index), *value));
+            ExprKind::Construct { adt, variant, fields } => {
+                let (variant, is_enum) = (*variant, self.types.adt(*adt).kind == AdtKind::Enum);
+                let fields = fields.iter().map(|(field, value)| match is_enum {
+                    true => (Projection::VariantField { variant, field: *field }, *value),
+                    false => (Projection::Field(*field), *value),
+                });
                 self.parts_into(target, fields);
+                if let Some(target) = target.filter(|_| is_enum) {
+                    self.statement(StatementKind::SetVariant { target, variant }, span);
+                }
             }
             ExprKind::Tuple(values) => {
                 self.parts_into(target, (0..).map(Projection::Field).zip(values.iter().copied()));
@@ -103,13 +111,17 @@ impl Builder<'_> {
                     self.assign(target, Rvalue::Repeat(value, *len), span);
                 }
             }
-            ExprKind::Let { local, init } => {
-                let slot = slot_of(*local);
-                match init {
-                    Some(init) => self.expr_into(Some(slot.into()), *init),
-                    None => self.statement(StatementKind::Declare(slot), span),
+            ExprKind::Let { pattern, init, .. } => match (&pattern.kind, init) {
+                (PatternKind::Bind(local), Some(init)) => {
+                    self.expr_into(Some(slot_of(*local).into()), *init);
                 }
-            }
+                (PatternKind::Bind(local), None) => {
+                    self.statement(StatementKind::Declare(slot_of(*local)), span);
+                }
+                (PatternKind::Any, Some(init)) => self.expr_into(None, *init),
+                (_, Some(init)) => self.let_pattern(id, *init, span),
+                (_, None) => {}
+            },
             ExprKind::Assign { place, value } => self.assignment(*place, *value, span),
             ExprKind::AssignOp { op, place, value } => {
                 // The right side runs before the place is found and read.
@@ -189,13 +201,15 @@ impl Builder<'_> {
             return false;
         }
         match &self.body.exprs[value].kind {
-            ExprKind::Construct { .. } | ExprKind::Tuple(_) | ExprKind::Array(_) => true,
+            ExprKind::Construct { fields, .. } => !fields.is_empty(),
+            ExprKind::Tuple(_) | ExprKind::Array(_) => true,
             ExprKind::Repeat { value, .. } => self.constant(*value).is_none(),
             ExprKind::Call { .. } | ExprKind::MethodCall { .. } => self.slots[variable].address_taken,
             ExprKind::Block { tail: Some(tail), .. } => self.writes_too_early(*tail, variable),
             ExprKind::If { then, otherwise: Some(otherwise), .. } => {
                 self.writes_too_early(*then, variable) || self.writes_too_early(*otherwise, variable)
             }
+            ExprKind::Match { arms, .. } => arms.iter().any(|arm| self.writes_too_early(arm.body, variable)),
             _ => false,
         }
     }
@@ -232,7 +246,7 @@ impl Builder<'_> {
     }
 
     /// Jumps to one of two blocks. `&&`, `||`, `!` and constants become jumps, without storing a `bool`.
-    fn branch(&mut self, cond: ExprId, then: BlockId, otherwise: BlockId) {
+    pub(super) fn branch(&mut self, cond: ExprId, then: BlockId, otherwise: BlockId) {
         let (body, span) = (self.body, self.span(cond));
         match &body.exprs[cond].kind {
             ExprKind::Bool(value) => self.goto(if *value { then } else { otherwise }, span),
@@ -337,12 +351,18 @@ impl Builder<'_> {
 
     /// Copies a value if something that runs before it is used could change the memory it comes from.
     pub(super) fn keep(&mut self, operand: Operand, span: Span, may_write: bool) -> Operand {
-        let Operand::Copy(place) = operand else { return operand };
-        let SlotDecl { mutable, address_taken, .. } = self.slots[place.slot];
-        if may_write && (mutable || address_taken || place.path.follows_pointer(&self.projections)) {
-            return self.store(Rvalue::Use(operand), self.place_type(place), span);
+        match operand {
+            Operand::Copy(place) if may_write && self.can_change(place) => {
+                self.store(Rvalue::Use(operand), self.place_type(place), span)
+            }
+            _ => operand,
         }
-        operand
+    }
+
+    /// Whether an assignment or a call could change the memory at a place.
+    pub(super) fn can_change(&self, place: Place) -> bool {
+        let SlotDecl { mutable, address_taken, .. } = self.slots[place.slot];
+        mutable || address_taken || place.path.follows_pointer(&self.projections)
     }
 
     /// The value of a literal, with a `-` in front of it or not.

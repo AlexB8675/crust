@@ -1,11 +1,13 @@
 //! Turns HIR into MIR.
 //!
 //! `expressions` flattens the tree into steps, `places` finds the memory that is read and written, `arithmetic`
-//! adds the checks that operators need, and `arrays` those for values that lie next to each other.
+//! adds the checks that operators need, and `arrays` those for values that lie next to each other. `matches` turns
+//! patterns into tests.
 
 mod arithmetic;
 mod arrays;
 mod expressions;
+mod matches;
 mod places;
 
 use crust_hir as hir;

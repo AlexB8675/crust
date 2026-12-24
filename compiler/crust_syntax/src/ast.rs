@@ -5,7 +5,7 @@
 use crust_source::{Ident, Span, Symbol};
 
 crust_source::define_id!(
-    /// A number given to every expression, `let` and parameter of a file, so later stages can refer to it.
+    /// A number given to every expression, parameter and name in a pattern, so later stages can refer to it.
     pub struct NodeId
 );
 
@@ -21,6 +21,7 @@ pub enum Item {
     Fn(FnItem),
     Extern(ExternBlock),
     Struct(StructItem),
+    Enum(EnumItem),
     Impl(ImplItem),
     Error(Span),
 }
@@ -66,14 +67,31 @@ pub struct StructItem {
     pub span: Span,
 }
 
-/// How the fields of a struct are written.
+#[derive(Clone, Debug)]
+pub struct EnumItem {
+    pub is_pub: bool,
+    pub name: Ident,
+    pub variants: Vec<VariantItem>,
+    /// Whether it has a syntax error. The variants may then be incomplete.
+    pub is_broken: bool,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct VariantItem {
+    pub name: Ident,
+    pub shape: Shape,
+    pub fields: Vec<FieldItem>,
+}
+
+/// How the fields of a struct or a variant are written.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Shape {
-    /// `struct Marker;`
+    /// `struct Marker;`, or `Null` in an enum.
     Unit,
-    /// `struct Meters(f64);`
+    /// `struct Meters(f64);`, or `Number(f64)`.
     Tuple,
-    /// `struct P { x: f64 }`
+    /// `struct P { x: f64 }`, or `Pair { a: i32 }`.
     Named,
 }
 
@@ -162,8 +180,75 @@ pub struct Block {
 
 #[derive(Clone, Debug)]
 pub enum Stmt {
-    Let { id: NodeId, mutable: bool, name: Ident, ty: Option<TypeExpr>, init: Option<Expr>, span: Span },
+    Let { pattern: Pattern, ty: Option<TypeExpr>, init: Option<Expr>, span: Span },
     Expr(Expr),
+}
+
+/// What a value is compared with. It can give names to parts of the value.
+#[derive(Clone, Debug)]
+pub struct Pattern {
+    pub kind: PatternKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum PatternKind {
+    /// `_`
+    Any,
+    /// `name`, which can also be a struct without fields, or `mut name`.
+    Bind {
+        id: NodeId,
+        mutable: bool,
+        name: Ident,
+    },
+    /// A number, a character, a text, `true` or `false`.
+    Literal(Box<Expr>),
+    /// `from..=to`, between two literals.
+    Range {
+        from: Box<Expr>,
+        to: Box<Expr>,
+    },
+    /// `&p`
+    Pointer(Box<Pattern>),
+    /// `(p, q)`. Without patterns, this is `()`.
+    Tuple(Vec<Pattern>),
+    /// `V::Null`
+    Path {
+        id: NodeId,
+        path: Path,
+    },
+    /// `V::Number(p)`
+    TupleStruct {
+        id: NodeId,
+        path: Path,
+        fields: Vec<Pattern>,
+    },
+    /// `V::Pair { a: p, b, .. }`
+    Struct {
+        id: NodeId,
+        path: Path,
+        fields: Vec<FieldPattern>,
+        /// Whether it ends with `..`, so that fields can be left out.
+        rest: bool,
+    },
+    /// `p | q`, with at least two patterns.
+    Or(Vec<Pattern>),
+    Error,
+}
+
+/// `x: p` in a pattern. `x` alone stands for `x: x`.
+#[derive(Clone, Debug)]
+pub struct FieldPattern {
+    pub name: Ident,
+    pub pattern: Pattern,
+}
+
+/// `pattern if guard => body` in a `match`.
+#[derive(Clone, Debug)]
+pub struct Arm {
+    pub pattern: Pattern,
+    pub guard: Option<Expr>,
+    pub body: Expr,
 }
 
 #[derive(Clone, Debug)]
@@ -275,8 +360,25 @@ pub enum ExprKind {
         then: Block,
         otherwise: Option<Box<Expr>>,
     },
+    /// `if let pattern = value { … }`
+    IfLet {
+        pattern: Pattern,
+        value: Box<Expr>,
+        then: Block,
+        otherwise: Option<Box<Expr>>,
+    },
+    Match {
+        value: Box<Expr>,
+        arms: Vec<Arm>,
+    },
     While {
         cond: Box<Expr>,
+        body: Block,
+    },
+    /// `while let pattern = value { … }`
+    WhileLet {
+        pattern: Pattern,
+        value: Box<Expr>,
         body: Block,
     },
     Block(Block),

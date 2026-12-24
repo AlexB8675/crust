@@ -12,10 +12,13 @@ are always written out, so each body is checked on its own.
 | `Type`, `TypeId`, `Types` | A type, its number, and the list that stores each type once. A type refers to its parts by their numbers, so comparing two types compares two numbers. Built-in types have the same numbers everywhere, such as `TypeId::BOOL`. |
 | `Overlay` | The types that one function adds while it is checked. It reads the shared `Types` without changing them, so functions don't depend on each other. |
 | `Signature` | The types of a function's parameters and result. |
-| `Adt` | A struct with the types of its fields. |
+| `Adt` | A struct or an enum, with the types of its fields. |
 | `Member`, `Adjustment` | What the name after a `.` or `::` refers to, and what happens to the value before it: how many pointers are followed, and whether a method gets its address. |
 | `Builtin` | A function that the language gives to arrays, slices or text: `len`, `as_ptr`, `as_bytes` and `get_unchecked`. |
+| `Pattern` | A checked pattern: pointers that it follows by itself are written out, numbers have their value, and names that aren't needed any more are gone. |
+| `Coverage` | What the search over the arms of a `match` found: a value that is missing, and which patterns some value gets to. |
 | `Layout`, `Layouts` | The size and alignment of every type, where its fields are, and how its values are passed around. |
+| `Tag` | What tells the variants of an enum apart: a number, or a pointer that can be null. |
 | `Typed` | The result: all types, all signatures, and the types of each body. |
 | `Inference` | The variables that stand for types that aren't known yet, and what is known about each. |
 | `Expected` | The type needed somewhere, and why. The reason becomes the second marker of an error. |
@@ -32,6 +35,7 @@ are always written out, so each body is checked on its own.
 - Without errors, every expression and variable has a type other than `Error`.
 - An expression has the type `Never` exactly when nothing after it can run.
 - `Error` never appears without an error having been reported.
+- Without errors, the arms of every `match` cover all values, and the pattern of every `let` fits all of them.
 - No type contains itself, and no type in the result contains a variable.
 - No type is nested more than 2,000 levels deep, so later stages can walk through types recursively.
 - For every slice type there is also the type of a pointer to its first value (`Types::pointer_in`). The MIR needs it.
@@ -59,9 +63,19 @@ error points at the value inside, not at the whole block.
 **Numbers of values.** In `p + n` and `p[n]`, `n` is a `usize` or an `isize`. If it is still "some integer" at
 the end of the function, it becomes an `isize`. This happens before all other open numbers are decided.
 
-**Structs that contain themselves** would never end. A depth-first search over the fields finds them (E0312). It
-doesn't look behind pointers, which always have the same size. The search also gives the order in which layouts
-are worked out: each struct after those inside it.
+**Types that contain themselves** would never end. A depth-first search over the fields of structs and enums finds
+them (E0312). It doesn't look behind pointers, which always have the same size. The search also gives the order in
+which layouts are worked out: each type after those inside it.
+
+**Coverage** is the algorithm from "Warnings for pattern matching" (Maranget, 2007), in `coverage.rs`. Every arm is a
+row of tests on parts of the value. The first test of the first row splits the values into classes, such as one for
+each variant or each range of numbers between which no test changes. Each class keeps the rows that can still fit, and
+the search goes on there. If no row is left, a value is missing: the decisions on the way describe it. A row that is
+never first with all of its tests passed is never reached.
+
+The same rows are often left on many ways, so the search remembers the lists it has looked at. In theory, the work can
+still double with each part of the value. After a million steps the search gives up: a `match` that isn't covered by
+then needs an arm with `_` (E0313), and patterns that are never reached aren't reported.
 
 **Later checks.** Some rules need the final type: whether an operator works on it, whether a conversion is
 allowed, and whether a number fits. They are collected during the walk and checked at the end.
@@ -141,11 +155,34 @@ allowed, and whether a number fits. They are collected during the walk and check
 - Members are found with one hash lookup. `Point::length` can also be called like any other function, with the
   value as its first argument.
 
+### Patterns
+
+- **Any pattern but a name also fits a pointer** to such a value, however many pointers there are. Names inside it are
+  then pointers to the parts, with `const` if the last pointer on the way has it. On a value, names are copies:
+  `match v` never changes `v`, and `match &v` can.
+- **`&name`** fits a pointer and copies what it leads to: `Point { x: &x, .. }` on a pointer gives a copy of the field.
+- **Literals** need exactly the type of the value. A whole number doesn't fit an `f64`, as everywhere else. `0.0` also
+  fits `-0.0`, and no number fits NaN. Floats and text have no ranges.
+- **A `match`** must cover every value (E0313). An arm with an `if` doesn't count. A pointer is never null, so it
+  needs no arm of its own. A `match` on an enum without variants needs no arms at all.
+- **A `let`** needs a pattern that always fits. `if let` and `while let` don't, and get no warning if it does.
+- **A pattern that is never reached** is W0001, and so is a range such as `9..=1` with no value in it.
+- **The type of a `match`** is that of its arms, found like the one of an `if`.
+
 ### Layouts
 
 Fields are stored in order of falling alignment, and those with the same alignment in the order of the source. That
 way there is unused space only at the end. Programs can't rely on this order, and C can't know it, so only numbers,
 `bool`, pointers and `()` go to and from C functions (E0318). A type can have at most 2,147,483,647 bytes (E0312).
+
+An enum starts with a number for its variant: one byte for up to 256 variants, two for up to 65,536, and else four.
+The fields of each variant follow in order of rising alignment, so that small ones fill the space behind the number.
+Two kinds of enums need no number:
+
+- One with a single variant, which is stored like a struct.
+- One with two variants, if one has no content and the other one contains a pointer, a slice or a text. These are
+  never null, so null stands for the empty variant. `enum Maybe { None, Some(*T) }` is as large as a pointer. If the
+  `*T` is all there is, the enum can also go to and from C, where the empty variant is `NULL`.
 
 How a value is passed around depends on the fields that have content:
 
@@ -155,6 +192,9 @@ How a value is passed around depends on the fields that have content:
 | one | the same as that field | `struct Meters(f64);` |
 | two simple ones | `Pair` | `struct Point { x: f64, y: f64 }` |
 | anything else | `Memory` | three numbers, and every array with content |
+
+An enum with a number is a `Scalar` if none of its variants has content, and `Memory` otherwise. One that uses null is
+passed like its content. In a `Pair`, the other value then has none for the empty variant, so nobody may rely on it.
 
 Slices and text are a `Pair` of a pointer and a length. An array is always in memory, because an index that is only
 known when the program runs needs an address.

@@ -10,19 +10,25 @@ pub struct Scopes {
     visible: FxHashMap<Symbol, NodeId>,
     /// Every definition in the open scopes, with what the name meant before it.
     defined: Vec<(Ident, Option<NodeId>)>,
+    /// Whether a pattern in the open scopes has a syntax error, so that it could define any name.
+    pub is_incomplete: bool,
 }
 
 /// Marks where a scope started.
-pub struct ScopeStart(usize);
+pub struct ScopeStart {
+    defined: usize,
+    is_incomplete: bool,
+}
 
 impl Scopes {
     pub fn enter(&self) -> ScopeStart {
-        ScopeStart(self.defined.len())
+        ScopeStart { defined: self.defined.len(), is_incomplete: self.is_incomplete }
     }
 
     /// Ends the scope: every name means again what it meant before.
     pub fn leave(&mut self, start: ScopeStart) {
-        for (ident, before) in self.defined.drain(start.0..).rev() {
+        self.is_incomplete = start.is_incomplete;
+        for (ident, before) in self.defined.drain(start.defined..).rev() {
             match before {
                 Some(id) => self.visible.insert(ident.name, id),
                 None => self.visible.remove(&ident.name),

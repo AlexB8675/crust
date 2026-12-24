@@ -1,4 +1,5 @@
-use crust_diagnostics::{Diagnostic, Diagnostics};
+use crust_diagnostics::Code::{E0303, E0307};
+use crust_diagnostics::{Code, Diagnostic, Diagnostics};
 use crust_expand::expand;
 use crust_hir::lower;
 use crust_resolve::{FnId, resolve};
@@ -935,5 +936,271 @@ fn the_verifier_knows_arrays_and_slices() {
         ),
     ] {
         assert!(error.contains(want), "{error}");
+    }
+}
+
+const V: &str = "enum V { Null, Number(f64), Pair { a: i32, b: i32 } }";
+
+#[test]
+fn a_match_on_an_enum_is_one_switch() {
+    let source = format!(
+        "{V} fn f(v: V) -> f64 {{ match v {{
+            V::Null => 0.0, V::Number(n) => n, V::Pair {{ a: 0, .. }} => 1.0, V::Pair {{ a, .. }} => a as f64
+        }} }}"
+    );
+    let want = r"
+    bb0: {
+        _4 = variant(_1);
+        switch _4 { 0 -> bb2, 1 -> bb5, 2 -> bb6, else bb1 };
+    }
+
+    bb1: {
+        unreachable;
+    }
+
+    bb2: {
+        _0 = 0.0_f64;
+        goto -> bb4;
+    }
+
+    bb3: {
+        _0 = 1.0_f64;
+        goto -> bb4;
+    }
+
+    bb4: {
+        return;
+    }
+
+    bb5: {
+        _2 = (_1 as Number).0;
+        _0 = _2;
+        goto -> bb4;
+    }
+
+    bb6: {
+        switch (_1 as Pair).0 { 0 -> bb3, else bb7 };
+    }
+
+    bb7: {
+        _3 = (_1 as Pair).0;
+        _0 = _3 as f64;
+        goto -> bb4;
+    }
+";
+    assert_eq!(blocks(&source, RELEASE).trim_end(), want.trim_start_matches('\n').trim_end());
+    let text = mir(&source, DEBUG);
+    assert_eq!((text.matches("variant(").count(), text.matches("if ").count()), (1, 0));
+}
+
+#[test]
+fn enums_are_built_in_place() {
+    let steps = |body: &str| steps(&format!("{V} fn f(n: f64) -> V {{ {body} }}"));
+    assert_eq!(steps("V::Null"), ["variant(_0) = Null;", "return;"]);
+    assert_eq!(steps("V::Number(n)"), ["(_0 as Number).0 = _1;", "variant(_0) = Number;", "return;"]);
+    assert_eq!(
+        steps("V::Pair { b: 2, a: 1 }"),
+        ["(_0 as Pair).1 = 2_i32;", "(_0 as Pair).0 = 1_i32;", "variant(_0) = Pair;", "return;"]
+    );
+    let changes = steps("let mut v = V::Null; v = V::Number(n); v = V::Null; v");
+    assert_eq!(
+        changes,
+        [
+            "variant(_2) = Null;",
+            "(_3 as Number).0 = _1;",
+            "variant(_3) = Number;",
+            "_2 = _3;",
+            "variant(_2) = Null;",
+            "_0 = _2;",
+            "return;"
+        ],
+        "the old value stays until the new one is complete"
+    );
+}
+
+/// How often each of these texts appears in the MIR of a function `f` with this parameter.
+fn count_in_match(ty: &str, arms: &str, texts: [&str; 4]) -> [usize; 4] {
+    let source = format!("{V} fn f(v: {ty}, g: bool) -> i32 {{ match v {{ {arms} }} }}");
+    let text = blocks(&source, RELEASE);
+    texts.map(|part| text.matches(part).count())
+}
+
+#[test]
+fn what_tests_a_match_makes() {
+    for (ty, arms, want) in [
+        ("i32", "1 => 1, 2 | 3 => 2, 5..=9 => 3, _ => 4", [1, 0, 0, 0]),
+        ("i32", "_ => 1", [0, 0, 0, 0]),
+        ("i32", "0..=1000 => 1, _ => 2", [0, 1, 1, 1]),
+        ("u32", "0..=1000 => 1, _ => 2", [0, 1, 0, 1]),
+        ("u8", "0..=99 => 1, 100..=255 => 2", [0, 2, 1, 1]),
+        ("u8", "0..=255 => 1", [0, 0, 0, 0]),
+        ("char", "'a'..='z' | '_' => 1, '\\u{1000}'..='\\u{10ffff}' => 2, _ => 3", [1, 1, 1, 0]),
+        ("bool", "true => 1, false => 2", [1, 0, 0, 0]),
+        ("f64", "1.5 => 1, 2.5 => 2, _ => 3", [0, 2, 0, 0]),
+        ("str", "\"a\" => 1, \"b\" => 2, _ => 3", [0, 2, 0, 0]),
+        // The rows with the same range share one test.
+        ("(i32, i32)", "(0..=99, 1) => 1, (0..=99, 2) => 2, _ => 3", [1, 1, 1, 1]),
+        ("(i32, i32)", "(1, 1) => 1, (2, 1) => 2, (1, 2) => 3, _ => 4", [3, 0, 0, 0]),
+        // The second arm fits both variants, so what comes after it is tested afresh.
+        ("V", "V::Null => 1, _ if g => 2, V::Number(_) => 3, V::Pair { .. } => 4", [2, 1, 0, 0]),
+        ("V", "V::Null | V::Number(_) => 1, V::Pair { a: 1 | 2, .. } => 2, _ => 3", [2, 0, 0, 0]),
+        ("(V, i32)", "(V::Null | V::Number(_), 1) => 1, _ => 2", [2, 0, 0, 0]),
+        ("(V, i32)", "(V::Pair { a: n, b: 1 } | V::Pair { b: n, .. }, 1) => n, _ => 2", [3, 0, 0, 0]),
+    ] {
+        assert_eq!(count_in_match(ty, arms, ["switch", "if ", " >= ", " <= "]), want, "{ty}: {arms}");
+    }
+}
+
+#[test]
+fn guards_go_on_with_the_arms_below() {
+    let count = |arms: &str| {
+        let source = format!(
+            "fn check(p: *i32) -> bool {{ true }}
+            fn f(w: (i32, i32), p: *(i32, i32)) -> i32 {{ let mut v = w; {arms} }}"
+        );
+        let text = blocks(&source, RELEASE);
+        ["= check(", "the matched value changed", "switch"].map(|part| text.matches(part).count())
+    };
+    let guard = "if check(&v.0)";
+    assert_eq!(count(&format!("match w {{ (1, _) {guard} => 1, (1, 2) => 2, _ => 3 }}")), [1, 0, 2]);
+    assert_eq!(count(&format!("match v {{ (1, _) {guard} => 1, (1, 2) => 2, _ => 3 }}")), [1, 0, 3]);
+    let last = "(-2147483648..=0, _) => 2, (1..=2147483647, _) => 3";
+    assert_eq!(count(&format!("match v {{ (1, _) {guard} => 1, {last} }}")), [1, 1, 1]);
+    assert_eq!(count(&format!("match w {{ (1, _) {guard} => 1, {last} }}")), [1, 0, 1]);
+    assert_eq!(count(&format!("match *p {{ (1, _) {guard} => 1, {last} }}")), [1, 1, 1]);
+    // One guard, although it is tried for each alternative.
+    let alternatives = "match w { (x, _) | (_, x) if x > 5 && check(&v.0) => x, _ => 3 }";
+    assert_eq!(count(alternatives), [1, 0, 1]);
+}
+
+#[test]
+fn a_let_can_take_a_value_apart() {
+    let steps =
+        |body: &str| steps(&format!("{V} struct Q {{ x: i32, y: V }} fn f(p: Q, q: *Q) {{ {body} }}"));
+    assert_eq!(steps("let Q { x, .. } = p;"), ["_3 = _1.0;", "return;"]);
+    assert_eq!(steps("let Q { x, .. } = q;"), ["_3 = &(*_2).0;", "return;"]);
+    assert_eq!(steps("let Q { x: &x, .. } = q;"), ["_3 = (*_2).0;", "return;"]);
+    assert_eq!(steps("let Q { x: _, y: _ } = *q;"), ["return;"]);
+    assert_eq!(steps("let &r = q;"), ["_3 = (*_2);", "return;"]);
+    assert_eq!(steps("let (a, (b, _)) = (1, (2, p));")[3..], ["_3 = _5.0;", "_4 = _5.1.0;", "return;"]);
+    assert_eq!(steps("let _ = p;"), ["return;"]);
+}
+
+#[test]
+fn matches_on_what_never_finishes() {
+    let source = |body: &str| format!("{V} fn f(v: V) -> i32 {{ {body} }}");
+    for body in [
+        "match return 1 { 1 => 1, _ => 2 }",
+        "let (a, b) = return 1;",
+        "let (a, b) = (return 1, 2); a",
+        "match (return 1, v) { (_, V::Null) => 1, _ => 2 }",
+        "match v { V::Null => return 1, _ => return 2 } 3",
+        "match v { _ if return 1 => 1, _ => 2 }",
+        "match v { V::Pair { a: n, .. } | V::Pair { b: n, .. } if return n => 1, _ => 2 }",
+        "if let V::Null = v { return 1; } else { return 2; }",
+        "while let V::Null = v { return 1; } 2",
+        "while true { match v { V::Null => break, _ => continue } } 1",
+    ] {
+        mir(&source(body), DEBUG);
+    }
+}
+
+#[test]
+fn matched_variables_need_a_value() {
+    let codes = |body: &str| -> Vec<Code> {
+        let errors = check_errors(&format!("{V} fn f(g: bool) {{ {body} }}"));
+        errors.iter().map(|error| error.code).collect()
+    };
+    for (body, want) in [
+        ("let v: V; match v { V::Null => { } _ => { } }", vec![E0303]),
+        ("let v: V; match v { _ => { } }", vec![E0303]),
+        ("let v: V; let _ = v;", vec![E0303]),
+        ("let v: (V, i32); if let (_, 1) = v { }", vec![E0303]),
+        ("let v: *V; if let V::Null = v { }", vec![E0303]),
+        ("let x; match g { true => { x = 1; } false => { } } x;", vec![E0303]),
+        ("let x; match g { true => { x = 1; } false => { x = 2; } } x;", vec![]),
+        ("let x; match g { true => { x = 1; } false => return } x;", vec![]),
+        ("while g { match 1 { n if g => { n; } n => { n; } } let (a, b) = (1, 2); a + b; }", vec![]),
+        ("let (a, b) = (1, 2); a = 2;", vec![E0307]),
+        ("let (mut a, b) = (1, 2); a = 2;", vec![]),
+        ("match 1 { n => { n = 2; } }", vec![E0307]),
+        ("let v = V::Null; match v { V::Null => { v = V::Null; } _ => { } }", vec![E0307]),
+    ] {
+        assert_eq!(codes(body), want, "{body}");
+    }
+}
+
+#[test]
+fn large_matches_have_few_blocks() {
+    let count = |source: &str| {
+        built(source, RELEASE).program.fns.iter().last().unwrap().body.as_ref().unwrap().blocks.len()
+    };
+    let arms: String = (0..1000).map(|n| format!("{n} => {n}, ")).collect();
+    let blocks = count(&format!("fn f(n: i32) -> i32 {{ match n {{ {arms} _ => 0 }} }}"));
+    assert!(blocks < 1010, "{blocks} blocks");
+    let ranges: String = (0..1000).map(|n| format!("{}..={} => {n}, ", n * 1000, n * 1000 + 500)).collect();
+    let blocks = count(&format!("fn f(n: i32) -> i32 {{ match n {{ {ranges} _ => 0 }} }}"));
+    assert!(blocks < 2010, "{blocks} blocks");
+
+    let variants =
+        |row: usize| (0..8).map(move |column| format!("E::V{}", row / 6_usize.pow(column % 4) % 6));
+    let rows: String = (0..200)
+        .map(|row| format!("({}) => {row}, ", variants(row).collect::<Vec<_>>().join(", ")))
+        .collect();
+    let source = format!(
+        "enum E {{ V0, V1, V2, V3, V4, V5 }} fn f(v: (E, E, E, E, E, E, E, E)) -> i32 {{ match v {{ {rows} _ => 0 }} }}"
+    );
+    let blocks = count(&source);
+    assert!(blocks < 200 * 8 * 4, "{blocks} blocks");
+
+    // Alternatives with names, next to each other: they aren't multiplied.
+    let columns = 12;
+    let ty = vec!["(i32, i32)"; columns].join(", ");
+    let parts: Vec<_> = (0..columns).map(|n| format!("((n{n}, 1) | (1, n{n}))")).collect();
+    let source = format!("fn f(v: ({ty})) -> i32 {{ match v {{ ({}) => n0, _ => 0 }} }}", parts.join(", "));
+    let blocks = count(&source);
+    assert!(blocks < columns * 6 * 4, "{blocks} blocks");
+}
+
+#[test]
+fn the_verifier_knows_enums_and_switches() {
+    let source = format!("{V} fn f(v: V, n: u8) -> V {{ match n {{ 1 => v, _ => V::Null }} }}");
+    let problem = |change: &dyn Fn(&mut Body)| {
+        let mut built = built(&source, RELEASE);
+        change(built.program.fns.iter_mut().last().unwrap().body.as_mut().unwrap());
+        verify(&built.program, &built.typed.types).unwrap_err()
+    };
+    type Cases = Vec<(i128, BlockId)>;
+    let cases = |body: &mut Body, change: &dyn Fn(&mut Cases)| {
+        let TerminatorKind::Switch { cases, .. } = &mut body.blocks[BlockId::ENTRY].terminator.kind else {
+            panic!("the first block ends with a switch")
+        };
+        change(cases);
+    };
+    let add = |body: &mut Body, target: u32, variant: u32| {
+        let target = Slot::from_index(target as usize).into();
+        let block = &mut body.blocks[BlockId::ENTRY];
+        let kind = StatementKind::SetVariant { target, variant };
+        block.statements.push(Statement { kind, span: block.terminator.span });
+    };
+    type Change<'a> = &'a dyn Fn(&mut Body);
+    let changes: [(Change, &str); 6] = [
+        (&|body| cases(body, &|cases| cases.push(cases[0])), "has two cases for 1"),
+        (&|body| cases(body, &|cases| cases[0].0 = 256), "has a case for 256"),
+        (&|body| cases(body, &|cases| cases[0].1 = BlockId::from_index(99)), "jumps to bb99"),
+        (
+            &|body| {
+                let value = Operand::Copy(Slot::from_index(1).into());
+                let otherwise = BlockId::ENTRY;
+                set_terminator(body, TerminatorKind::Switch { value, cases: Vec::new(), otherwise });
+            },
+            "has a switch on Adt",
+        ),
+        (&|body| add(body, 0, 3), "uses variant 3 of Adt"),
+        (&|body| add(body, 2, 0), "uses variant 0 of Int(U8)"),
+    ];
+    for (change, want) in changes {
+        let problem = problem(change);
+        assert!(problem.contains(want), "{problem}");
     }
 }

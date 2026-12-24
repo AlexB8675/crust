@@ -27,8 +27,9 @@ pub fn verify(program: &Program) -> Result<(), String> {
             return Err(format!("type {id} comes before type {part}, which is a part of it"));
         }
     }
-    if let Some((id, _)) = program.adts.iter_enumerated().find(|(_, adt)| adt.variants.is_empty()) {
-        return Err(format!("struct {} has no variant", id.index()));
+    let is_broken = |adt: &Adt| adt.kind == AdtKind::Struct && adt.variants.len() != 1;
+    if let Some((id, adt)) = program.adts.iter_enumerated().find(|(_, adt)| is_broken(adt)) {
+        return Err(format!("struct {} has {} variants", id.index(), adt.variants.len()));
     }
     let variants = program.adts.iter().flat_map(|adt| &adt.variants);
     for field in variants.flat_map(|variant| &variant.fields) {
@@ -43,9 +44,7 @@ pub fn verify(program: &Program) -> Result<(), String> {
             return Err(in_function("has no parameter for `self`".into()));
         }
         let params = function.params.iter().map(|(_, ty)| ty);
-        let locals =
-            function.body.iter().flat_map(|body| body.locals.iter().filter_map(|local| local.ty.as_ref()));
-        for ty in params.chain(&function.ret).chain(locals) {
+        for ty in params.chain(&function.ret) {
             type_exists(program, *ty).map_err(in_function)?;
         }
         let Some(body) = &function.body else { continue };
@@ -65,7 +64,7 @@ fn type_exists(program: &Program, ty: TypeRefId) -> Result<(), String> {
 fn adt_exists(program: &Program, adt: AdtId) -> Result<(), String> {
     match adt.index() < program.adts.len() {
         true => Ok(()),
-        false => Err(format!("uses struct {}, which doesn't exist", adt.index())),
+        false => Err(format!("uses type definition {}, which doesn't exist", adt.index())),
     }
 }
 
@@ -105,26 +104,85 @@ impl Verifier<'_> {
         result
     }
 
-    fn construct(&self, adt: AdtId, variant: u32, fields: &[(u32, ExprId)]) -> Result<(), String> {
+    /// How many fields a variant has.
+    fn field_count(&self, adt: AdtId, variant: u32) -> Result<usize, String> {
         adt_exists(self.program, adt)?;
-        let Some(variant) = self.program.adts[adt].variants.get(variant as usize) else {
-            return Err(format!("makes variant {variant}, which doesn't exist"));
-        };
+        let variants = &self.program.adts[adt].variants;
+        let found = variants.get(variant as usize).map(|variant| variant.fields.len());
+        found.ok_or_else(|| format!("uses variant {variant}, which doesn't exist"))
+    }
+
+    fn construct(&self, adt: AdtId, variant: u32, fields: &[(u32, ExprId)]) -> Result<(), String> {
         let mut indexes: Vec<_> = fields.iter().map(|(index, _)| *index as usize).collect();
         indexes.sort_unstable();
-        match indexes.into_iter().eq(0..variant.fields.len()) {
+        match indexes.into_iter().eq(0..self.field_count(adt, variant)?) {
             true => Ok(()),
             false => Err("doesn't have every field once".into()),
+        }
+    }
+
+    /// Checks a pattern and those inside it. Its literals are checked as expressions, except for their kind.
+    fn pattern(&self, pattern: &Pattern) -> Result<(), String> {
+        match &pattern.kind {
+            PatternKind::Bind(local) => self.local(*local)?,
+            PatternKind::Adt { adt, variant, fields } => {
+                let count = self.field_count(*adt, *variant)?;
+                let mut seen = vec![false; count];
+                let mut is_new = |index: u32| {
+                    seen.get_mut(index as usize).is_some_and(|seen| !std::mem::replace(seen, true))
+                };
+                if !fields.iter().all(|(index, _)| is_new(*index)) {
+                    return Err("has a pattern for a field that doesn't exist or is there twice".into());
+                }
+            }
+            PatternKind::Or(alternatives) if alternatives.len() < 2 => {
+                return Err("has a pattern with fewer than two alternatives".into());
+            }
+            PatternKind::Literal(literal) => self.literal(*literal)?,
+            PatternKind::Range(from, to) => {
+                self.literal(*from)?;
+                self.literal(*to)?;
+            }
+            _ => {}
+        }
+        pattern.parts().try_for_each(|part| self.pattern(part))
+    }
+
+    fn literal(&self, id: ExprId) -> Result<(), String> {
+        use ExprKind::*;
+        let kind = |id: ExprId| (id.index() < self.body.exprs.len()).then(|| &self.body.exprs[id].kind);
+        let is_literal = match kind(id) {
+            Some(Unary { op: UnaryOp::Neg, operand }) => {
+                matches!(kind(*operand), Some(Int { .. } | Float { .. }))
+            }
+            found => matches!(found, Some(Int { .. } | Float { .. } | Bool(_) | Char(_) | Str(_)) | None),
+        };
+        match is_literal {
+            true => Ok(()),
+            false => Err(format!("compares with expression {}, which isn't a literal", id.index())),
+        }
+    }
+
+    fn local(&self, local: LocalId) -> Result<(), String> {
+        match local.index() < self.body.locals.len() {
+            true => Ok(()),
+            false => Err(format!("uses _{}, which doesn't exist", local.index())),
         }
     }
 
     /// Checks everything about an expression except the ones inside it.
     fn kind(&self, kind: &ExprKind, in_loop: bool) -> Result<(), String> {
         match kind {
-            ExprKind::Local(local) | ExprKind::Let { local, .. }
-                if local.index() >= self.body.locals.len() =>
-            {
-                Err(format!("uses _{}, which doesn't exist", local.index()))
+            ExprKind::Local(local) => self.local(*local),
+            ExprKind::Let { pattern, ty, .. } => {
+                ty.iter().try_for_each(|ty| type_exists(self.program, *ty))?;
+                self.pattern(pattern)
+            }
+            ExprKind::Match { arms, source, .. } => {
+                if *source == MatchSource::IfLet && !matches!(arms.len(), 1 | 2) {
+                    return Err(format!("is an `if let` with {} arms", arms.len()));
+                }
+                arms.iter().try_for_each(|arm| self.pattern(&arm.pattern))
             }
             ExprKind::Cast { ty, .. } | ExprKind::TypeMember { ty, .. } => type_exists(self.program, *ty),
             ExprKind::Construct { adt, variant, fields } => self.construct(*adt, *variant, fields),

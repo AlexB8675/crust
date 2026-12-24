@@ -14,11 +14,11 @@ what code generation reads.
 | `Slot` | The memory for one value. `_0` is the return value, then come the parameters, the variables and the temporaries. |
 | `Block` | Statements that run in order, and a terminator. `bb0` is where the function starts. |
 | `Place` | Memory that can be read, written or pointed to: a slot, or what some steps lead to from there. The steps of all places are in one list in the `Body`, so a `Place` is small and can be copied. |
-| `Projection` | One of these steps. `Deref` goes to what a pointer points to, `Field` to a field of a struct or tuple, `Element` to a value of an array with a known number, and `Index` to the one whose number is in a slot. |
-| `Statement` | `Assign` stores an `Rvalue` in a place. `Declare`, `Read` and `Change` mark what the source does to a variable, for the checks below. |
+| `Projection` | One of these steps. `Deref` goes to what a pointer points to, `Field` to a field of a struct or tuple, `VariantField` to one of an enum that is this variant, `Element` to a value of an array with a known number, and `Index` to the one whose number is in a slot. |
+| `Statement` | `Assign` stores an `Rvalue` in a place. `SetVariant` makes an enum a certain variant. `Declare`, `Read` and `Change` mark what the source does to a variable, for the checks below. |
 | `Operand` | The value in a place, or a constant. |
 | `Rvalue` | One computation on operands. It never fails and has no effects. |
-| `Terminator` | What happens at the end of a block: jump, choose, call, check, return, or panic. |
+| `Terminator` | What happens at the end of a block: jump, choose with `if` or `switch`, call, check, return, or panic. |
 | `PanicKind` | Why a check failed. Some messages have numbers in them, which are operands. |
 
 ## Invariants
@@ -37,10 +37,11 @@ what code generation reads.
   operator have the same type, shift amounts included.
 - Constants fit their type.
 - `if` and `assert` use a `bool`, and calls pass the right arguments.
+- A `switch` is on a whole number, a `char` or a `bool`, and has each case once.
 
-Integer operators in an `Rvalue` always wrap. Where the language wants a panic, an `assert` comes first.
-Dividing by zero, shifting too far, and using a value that an array or a slice doesn't have have no result at all, so a
-check always comes before them.
+Integer operators in an `Rvalue` always wrap. Where the language wants a panic, an `assert` comes first. Dividing by
+zero, shifting too far, and using a value that an array or a slice doesn't have have no result at all, so a check
+always comes before them.
 
 ## Building
 
@@ -84,6 +85,35 @@ complete, and so does everything behind a pointer. The same goes for the result 
 variable is taken anywhere: the function could read the variable while it writes the result.
 
 Changing one field needs a value in all of them: `let mut p: P; p.x = 1;` is E0303.
+
+### Enums and patterns
+
+| Source | MIR |
+|---|---|
+| `v = V::Pair { a: 1, b: 2 }` | `(_1 as Pair).0 = 1`, `(_1 as Pair).1 = 2`, `variant(_1) = Pair` |
+| `match v { … }` on an enum | `_2 = variant(_1)`, `switch _2 { 0 -> bb1, 1 -> bb2, else bb3 }` |
+| `1 \| 2 => …`, `5..=9 => …` | cases of a `switch` |
+| `0..=1000 => …`, or any range of more than 64 values | two comparisons and an `if` |
+| `1.5 => …`, `"text" => …` | a comparison and an `if` |
+| a name in a pattern | `_3 = (_1 as Pair).0`, or `_3 = &((*_1) as Pair).0` behind a pointer |
+
+`build/matches.rs` turns the arms into rows of tests, one row for each alternative, and tries them from the top. The
+first test of the first row decides where the program goes on. The rows below that test the same part of the value go
+along, each to the one branch where it can still fit. The first row that could fit in several branches ends this: it
+and those below it are tried when a branch has no row left. So each row is in one place, and the code grows no faster
+than the source, although a value may be tested twice in rare cases.
+
+- **The matched value** is calculated once. A variable, or a place behind a pointer, isn't copied: the tests look at
+  it where it lies.
+- **Alternatives inside a pattern** that define no variables share the cases of one `switch`. Others are tried one
+  after the other, and go on in one block.
+- **An arm with an `if`** has one row for each combination of alternatives with variables, because the condition is
+  tried for each of them: `((x, _) | (_, x),) if x > 5` fits `((0, 9),)`. The condition itself is built once. More
+  than 256 combinations are E0105.
+- **A condition that could change the matched value**, by an assignment or a call, makes everything known before it
+  worthless. The rows below are then tested from the start. If the value has become one that they don't cover, the
+  program panics with `the matched value changed during the match`.
+- **Values that don't exist**, such as an unknown variant, lead to a block that ends with `unreachable`.
 
 ### Arrays, slices and text
 

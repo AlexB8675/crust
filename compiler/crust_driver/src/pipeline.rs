@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use crust_codegen::{Input, Options, Profile, emit_ir, emit_object};
-use crust_diagnostics::{Code, Diagnostic, Diagnostics, render};
+use crust_diagnostics::{Code, Diagnostic, Diagnostics, Severity, render};
 use crust_expand::Expanded;
 use crust_mir::{self as mir, BuildOptions};
 use crust_resolve::FnId;
@@ -13,8 +13,8 @@ use crust_typeck::{Layouts, TypeId, Typed, Types};
 
 use crate::link;
 
-/// How many errors are printed. Nobody reads more at once, and a broken file can have thousands.
-const MOST_ERRORS: usize = 100;
+/// How many errors and warnings are printed. Nobody reads more at once, and a broken file can have thousands.
+const MOST_MESSAGES: usize = 100;
 
 /// What all stages share during one run of the compiler.
 #[derive(Default)]
@@ -73,21 +73,28 @@ impl Session {
         Ok(self.sources.add(path.into(), text))
     }
 
-    /// Takes the errors found so far, as text. It is empty if there are none. Only the first
-    /// [`MOST_ERRORS`] are written out.
-    pub fn take_errors(&mut self) -> String {
-        let errors = std::mem::take(&mut self.diagnostics).into_sorted();
-        let shown = errors.iter().take(MOST_ERRORS);
-        let mut text: String = shown.map(|error| render(error, &self.sources) + "\n").collect();
-        match errors.len() {
-            0 => {}
-            1 => text += "1 error\n",
-            count if count > MOST_ERRORS => {
-                text += &format!("{count} errors, of which the first {MOST_ERRORS} are shown\n");
-            }
-            count => text += &format!("{count} errors\n"),
+    /// Takes the errors and warnings found so far, as text that is empty if there are none. Only the first
+    /// [`MOST_MESSAGES`] are written out, and errors before warnings if there are more.
+    pub fn take_messages(&mut self) -> String {
+        let mut found = std::mem::take(&mut self.diagnostics).into_sorted();
+        if found.is_empty() {
+            return String::new();
         }
-        text
+        if found.len() > MOST_MESSAGES {
+            found.sort_by_key(|message| message.code.severity());
+        }
+        let shown = found.iter().take(MOST_MESSAGES);
+        let mut text: String = shown.map(|message| render(message, &self.sources) + "\n").collect();
+        let counts = [Severity::Error, Severity::Warning].into_iter().filter_map(|severity| {
+            let count = found.iter().filter(|message| message.code.severity() == severity).count();
+            let plural = if count == 1 { "" } else { "s" };
+            (count > 0).then(|| format!("{count} {}{plural}", severity.name()))
+        });
+        text += &counts.collect::<Vec<_>>().join(", ");
+        if found.len() > MOST_MESSAGES {
+            text += &format!(", of which the first {MOST_MESSAGES} are shown");
+        }
+        text + "\n"
     }
 }
 
