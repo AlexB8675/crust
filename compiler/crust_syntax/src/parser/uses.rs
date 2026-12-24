@@ -15,10 +15,11 @@ impl Parser<'_> {
         let gave_up = std::mem::take(&mut self.recovery.gave_up);
         let errors_before = self.recovery.count;
         let tree = self.use_tree(true);
-        let is_broken = self.recovery.count > errors_before;
         if !std::mem::replace(&mut self.recovery.gave_up, gave_up) {
-            self.end_statement();
+            self.end_item(body.is_none());
         }
+        // Whatever stands in front of the `;` could belong to the path.
+        let is_broken = self.recovery.count > errors_before;
         self.recovery.body = body;
         Item::Use(UseItem { is_pub, tree, is_broken, span: self.span_from(start) })
     }

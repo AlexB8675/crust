@@ -3,13 +3,13 @@
 use crust_diagnostics::Diagnostics;
 use crust_hir::{self as hir, BinaryOp, ExprId, ExprKind, LocalId, Program, TypeRefId, UnaryOp};
 use crust_resolve::{AdtId, ConstId, FnId, StaticId, Suggester};
-use crust_source::{IdVec, Interner, Span};
+use crust_source::{IdVec, Interner, Span, Symbol};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::adts;
 use crate::aliasing::find_alias;
 use crate::constants::{self, Constants, Global, Lengths};
-use crate::errors::not_for_c;
+use crate::errors::{declared_differently, not_for_c};
 use crate::evaluate::Evaluator;
 use crate::infer::{Inference, Kind, Look};
 use crate::layout::Layouts;
@@ -102,6 +102,7 @@ pub fn check(program: &Program, names: &Interner, out: &mut Diagnostics) -> Type
     let typed = Typed { types, layouts, signatures, bodies, consts, statics };
     check_sizes(program, &typed, &values, out);
     check_types_for_c(program, &typed, out);
+    check_declarations_for_c(program, names, &typed, out);
     check_overlap(program, &typed, names, out);
     typed
 }
@@ -181,6 +182,37 @@ fn check_types_for_c(program: &Program, typed: &Typed, out: &mut Diagnostics) {
             }
         }
     }
+}
+
+/// Reports a C function that two modules declare with different types.
+fn check_declarations_for_c(program: &Program, names: &Interner, typed: &Typed, out: &mut Diagnostics) {
+    let mut declared: FxHashMap<Symbol, FnId> = FxHashMap::default();
+    for (id, function) in program.fns.iter_enumerated().filter(|(_, function)| function.is_extern) {
+        let first_id = *declared.entry(function.name.name).or_insert(id);
+        let first = &program.fns[first_id];
+        // The second one in the same module is an error anyway.
+        let is_other = first_id != id && first.module != function.module;
+        if !is_other || same_for_c(typed, &typed.signatures[first_id], &typed.signatures[id]) {
+            continue;
+        }
+        out.push(declared_differently(names, function.name, first.name.span));
+    }
+}
+
+/// Whether C passes the parameters and the results of two functions in the same way. A type with an error fits all.
+fn same_for_c(typed: &Typed, first: &Signature, second: &Signature) -> bool {
+    let Typed { types, layouts, .. } = typed;
+    let same = |(first, second): (TypeId, TypeId)| {
+        let [one, other] =
+            [first, second].map(|ty| types.get(layouts.nullable_pointer(ty, types).unwrap_or(ty)));
+        first == second
+            || matches!((one, other), (Type::Pointer { .. }, Type::Pointer { .. }))
+            || matches!(one, Type::Error)
+            || matches!(other, Type::Error)
+    };
+    first.params.len() == second.params.len()
+        && first.params.iter().copied().zip(second.params.iter().copied()).all(same)
+        && same((first.ret, second.ret))
 }
 
 fn signature(program: &Program, lengths: &Lengths, function: &hir::Function, types: &mut Types) -> Signature {

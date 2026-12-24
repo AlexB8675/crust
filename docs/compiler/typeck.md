@@ -231,7 +231,9 @@ parameter, whatever its layout is: the rule says nothing about where its pointer
 
 Fields are stored in order of falling alignment, and those with the same alignment in the order of the source. That
 way there is unused space only at the end. Programs can't rely on this order, and C can't know it, so only numbers,
-`bool`, pointers and `()` go to and from C functions (E0318). A type can have at most 2,147,483,647 bytes (E0312).
+`bool`, pointers and `()` go to and from C functions (E0318). If several modules declare the same C function, the
+declarations must agree (E0322), because there is only one of it in the program; only what pointers point to can
+differ. A type can have at most 2,147,483,647 bytes (E0312).
 
 An enum starts with a number for its variant: one byte for up to 256 variants, two for up to 65,536, and else four.
 The fields of each variant follow in order of rising alignment, so that small ones fill the space behind the number.

@@ -6,7 +6,7 @@ use crust_syntax::ast::{NodeId, Path};
 use crust_syntax::{PrimitiveType, primitive};
 
 use crate::bodies::Resolver;
-use crate::imports::{private_entry, visible_names};
+use crate::imports::{did_you_mean, private_entry, visible_names};
 use crate::items::{Entry, Target};
 use crate::{AdtId, ModuleId, Resolution};
 
@@ -30,7 +30,7 @@ impl Wanted {
     }
 }
 
-impl Resolver<'_> {
+impl<'a> Resolver<'a> {
     /// What a name means in this module, outside of functions.
     pub(super) fn entry(&self, name: Symbol) -> Option<&Entry> {
         self.known.contents[self.module].entries.get(&name)
@@ -175,26 +175,43 @@ impl Resolver<'_> {
         if let Some(entry) = self.entry(name.name) {
             return entry.target;
         }
-        if self.known.contents[self.module].has_broken_use {
+        if self.known.contents[self.module].may_have(name.name) {
             return Target::ERROR;
         }
         if let Some(found) = self.known.module_elsewhere(self.module, name.name) {
             let path = self.known.tree.module_path(self.library(), found, self.known.names);
             self.missing_use(wanted.code(), "name", name, &path);
         } else if can_be_type && wanted != Wanted::Type {
-            self.unknown_type(name);
+            self.unknown_owner(name, wanted);
         } else {
-            let known = self.known;
-            let is_module = |name: &Symbol| {
-                let entry = &known.contents[self.module].entries[name];
-                matches!(entry.target.resolution, Resolution::Module(_))
-            };
-            let modules = known.contents[self.module].names.iter().copied().filter(is_module);
-            let modules = modules.map(|name| known.names.get(name));
-            let meant = self.suggester.closest(known.names.get(name.name), modules);
-            self.unknown(wanted.code(), "module", name, meant);
+            let modules = self.modules();
+            let meant = self.suggester.closest(self.known.names.get(name.name), modules);
+            self.unknown(wanted.code(), "module", name, did_you_mean(meant));
         }
         Target::ERROR
+    }
+
+    /// The names of the modules that this module brings in.
+    fn modules(&self) -> impl Iterator<Item = &'a str> + use<'a> {
+        let known = self.known;
+        let contents = &known.contents[self.module];
+        let is_module =
+            |name: &&Symbol| matches!(contents.entries[*name].target.resolution, Resolution::Module(_));
+        contents.names.iter().filter(is_module).map(|name| known.names.get(*name))
+    }
+
+    /// Reports the `x` of a path `x::y` in an expression or a pattern, which can be a module or a type.
+    fn unknown_owner(&mut self, name: Ident, wanted: Wanted) {
+        let shown = self.known.names.get(name.name);
+        if shown.starts_with(|first: char| first.is_ascii_uppercase()) {
+            return self.unknown_type(name);
+        }
+        if !self.reported.insert((None, name.name)) {
+            return;
+        }
+        let candidates = self.modules().chain(self.types());
+        let meant = known_type(shown).or_else(|| self.suggester.closest(shown, candidates));
+        self.unknown(wanted.code(), "name", name, did_you_mean(meant));
     }
 
     /// Finds a name in another module.
@@ -203,13 +220,14 @@ impl Resolver<'_> {
         let contents = &known.contents[owner];
         let child = known.tree.child(owner, name.name);
         if let Some(entry) = contents.entries.get(&name.name) {
-            let can_use = known.tree.can_use(self.module, owner, entry.is_pub);
-            if can_use || child.is_none() {
-                let is_error = entry.target.resolution == Resolution::Error;
-                if !can_use && !is_error && self.reported.insert((Some(owner), name.name)) {
-                    self.out.push(private_entry(known, name, entry, entry.target));
-                }
+            if known.tree.can_use(self.module, owner, entry.is_pub) {
                 return entry.target;
+            }
+            if child.is_none() {
+                if !entry.target.is_error() && self.reported.insert((Some(owner), name.name)) {
+                    self.out.push(private_entry(known, self.module, name, entry, entry.target));
+                }
+                return Target::ERROR;
             }
         }
         let library = self.library();
@@ -223,21 +241,20 @@ impl Resolver<'_> {
             }
             return Target::ERROR;
         }
-        let is_reported = contents.is_incomplete || contents.has_broken_use;
-        if is_reported || !self.reported.insert((Some(owner), name.name)) {
+        if contents.may_have(name.name) || !self.reported.insert((Some(owner), name.name)) {
             return Target::ERROR;
         }
         let shown = known.names.get(name.name);
         let message = format!("there is no `{shown}` in `{}`", path(owner));
         let mut error = Diagnostic::error(wanted.code(), name.span, message).label("not found");
         let visible = visible_names(known, self.module, owner).map(|name| known.names.get(name));
-        error.help = self.suggester.closest(shown, visible).map(|meant| format!("did you mean `{meant}`?"));
+        error.help = did_you_mean(self.suggester.closest(shown, visible));
         self.out.push(error);
         Target::ERROR
     }
 
     fn unknown_type(&mut self, name: Ident) {
-        if self.known.contents[self.module].has_broken_use {
+        if self.known.contents[self.module].may_have(name.name) {
             return;
         }
         let known = self.known;
@@ -246,29 +263,24 @@ impl Resolver<'_> {
         if self.suggest_other(Code::E0202, "type", name, is_adt) {
             return;
         }
-        let meant = match shown {
-            "int" => Some("i32"),
-            "float" => Some("f32"),
-            "double" => Some("f64"),
-            "String" | "string" => Some("str"),
-            _ => {
-                let contents = &known.contents[self.module];
-                let is_adt = |name: &&Symbol| {
-                    let target = contents.entries[*name].target;
-                    matches!(target.what, "struct" | "enum")
-                };
-                let adts = contents.names.iter().filter(is_adt).map(|name| known.names.get(*name));
-                let types = PrimitiveType::ALL.iter().map(|ty| ty.name());
-                self.suggester.closest(shown, types.chain(adts))
-            }
-        };
-        self.unknown(Code::E0202, "type", name, meant);
+        let types = self.types();
+        let meant = known_type(shown).or_else(|| self.suggester.closest(shown, types));
+        self.unknown(Code::E0202, "type", name, did_you_mean(meant));
     }
 
-    fn unknown(&mut self, code: Code, what: &str, name: Ident, meant: Option<&str>) {
+    /// The names of the types that can be used in this module.
+    fn types(&self) -> impl Iterator<Item = &'a str> + use<'a> {
+        let known = self.known;
+        let contents = &known.contents[self.module];
+        let is_adt = |name: &&Symbol| matches!(contents.entries[*name].target.what, "struct" | "enum");
+        let adts = contents.names.iter().filter(is_adt).map(|name| known.names.get(*name));
+        PrimitiveType::ALL.iter().map(|ty| ty.name()).chain(adts)
+    }
+
+    fn unknown(&mut self, code: Code, what: &str, name: Ident, help: Option<String>) {
         let message = format!("unknown {what} `{}`", self.shown(name));
         let mut diagnostic = Diagnostic::error(code, name.span, message).label("not found");
-        diagnostic.help = meant.map(|meant| format!("did you mean `{meant}`?"));
+        diagnostic.help = help;
         self.out.push(diagnostic);
     }
 
@@ -292,15 +304,15 @@ impl Resolver<'_> {
     ) -> bool {
         let known = self.known;
         let owner = self.owner_of_variant(name.name);
-        let is_named = owner.is_some_and(|adt| known.contents[self.module].adt_names.contains_key(&adt));
+        let is_named = owner.is_some_and(|adt| known.adt_names[self.module].contains_key(&adt));
         if !is_named && let Some(module) = known.item_elsewhere(self.module, name.name, fits) {
             let path = known.use_path(self.module, module, name.name);
             self.missing_use(code, what, name, &path);
             return true;
         }
         if let Some(owner) = owner {
-            let meant = format!("{}::{}", self.enum_path(owner), self.shown(name));
-            self.unknown(code, what, name, Some(&meant));
+            let help = known.adt_name(self.module, owner).did_you_mean(self.shown(name));
+            self.unknown(code, what, name, Some(help));
         }
         owner.is_some()
     }
@@ -311,22 +323,11 @@ impl Resolver<'_> {
         let known = self.known;
         let owners = known.variants.get(&variant)?;
         *self.variant_owners.entry(variant).or_insert_with(|| {
-            let here = &known.contents[self.module].adt_names;
+            let here = &known.adt_names[self.module];
             let is_near = |adt: &&AdtId| known.can_bring_in(self.module, &known.adts[**adt]);
             let named = owners.iter().find(|adt| here.contains_key(adt));
             named.or_else(|| owners.iter().find(is_near)).copied()
         })
-    }
-
-    /// How to write the name of an enum in this module.
-    pub(super) fn enum_path(&self, adt: AdtId) -> String {
-        match self.known.contents[self.module].adt_names.get(&adt) {
-            Some(name) => self.known.names.get(*name).to_string(),
-            None => {
-                let adt = &self.known.adts[adt];
-                self.known.use_path(self.module, adt.module, adt.name.name)
-            }
-        }
     }
 
     /// Finds what a name refers to. `is_called` says whether it is used as a function.
@@ -346,7 +347,7 @@ impl Resolver<'_> {
         if let Some(param) = self.signature.get(&name.name) {
             return Resolution::Local(*param);
         }
-        if self.scopes.is_incomplete || self.known.contents[self.module].has_broken_use {
+        if self.scopes.is_incomplete || self.known.contents[self.module].may_have(name.name) {
             return Resolution::Error;
         }
         let is_new = !is_called || self.reported_calls.insert(name.name);
@@ -378,6 +379,18 @@ impl Resolver<'_> {
         let visible = self.scopes.names().chain(items);
         let meant = visible.map(|name| known.names.get(name));
         let meant = self.suggester.closest(known.names.get(name.name), meant);
-        self.unknown(Code::E0200, "name", name, meant);
+        self.unknown(Code::E0200, "name", name, did_you_mean(meant));
     }
+}
+
+/// The type that people mean who write the name of one from another language.
+fn known_type(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "int" => "i32",
+        "float" => "f32",
+        "double" => "f64",
+        "boolean" => "bool",
+        "String" | "string" => "str",
+        _ => return None,
+    })
 }

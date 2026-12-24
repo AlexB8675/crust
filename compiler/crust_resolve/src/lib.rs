@@ -2,6 +2,7 @@
 //!
 //! See `docs/compiler/resolve.md`.
 
+mod adt_names;
 mod bodies;
 mod imports;
 mod items;
@@ -16,10 +17,11 @@ mod visibility;
 
 use crust_diagnostics::Diagnostics;
 use crust_source::{IdVec, Ident, Interner};
-use crust_syntax::ast::{EnumItem, File, FnItem, GlobalItem, ImplItem, Item, NodeId, StructItem};
+use crust_syntax::ast::{EnumItem, File, FnItem, GlobalItem, ImplItem, Item, Lost, NodeId, StructItem};
 pub use crust_syntax::{PrimitiveType, primitive};
 use rustc_hash::FxHashMap;
 
+pub use adt_names::{AdtName, AdtNames};
 use items::Member;
 pub use modules::{Library, LibraryId, Module, ModuleId, ModuleTree};
 pub use suggest::Suggester;
@@ -73,9 +75,11 @@ pub struct Resolutions {
     /// What each name in a module refers to, by the id of the expression, type or pattern it is written in. Built-in
     /// types and what is in them are left out, and so are the names of new variables.
     pub names: IdVec<ModuleId, FxHashMap<NodeId, Resolution>>,
-    /// The function a program starts at, which is in the module at the top. An `extern` function doesn't count, and
-    /// neither does a method.
+    /// The function a program starts at, which the module at the top defines or brings in as `main`.
     pub main: Option<FnId>,
+    pub adt_names: AdtNames,
+    /// What may be missing in each library because it couldn't be read.
+    pub lost: IdVec<LibraryId, Lost>,
 }
 
 /// Resolves every name in all modules, and checks that every type exists. `files` has the file of each module, or
@@ -102,9 +106,10 @@ pub fn resolve(
     }
     // They can be anywhere in the project, so only now all of them are known.
     for (adt, name) in functions {
-        let member = Member { defined: name.span, what: "function", index: 0 };
-        items::add_member(&mut known.members, adt, name, member, names, out);
+        let member = Member { name, what: "function", index: 0 };
+        items::add_member(&mut known.members, adt, member, names, out);
     }
+    result.adt_names = known.adt_names;
     result
 }
 

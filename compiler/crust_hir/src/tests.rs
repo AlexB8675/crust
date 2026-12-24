@@ -222,7 +222,8 @@ fn program(kinds: Vec<ExprKind>) -> Program {
     let variants = vec![Variant { name, shape: Shape::Named, fields: vec![field(), field()] }];
     adts.push(Adt { kind: AdtKind::Struct, is_alias: false, name, module, variants });
     let (consts, statics, lengths) = (IdVec::new(), IdVec::new(), IdVec::new());
-    Program { modules, fns, adts, consts, statics, lengths, types, main: None }
+    let (adt_names, lost) = (IdVec::new(), IdVec::new());
+    Program { modules, fns, adts, consts, statics, lengths, types, main: None, adt_names, lost }
 }
 
 #[test]
@@ -683,6 +684,28 @@ fn values_and_patterns_must_fit_their_variant() {
         ),
     ] {
         assert_eq!(one(source), (message.into(), help.into()), "{source}");
+    }
+}
+
+#[test]
+fn help_has_the_names_of_the_source() {
+    let source = |body: &str| {
+        format!(
+            "use E as F; use E::Red; enum E {{ Red(i32), Blue }} struct Late {{ x: i32 }} fn f() {{ {body}; }}"
+        )
+    };
+    for (body, want) in [
+        ("F::Red", "write `F::Red(…)`"),
+        ("Red", "write `Red(…)`"),
+        ("F", "write one of its variants, such as `F::Red`"),
+        ("let F::Bleu = 1", "did you mean `F::Blue`?"),
+        ("let Red { } = 1", "write `Red(…)`"),
+        ("F::Red { }", "write `F::Red(…)`"),
+        ("Late", "write `Late { … }`"),
+    ] {
+        let errors = errors(&source(body));
+        assert_eq!(errors.len(), 1, "{body}: {errors:?}");
+        assert_eq!(errors[0].help.as_deref(), Some(want), "{body}");
     }
 }
 

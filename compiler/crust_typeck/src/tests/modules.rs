@@ -111,3 +111,91 @@ fn types_with_the_same_name_are_different() {
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert_eq!(errors[0].message, "expected `b::S`, found `a::S`");
 }
+
+#[test]
+fn a_pattern_can_leave_out_private_fields() {
+    for (code, help) in [
+        ("let S { open } = s;", "write `..` at the end for the fields that can't be used here"),
+        ("let S { } = s;", "write `..` at the end for the fields that can't be used here"),
+        ("let t = S { open: 1 };", "call a function of its module that does this"),
+        ("let Pair(a, b) = pair;", "use the fields one by one, as in `a.0`"),
+    ] {
+        let errors = errors("", "", &body(code));
+        assert_eq!(errors.len(), 1, "{code}: {errors:?}");
+        assert_eq!((errors[0].code, errors[0].help.as_deref()), (E0207, Some(help)), "{code}");
+    }
+    assert!(errors("", "", &body("let S { open, .. } = s;")).is_empty());
+}
+
+#[test]
+fn help_uses_the_names_that_a_module_has() {
+    let help = |uses: &str, code: &str| {
+        let b = format!("{uses} fn f(e: *const g::Alias, s: *const g::Other) {{ {code} }}");
+        let g = "pub use a::E as Alias; pub use a::S as Other;";
+        let a = "pub struct S { } impl S { pub fn new() -> S { S { } } } pub enum E { One(i32), Two }
+            pub fn e() -> E { E::Two } pub fn s() -> S { S { } }";
+        let (.., out) = check_files(&[("", ""), ("a", a), ("g", g), ("b", &b)]);
+        let mut errors = out.into_sorted();
+        assert_eq!(errors.len(), 1, "{code}: {errors:?}");
+        errors.remove(0).help.unwrap_or_default()
+    };
+    for (uses, code, want) in [
+        ("use g; use a::E as F;", "match *e { Two => { } }", "write `F::Two`"),
+        ("use g;", "match *e { Two => { } }", "add `use a::E;`, and write `E::Two`"),
+        ("use g; use a::E as F;", "F::Tow;", "did you mean `F::Two`?"),
+        ("use g; use a::S as T;", "s.new();", "it has no `self`: call it with `T::new()`"),
+        ("use g;", "s.new();", "it has no `self`: add `use a::S;`, and write `S::new()`"),
+    ] {
+        assert_eq!(help(uses, code), want, "{uses} {code}");
+    }
+}
+
+#[test]
+fn nothing_is_missing_that_could_not_be_read() {
+    let good = "impl S { pub fn make() -> S { S { } } pub fn go(self) { } }";
+    let main = "use a::S; fn f() { let x: S = S::make(); x.go(); }";
+    let codes = |main: &str, inner: &str| {
+        let (.., out) = check_files(&[("", main), ("a", &format!("pub struct S {{ }} {inner}"))]);
+        out.into_sorted().iter().map(|error| error.code).collect::<Vec<_>>()
+    };
+    assert_eq!(codes(main, good), []);
+    for (from, to) in [("impl S", "impll S"), ("impl S", "impl"), ("pub fn make", "pub fnn make")] {
+        let broken = good.replace(from, to);
+        assert_eq!(codes(main, &broken), [E0100], "{broken}");
+        assert_eq!(
+            codes(&(main.replace("use a::S;", "") + " struct S { } " + &broken), ""),
+            [E0100],
+            "{broken}"
+        );
+    }
+    // Other names are still checked.
+    let more = main.replace("x.go()", "x.gone()");
+    assert_eq!(codes(&more, &good.replace("impl S", "impll S")), [E0311, E0100]);
+    assert_eq!(codes("fn f() { g(); h(); } fnn g() { }", ""), [E0200, E0100]);
+}
+
+#[test]
+fn a_c_function_has_the_same_types_everywhere() {
+    let codes = |first: &str, second: &str| {
+        let block = |function: &str| format!("extern \"C\" {{ {function} }}");
+        let (.., out) = check_files(&[("", &block(first)), ("a", &block(second))]);
+        out.into_sorted().iter().map(|error| error.code).collect::<Vec<_>>()
+    };
+    for (first, second) in [
+        ("fn puts(text: *const u8) -> i32;", "fn puts(line: *const i8) -> i32;"),
+        ("fn free(p: *u8);", "fn free(p: *const alias (i32, bool));"),
+        ("fn abs(n: i32) -> i32;", "fn labs(n: i32) -> i32;"),
+    ] {
+        assert_eq!(codes(first, second), [], "{first} {second}");
+    }
+    for (first, second) in [
+        ("fn rand();", "fn rand() -> bool;"),
+        ("fn srand();", "fn srand(n: bool);"),
+        ("fn abs(n: u8);", "fn abs(n: bool);"),
+        ("fn abs(n: i32) -> i32;", "fn abs(n: u32) -> i32;"),
+        ("fn f(n: u64);", "fn f(n: *u8);"),
+    ] {
+        assert_eq!(codes(first, second), [E0322], "{first} {second}");
+        assert_eq!(codes(second, first), [E0322], "{second} {first}");
+    }
+}

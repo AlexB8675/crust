@@ -1,5 +1,7 @@
 //! The modules of a program and of the libraries that it uses.
 
+use std::collections::VecDeque;
+
 use crust_source::{FileId, IdVec, Interner, Span, Symbol};
 use rustc_hash::FxHashMap;
 
@@ -99,14 +101,48 @@ impl ModuleTree {
 
     /// Whether a module is `outer`, or somewhere below it.
     pub fn is_inside(&self, module: ModuleId, outer: ModuleId) -> bool {
-        let mut parents = std::iter::successors(Some(module), |module| self.modules[*module].parent);
-        parents.any(|module| module == outer)
+        self.with_parents(module).any(|module| module == outer)
+    }
+
+    /// A module and all those above it.
+    pub fn with_parents(&self, module: ModuleId) -> impl Iterator<Item = ModuleId> {
+        std::iter::successors(Some(module), |module| self.modules[*module].parent)
     }
 
     /// The path of a module as `use` lines in `library` have it, such as `shapes::round`. Empty for the module at the
-    /// top of the same library.
+    /// top of the same library. If `library` can't use the one that the module is in, the path starts with a library
+    /// that leads there.
     pub fn module_path(&self, library: LibraryId, module: ModuleId, names: &Interner) -> String {
-        self.join(module, names, |top| top.library != library)
+        let path = self.join(module, names, |top| top.library != library);
+        let between = self.libraries_between(library, self.modules[module].library);
+        between
+            .into_iter()
+            .rev()
+            .fold(path, |path, library| append(names.get(self.libraries[library].name).to_string(), &path))
+    }
+
+    /// The libraries on the shortest way from one to another, without these two. Empty if there is none.
+    fn libraries_between(&self, from: LibraryId, to: LibraryId) -> Vec<LibraryId> {
+        if from == to || self.lists(from, to) {
+            return Vec::new();
+        }
+        let mut before: FxHashMap<LibraryId, LibraryId> = FxHashMap::from_iter([(from, from)]);
+        let mut open = VecDeque::from([from]);
+        while let Some(library) = open.pop_front() {
+            if library == to {
+                let way = std::iter::successors(before.get(&to), |library| before.get(library));
+                let mut way: Vec<LibraryId> = way.copied().take_while(|library| *library != from).collect();
+                way.reverse();
+                return way;
+            }
+            for (next, _) in &self.libraries[library].uses {
+                before.entry(*next).or_insert_with(|| {
+                    open.push_back(*next);
+                    library
+                });
+            }
+        }
+        Vec::new()
     }
 
     /// The path of something in a module, as `use` lines in `library` have it.
@@ -121,8 +157,8 @@ impl ModuleTree {
 
     /// Joins the names of a module and of those above it. `is_shown` decides about the one at the top.
     fn join(&self, module: ModuleId, names: &Interner, is_shown: impl Fn(&Module) -> bool) -> String {
-        let parents = std::iter::successors(Some(module), |module| self.modules[*module].parent);
-        let shown = parents
+        let shown = self
+            .with_parents(module)
             .map(|module| &self.modules[module])
             .filter(|module| module.parent.is_some() || module.name != Symbol::EMPTY && is_shown(module));
         let mut parts: Vec<&str> = shown.map(|module| names.get(module.name)).collect();

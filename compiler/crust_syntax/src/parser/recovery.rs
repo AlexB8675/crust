@@ -129,6 +129,15 @@ impl Parser<'_> {
         self.out.push(Diagnostic::error(Code::E0101, gap, "missing `;`").label("add `;` here"));
     }
 
+    /// Reads the `;` at the end of an item. Outside of functions, a `}` can't close anything there.
+    pub(super) fn end_item(&mut self, is_outside: bool) {
+        if is_outside && self.at(TokenKind::RightBrace) {
+            self.unexpected("`;`");
+        } else {
+            self.end_statement();
+        }
+    }
+
     /// Skips to the end of a broken statement: past its `;`, or to something that can't be part of it.
     pub(super) fn skip_statement(&mut self) {
         loop {
@@ -175,6 +184,18 @@ impl Parser<'_> {
             None if self.advance().kind == TokenKind::Star => _ = self.eat(TokenKind::Const),
             None => {}
         }
+    }
+
+    /// Notes that everything from the token `first` up to the next one is missing in the tree.
+    pub(super) fn lose(&mut self, first: usize) {
+        let tokens = &self.tokens[first..self.position];
+        let names = tokens.iter().filter_map(|token| match token.kind {
+            TokenKind::Ident(name) => Some(name),
+            _ => None,
+        });
+        let has_names = names.clone().next().is_some();
+        self.lost.names.extend(names);
+        self.lost.anything |= !has_names && tokens.iter().any(|token| token.kind.keyword().is_some());
     }
 
     /// Reports that the code is nested too deeply, and skips the rest of the function body or constant.

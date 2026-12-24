@@ -8,7 +8,7 @@ mod patterns;
 
 pub use changes::{VariableKind, change_of_immutable};
 pub(crate) use constants::{needs_itself, not_constant};
-pub(crate) use members::not_for_c;
+pub(crate) use members::{declared_differently, not_for_c};
 
 use crust_diagnostics::{Code, Diagnostic};
 use crust_hir::{ExprId, ExprKind};

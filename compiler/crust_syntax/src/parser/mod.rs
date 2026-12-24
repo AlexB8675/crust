@@ -17,7 +17,7 @@ use crust_diagnostics::Diagnostics;
 use crust_source::parallel::STACK_BYTES;
 use crust_source::{Ident, Interner, Span, Symbol};
 
-use crate::ast::{File, Item, NodeId};
+use crate::ast::{File, Item, Lost, NodeId};
 use crate::token::{Token, TokenKind};
 use recovery::Recovery;
 
@@ -47,10 +47,11 @@ pub fn parse(tokens: &[Token], names: &Interner, out: &mut Diagnostics) -> File 
         in_condition: false,
         misplaced: Vec::new(),
         param_alias: None,
+        lost: Lost::default(),
         recovery: Recovery::default(),
     };
     let items = parser.items();
-    File { items, node_count: parser.node_count }
+    File { items, node_count: parser.node_count, lost: parser.lost }
 }
 
 struct Parser<'a> {
@@ -70,6 +71,7 @@ struct Parser<'a> {
     misplaced: Vec<Item>,
     /// The index of the `alias` that belongs to the parameter being read.
     param_alias: Option<usize>,
+    lost: Lost,
     recovery: Recovery,
 }
 

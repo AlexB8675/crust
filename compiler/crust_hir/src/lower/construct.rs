@@ -9,6 +9,9 @@ use super::Lowerer;
 use super::types::VariantId;
 use crate::hir::*;
 
+/// The help when a new value needs fields that are private.
+const HOW_TO_MAKE: &str = "call a function of its module that does this";
+
 impl<'p> Lowerer<'_, 'p> {
     /// The struct or variant that the path at `node` refers to, if it is one.
     pub(super) fn known_variant(&self, node: NodeId) -> Option<VariantId> {
@@ -20,12 +23,12 @@ impl<'p> Lowerer<'_, 'p> {
     }
 
     /// The struct or variant that the path at `node` must refer to. Reports it if there is none, unless that has been
-    /// reported. `name` is the end of the path, and `wanted` is what the path would be: a value or a pattern.
-    pub(super) fn variant(&mut self, node: NodeId, name: Ident, wanted: &str) -> Option<VariantId> {
+    /// reported. `wanted` is what the path would be: a value or a pattern.
+    pub(super) fn variant(&mut self, node: NodeId, path: &ast::Path, wanted: &str) -> Option<VariantId> {
         let known = self.known_variant(node);
         match self.types.resolution(node) {
-            Some(Resolution::Adt(adt)) if known.is_none() => self.enum_alone(adt, wanted, name.span),
-            Some(Resolution::Member(adt)) => self.unknown_variant(adt, name),
+            Some(Resolution::Adt(adt)) if known.is_none() => self.enum_alone(adt, path, wanted),
+            Some(Resolution::Member(adt)) => self.unknown_variant(adt, path),
             _ => {}
         }
         known
@@ -35,17 +38,18 @@ impl<'p> Lowerer<'_, 'p> {
     pub(super) fn struct_literal(
         &mut self,
         variant: Option<VariantId>,
-        name: Span,
+        path: &ast::Path,
         fields: &'p [FieldValue],
         span: Span,
     ) -> ExprKind {
         let values: Vec<_> = fields.iter().map(|field| self.expr(&field.value)).collect();
         let Some((adt, variant)) = variant else { return self.broken(values, span) };
+        let name = path.name.span;
         if self.adts.all[adt].variants[variant as usize].shape == Shape::Tuple {
             let shown = self.adts.all[adt].variant_name(variant, self.names);
             let message = format!("the fields of `{shown}` have no names");
             let error = Diagnostic::error(Code::E0314, name, message);
-            self.out.push(error.help(format!("write `{shown}(…)`")));
+            self.out.push(error.help(self.how_to_write((adt, variant), path)));
             return self.broken(values, span);
         }
         match self.field_indexes((adt, variant), fields.iter().map(|field| field.name)) {
@@ -53,7 +57,7 @@ impl<'p> Lowerer<'_, 'p> {
                 ExprKind::Construct { adt, variant, fields: indexes.into_iter().zip(values).collect() }
             }
             Ok(_) if let Some(field) = self.private_field((adt, variant)) => {
-                self.has_private_fields((adt, variant), field, name);
+                self.has_private_fields((adt, variant), field, name, HOW_TO_MAKE);
                 self.broken(values, span)
             }
             Ok((_, missing)) => {
@@ -125,47 +129,59 @@ impl<'p> Lowerer<'_, 'p> {
     }
 
     /// Reports a value or a pattern that needs every field of a struct, while `field` is private.
-    pub(super) fn has_private_fields(&mut self, (adt, variant): VariantId, field: Field, at: Span) {
+    pub(super) fn has_private_fields(
+        &mut self,
+        (adt, variant): VariantId,
+        field: Field,
+        at: Span,
+        help: &str,
+    ) {
         let shown = self.adts.all[adt].variant_name(variant, self.names);
         let message = format!("`{shown}` has private fields");
         let error = Diagnostic::error(Code::E0207, at, message).label("this needs all of them");
         let error = error.also(self.field_span(field), "this one has no `pub`");
-        self.out.push(error.help("call a function of its module that does this"));
+        self.out.push(error.help(help));
     }
 
-    /// Lowers `Meters(1.5)`, where `callee` is the name of a struct or a variant.
+    /// Lowers `Meters(1.5)`, where `path` is the name of a struct or a variant.
     pub(super) fn tuple_struct(
         &mut self,
         (adt, variant): VariantId,
-        callee: &'p ast::Expr,
+        path: &ast::Path,
         args: &'p [ast::Expr],
     ) -> ExprKind {
+        let span = path.span();
         let values: Vec<_> = args.iter().map(|arg| self.expr(arg)).collect();
         let definition = &self.adts.all[adt].variants[variant as usize];
         if definition.shape != Shape::Tuple {
-            self.not_a_value((adt, variant), callee.span);
-            return self.broken(values, callee.span);
+            self.not_a_value((adt, variant), path, span);
+            return self.broken(values, span);
         }
         if let Some(field) = self.private_field((adt, variant)) {
-            self.has_private_fields((adt, variant), field, callee.span);
-            return self.broken(values, callee.span);
+            self.has_private_fields((adt, variant), field, span, HOW_TO_MAKE);
+            return self.broken(values, span);
         }
         if values.len() == definition.fields.len() {
             return ExprKind::Construct { adt, variant, fields: (0..).zip(values).collect() };
         }
         // The parser puts an error at the end if it couldn't read all values.
         if !args.last().is_some_and(|arg| matches!(arg.kind, ast::ExprKind::Error)) {
-            self.wrong_count((adt, variant), values.len(), callee.span);
+            self.wrong_count((adt, variant), values.len(), span);
         }
-        self.broken(values, callee.span)
+        self.broken(values, span)
     }
 
     /// Lowers the name of a struct or variant that stands alone. That is a value only if it has no fields.
-    pub(super) fn variant_alone(&mut self, (adt, variant): VariantId, span: Span) -> ExprKind {
+    pub(super) fn variant_alone(
+        &mut self,
+        (adt, variant): VariantId,
+        path: &ast::Path,
+        span: Span,
+    ) -> ExprKind {
         if self.adts.all[adt].variants[variant as usize].shape == Shape::Unit {
             return ExprKind::Construct { adt, variant, fields: Vec::new() };
         }
-        self.not_a_value((adt, variant), span);
+        self.not_a_value((adt, variant), path, span);
         ExprKind::Error
     }
 
@@ -175,9 +191,9 @@ impl<'p> Lowerer<'_, 'p> {
         ExprKind::Block { stmts, tail }
     }
 
-    /// How a value or a pattern of this kind is written.
-    pub(super) fn how_to_write(&self, (adt, variant): VariantId) -> String {
-        let name = self.adts.all[adt].variant_name(variant, self.names);
+    /// How a value or a pattern of this kind is written, if `path` is its name in the source.
+    pub(super) fn how_to_write(&self, (adt, variant): VariantId, path: &ast::Path) -> String {
+        let name = path.text(self.names);
         match self.adts.all[adt].variants[variant as usize].shape {
             Shape::Unit => format!("write `{name}`, without parentheses"),
             Shape::Tuple => format!("write `{name}(…)`"),
@@ -185,8 +201,8 @@ impl<'p> Lowerer<'_, 'p> {
         }
     }
 
-    fn not_a_value(&mut self, (adt, variant): VariantId, span: Span) {
-        let help = self.how_to_write((adt, variant));
+    fn not_a_value(&mut self, (adt, variant): VariantId, path: &ast::Path, span: Span) {
+        let help = self.how_to_write((adt, variant), path);
         let what = match self.adts.all[adt].kind {
             AdtKind::Struct => "struct",
             AdtKind::Enum => "variant",
@@ -197,29 +213,32 @@ impl<'p> Lowerer<'_, 'p> {
     }
 
     /// Reports the name of an enum where a value or a pattern is needed.
-    pub(super) fn enum_alone(&mut self, adt: AdtId, wanted: &str, span: Span) {
+    pub(super) fn enum_alone(&mut self, adt: AdtId, path: &ast::Path, wanted: &str) {
         let definition = &self.adts.all[adt];
         let message =
             format!("expected a {wanted}, found the enum `{}`", self.names.get(definition.name.name));
-        let mut error = Diagnostic::error(Code::E0300, span, message);
-        if !definition.variants.is_empty() {
-            let first = definition.variant_name(0, self.names);
-            error = error.help(format!("write one of its variants, such as `{first}`"));
+        let mut error = Diagnostic::error(Code::E0300, path.name.span, message);
+        if let Some(first) = definition.variants.first() {
+            let (path, first) = (path.text(self.names), self.names.get(first.name.name));
+            error = error.help(format!("write one of its variants, such as `{path}::{first}`"));
         }
         self.out.push(error);
     }
 
-    fn unknown_variant(&mut self, adt: AdtId, wanted: Ident) {
+    fn unknown_variant(&mut self, adt: AdtId, path: &ast::Path) {
+        let wanted = path.name;
         let (names, definition) = (self.names, &self.adts.all[adt]);
         let (ty, shown) = (names.get(definition.name.name), names.get(wanted.name));
         let message = format!("`{ty}` has no variant `{shown}`");
         let mut error = Diagnostic::error(Code::E0311, wanted.span, message);
+        let (last, others) = path.prefix.split_last().expect("a variant is in a type");
+        let owner = ast::Path { prefix: others.to_vec(), name: *last };
         error.help = match definition.kind {
-            AdtKind::Struct => Some(format!("`{ty}` is a struct: {}", self.how_to_write((adt, 0)))),
+            AdtKind::Struct => Some(format!("`{ty}` is a struct: {}", self.how_to_write((adt, 0), &owner))),
             AdtKind::Enum => {
                 let known = definition.variants.iter().map(|variant| names.get(variant.name.name));
                 let meant = self.suggester.closest(shown, known);
-                meant.map(|meant| format!("did you mean `{ty}::{meant}`?"))
+                meant.map(|meant| format!("did you mean `{}::{meant}`?", owner.text(names)))
             }
         };
         self.out.push(error);

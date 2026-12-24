@@ -1,7 +1,10 @@
 //! The data structures of the HIR.
 
-use crust_resolve::{AdtId, ConstId, FnId, ModuleId, ModuleTree, PrimitiveType, StaticId};
+use crust_resolve::{
+    AdtId, AdtNames, ConstId, FnId, LibraryId, ModuleId, ModuleTree, PrimitiveType, StaticId,
+};
 use crust_source::{IdVec, Ident, Interner, Span, Symbol};
+use crust_syntax::ast::Lost;
 pub use crust_syntax::ast::{BinaryOp, Shape, UnaryOp};
 
 crust_source::define_id!(
@@ -35,6 +38,9 @@ pub struct Program {
     /// Every type written in the program. A type comes after those inside it.
     pub types: IdVec<TypeRefId, TypeRef>,
     pub main: Option<FnId>,
+    pub adt_names: AdtNames,
+    /// What may be missing in each library because it couldn't be read.
+    pub lost: IdVec<LibraryId, Lost>,
 }
 
 /// A type that the program defines ("algebraic data type").

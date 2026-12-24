@@ -3,7 +3,7 @@
 use crust_diagnostics::{Code, Diagnostic};
 use crust_hir::{AdtKind, Shape};
 use crust_resolve::FnId;
-use crust_source::{Ident, Span};
+use crust_source::{Ident, Interner, Span};
 
 use super::arrays::instead_in_c;
 use crate::check::Checker;
@@ -76,7 +76,14 @@ impl Checker<'_> {
         }
     }
 
+    /// Reports a member that a type doesn't have, unless it may be in an `impl` block that couldn't be read.
     fn missing_member(&mut self, ty: TypeId, what: &str, name: Ident, help: Option<String>) {
+        if let Look::Known(Type::Adt(adt)) = self.infer.look(ty) {
+            let module = &self.program.modules.modules[self.program.adts[adt].module];
+            if self.program.lost[module.library].may_have(name.name) {
+                return;
+            }
+        }
         let message = format!("{} has no {what} `{}`", self.describe(ty), self.names.get(name.name));
         let mut error = Diagnostic::error(Code::E0311, name.span, message);
         error.help = help;
@@ -85,8 +92,17 @@ impl Checker<'_> {
 
     /// Explains how to call a function that isn't a method.
     fn how_to_call(&self, function: FnId) -> String {
-        let name = self.program.function_name(&self.program.fns[function], self.names);
-        format!("it has no `self`: call it with `{name}()`")
+        let function = &self.program.fns[function];
+        let owner = self.program.name_in(
+            self.body.module,
+            function.owner.expect("it was found in a type"),
+            self.names,
+        );
+        let written = format!("{}::{}()", owner.name, self.names.get(function.name.name));
+        match owner.missing_use {
+            None => format!("it has no `self`: call it with `{written}`"),
+            Some(_) => format!("it has no `self`: {}", owner.how_to_write(&written)),
+        }
     }
 
     fn similar_member(&mut self, ty: TypeId, name: Ident, after: Separator) -> Option<String> {
@@ -99,7 +115,7 @@ impl Checker<'_> {
                 let meant = self.suggester.closest(written, known)?;
                 let definition = self.infer.types.adt(adt);
                 if after == Separator::Colons && definition.kind == AdtKind::Enum {
-                    return Some(format!("did you mean `{}::{meant}`?", names.get(definition.name.name)));
+                    return Some(self.program.name_in(self.body.module, adt, names).did_you_mean(meant));
                 }
                 Some(meant)
             }
@@ -130,4 +146,13 @@ fn numbered_fields(count: usize) -> Option<String> {
 pub fn not_for_c(name: &str, ty: Type, at: Span) -> Diagnostic {
     Diagnostic::error(Code::E0318, at, format!("a C function can't take or return `{name}`"))
         .help(instead_in_c(ty))
+}
+
+/// Reports a C function that another module declares with different types.
+pub fn declared_differently(names: &Interner, function: Ident, other: Span) -> Diagnostic {
+    let message = format!("the C function `{}` is declared with different types", names.get(function.name));
+    Diagnostic::error(Code::E0322, function.span, message)
+        .label("this differs from another declaration")
+        .also(other, "the other one is here")
+        .help("use the same types in both; only what a pointer points to can differ")
 }

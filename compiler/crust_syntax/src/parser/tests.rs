@@ -532,14 +532,17 @@ fn misplaced_and_borrowed_receivers_are_explained() {
 
 #[test]
 fn a_parameter_with_mut_is_explained() {
-    let (keyword, method) =
-        ("`mut` is a keyword; use another name", "write `self`, `*self` or `*const self`, without a type");
+    let method = "write `self`, `*self` or `*const self`, without a type";
     let change = "leave out the `mut`; to change `a`, write `let mut a = a;` in the function";
+    let missing = "leave out the `mut`, and give the parameter a name";
     for (source, want, tree) in [
         ("fn f(mut a: i32, b: i32) { }", change, "(a i32) (b i32)"),
         ("fn f(mut _: i32, b: i32) { }", "leave out the `mut`", "(_ i32) (b i32)"),
-        ("fn f(mut: i32, b: i32) { }", keyword, "(b i32)"),
-        ("fn f(b: i32, mut) { }", keyword, "(b i32)"),
+        ("fn f(mut: i32, b: i32) { }", missing, "(b i32)"),
+        ("fn f(b: i32, mut) { }", missing, "(b i32)"),
+        ("fn f(mut mut a: i32, b: i32) { }", change, "(a i32) (b i32)"),
+        ("fn f(mut fn: i32, b: i32) { }", "`fn` is a keyword; use another name", "(b i32)"),
+        ("fn f(mut (a, c): i32, b: i32) { }", "leave out the `mut`", "(b i32)"),
         ("fn f(b: i32, match) { }", "`match` is a keyword; use another name", "(b i32)"),
         ("impl P { fn f(mut self: *P, b: i32) { } }", method, "(b i32)"),
     ] {

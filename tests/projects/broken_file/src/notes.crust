@@ -1,3 +1,10 @@
+use numbers::Total;
+
+impl Total {
+    pub fn new(number: i32) -> Total { Total }
+    pub fn print(self) { }
+}
+
 pub fn first(number: i32) { }
 
 // grÃ¼n: grün

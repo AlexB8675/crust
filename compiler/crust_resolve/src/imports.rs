@@ -7,7 +7,9 @@ use crust_diagnostics::{Code, Diagnostic, Diagnostics};
 use crust_source::{IdVec, Ident, Symbol};
 use crust_syntax::ast::UseTree;
 
-use crate::items::{Definitions, Entry, Target};
+use rustc_hash::FxHashSet;
+
+use crate::items::{Definition, Definitions, Entry, Target};
 use crate::visibility::private;
 use crate::{ModuleId, Resolution, Suggester};
 
@@ -48,6 +50,8 @@ enum State {
 #[derive(Default)]
 pub(crate) struct Imports {
     steps: IdVec<StepId, Step>,
+    /// Those with a mistake that was reported.
+    failed: FxHashSet<StepId>,
     suggester: Suggester,
 }
 
@@ -57,6 +61,8 @@ enum Found {
     /// Another `use`, which has to be followed first.
     Import(StepId),
     Nothing,
+    /// Something that can't be used here, which was reported.
+    Reported,
 }
 
 impl Imports {
@@ -100,6 +106,11 @@ impl Imports {
         }
     }
 
+    /// Whether a step has a mistake, which was reported.
+    pub fn has_failed(&self, step: StepId) -> bool {
+        self.failed.contains(&step)
+    }
+
     pub fn follow_all(&mut self, known: &Definitions, out: &mut Diagnostics) {
         for step in self.steps.ids() {
             if let State::New = self.steps[step].state {
@@ -118,6 +129,10 @@ impl Imports {
                 Found::Target(target) => target,
                 Found::Nothing => {
                     self.not_found(step, known, out);
+                    Target::ERROR
+                }
+                Found::Reported => {
+                    self.failed.insert(step);
                     Target::ERROR
                 }
                 Found::Import(needed) => match self.steps[needed].state {
@@ -157,10 +172,9 @@ impl Imports {
             },
             Resolution::Adt(adt) if let Some(member) = known.members.get(&(adt, name.name)) => {
                 let resolution = Resolution::Variant(adt, member.index);
-                let defined = Some(member.defined);
+                let defined = Some(Definition { module: known.adts[adt].module, name: member.name });
                 let target = Target { resolution, what: "variant", is_pub: known.adts[adt].is_pub, defined };
-                self.check_passed_on(step, target, known, out);
-                Found::Target(target)
+                self.passed_on(step, target, known, out)
             }
             _ => Found::Nothing,
         }
@@ -187,8 +201,7 @@ impl Imports {
         let Step { module, name, .. } = self.steps[step];
         let contents = &known.contents[owner];
         let Some(entry) = contents.entries.get(&name.name) else {
-            let is_reported = contents.is_incomplete || contents.has_broken_use;
-            return if is_reported { Found::Target(Target::ERROR) } else { Found::Nothing };
+            return if contents.may_have(name.name) { Found::Target(Target::ERROR) } else { Found::Nothing };
         };
         if entry.is_clash {
             return Found::Target(Target::ERROR);
@@ -202,28 +215,32 @@ impl Imports {
             },
             None => entry.target,
         };
-        if target.resolution != Resolution::Error {
-            if known.tree.can_use(module, owner, entry.is_pub) {
-                self.check_passed_on(step, target, known, out);
-            } else {
-                out.push(private_entry(known, name, entry, target));
-            }
+        if target.resolution == Resolution::Error {
+            return Found::Target(target);
         }
-        Found::Target(target)
+        if !known.tree.can_use(module, owner, entry.is_pub) {
+            out.push(private_entry(known, module, name, entry, target));
+            return Found::Reported;
+        }
+        self.passed_on(step, target, known, out)
     }
 
-    /// Reports a `pub use` of something that isn't `pub` itself.
-    fn check_passed_on(&self, step: StepId, target: Target, known: &Definitions, out: &mut Diagnostics) {
+    /// What a step gives that leads to `target`. A `pub use` of something that isn't `pub` itself is an error.
+    fn passed_on(&self, step: StepId, target: Target, known: &Definitions, out: &mut Diagnostics) -> Found {
         let Step { name, import, .. } = self.steps[step];
         if target.is_pub || !import.is_some_and(|import| import.is_pub) {
-            return;
+            return Found::Target(target);
         }
         let (what, name, defined) = match target.resolution {
             Resolution::Variant(adt, _) => ("enum", known.adts[adt].name.name, known.adts[adt].name.span),
-            _ => (target.what, name.name, target.defined.expect("modules are never private")),
+            _ => {
+                let defined = target.defined.expect("modules are never private");
+                (target.what, name.name, defined.name.span)
+            }
         };
         let error = private(what, known.names.get(name), self.steps[step].name.span, defined);
         out.push(error.label("`pub use` needs something that is `pub` itself"));
+        Found::Reported
     }
 
     /// Reports a circle of `use` lines. If there is only one, it leads to itself, so that nothing is found.
@@ -245,6 +262,7 @@ impl Imports {
     }
 
     fn not_found(&mut self, step: StepId, known: &Definitions, out: &mut Diagnostics) {
+        self.failed.insert(step);
         let Step { module, before, name, .. } = self.steps[step];
         let names = known.names;
         let shown = names.get(name.name);
@@ -310,20 +328,28 @@ impl Imports {
     }
 }
 
-fn did_you_mean(meant: Option<&str>) -> Option<String> {
+pub(crate) fn did_you_mean(meant: Option<&str>) -> Option<String> {
     meant.map(|meant| format!("did you mean `{meant}`?"))
 }
 
-/// The error for a name in another module that can't be used. `entry` is what that module has under this name.
-pub(crate) fn private_entry(known: &Definitions, name: Ident, entry: &Entry, target: Target) -> Diagnostic {
+/// The error for a name that `module` can't use, because it is private in another one. `entry` is what that one has under
+/// this name, and `target` what it leads to.
+pub(crate) fn private_entry(
+    known: &Definitions,
+    module: ModuleId,
+    name: Ident,
+    entry: &Entry,
+    target: Target,
+) -> Diagnostic {
     let shown = known.names.get(name.name);
     if entry.import.is_none() {
         return private(target.what, shown, name.span, entry.name.span);
     }
-    Diagnostic::error(Code::E0207, name.span, format!("the name `{shown}` is private"))
+    let mut error = Diagnostic::error(Code::E0207, name.span, format!("the name `{shown}` is private"))
         .label("can't be used here")
-        .also(entry.name.span, "brought in here without `pub`")
-        .help("bring it in from the module that defines it")
+        .also(entry.name.span, "brought in here without `pub`");
+    error.help = known.path_of(module, target).map(|path| format!("write `use {path};`"));
+    error
 }
 
 /// The modules below `owner` and the items in it that code in `module` can use. Those that a `use` brings in only

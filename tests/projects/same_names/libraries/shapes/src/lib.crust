@@ -1,0 +1,8 @@
+// This is the library `size`, which the program doesn't know.
+use size::Size;
+
+extern "C" {
+    fn abs(number: i32) -> i32;
+}
+
+pub fn smallest(width: i32) -> Size { Size { width: abs(width) } }

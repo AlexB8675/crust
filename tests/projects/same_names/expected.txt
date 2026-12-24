@@ -1,0 +1,26 @@
+exit code: 1
+
+output:
+
+errors:
+error[E0300]: expected `size::Size`, found `shapes::size::Size`
+  --> src/main.crust:10:22
+   |
+10 |     let size: Size = shapes::smallest(-4);
+   |               ---- expected `size::Size` because of this
+   |                      ^^^^^^^^^^^^^^^^^^^^ this is `shapes::size::Size`
+
+error[E0322]: the C function `abs` is declared with different types
+ --> libraries/shapes/src/lib.crust:5:8
+  |
+5 |     fn abs(number: i32) -> i32;
+  |        ^^^ this differs from another declaration
+  |
+ ::: src/main.crust:6:8
+  |
+6 |     fn abs(number: u8) -> i32;
+  |        --- the other one is here
+  |
+  = help: use the same types in both; only what a pointer points to can differ
+
+2 errors

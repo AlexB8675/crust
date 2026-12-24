@@ -42,7 +42,7 @@ fn no_main() {
         &["error[E0205]: this program has no `main` function", "1 error"],
     );
     assert_fails(&["check", path(&file), "--dump=llvm-ir"], 1, &["E0205"]);
-    fs::write(&file, "extern \"C\" { fn main(); }").unwrap();
+    fs::write(&file, "impl P { fn main() { } } struct P;").unwrap();
     assert_fails(&["run", path(&file)], 1, &["E0205"]);
     assert!(!file.with_file_name("build").exists());
 }

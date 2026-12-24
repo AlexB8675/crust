@@ -1,5 +1,7 @@
 use notes::Unknown;
 
+pub struct Total;
+
 pub fn double(number: i32) -> i32 { number * true }
 
 fn unknown(value: Unknown) { value.what(); }

@@ -40,6 +40,8 @@ expressions, patterns, types, `use` lines and recovery.
 - A text or a character that isn't valid is reported once, and what follows it is read normally.
 - A function whose parameters or return type have a syntax error is marked `signature_is_broken`, because
   its parameter list may be incomplete.
+- `File::lost` has the names in all parts of a file that were skipped where items are expected. Name resolution and
+  the type checker don't report that something with one of these names is missing.
 
 ## Algorithms
 

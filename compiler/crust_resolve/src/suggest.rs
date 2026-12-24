@@ -38,7 +38,7 @@ impl Suggester {
         let mut best: Option<(usize, &str)> = None;
         for candidate in candidates {
             let longer = wanted.len().max(candidate.len());
-            let limit = longer.div_ceil(3);
+            let limit = (longer / 3).max(1);
             let is_compared = longer <= LONGEST && wanted.len().abs_diff(candidate.len()) <= limit;
             let work = if is_compared { wanted.len() * candidate.len() } else { 1 };
             // Half a search could miss the best name, so it has no result.
@@ -109,6 +109,7 @@ mod tests {
         assert_eq!(closest("rat", &["elephant"]), None);
         assert_eq!(closest("gte", &["late", "get"]), Some("get"), "swapped letters are one mistake");
         assert_eq!(closest("x", &["y"]), None, "names with nothing in common are never close");
+        assert_eq!(closest("foo", &["bool"]), None, "half of it would have to change");
     }
 
     #[test]

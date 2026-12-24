@@ -24,6 +24,7 @@ impl Parser<'_> {
     pub(super) fn items(&mut self) -> Vec<Item> {
         let mut items = Vec::new();
         while !self.at(TokenKind::Eof) {
+            let first = self.position;
             let start = self.peek().span;
             let item = match self.after_pub() {
                 TokenKind::Fn => self.function(Container::File).map(Item::Fn),
@@ -43,6 +44,7 @@ impl Parser<'_> {
             };
             items.push(item.unwrap_or_else(|| {
                 self.skip_to_item();
+                self.lose(first);
                 Item::Error(self.span_from(start))
             }));
         }
@@ -137,7 +139,7 @@ impl Parser<'_> {
         let errors_before = self.recovery.count;
         let mut value = self.expression();
         if !std::mem::replace(&mut self.recovery.gave_up, gave_up) {
-            self.end_statement();
+            self.end_item(body.is_none());
         }
         self.recovery.body = body;
         if self.recovery.count > errors_before {
@@ -185,12 +187,17 @@ impl Parser<'_> {
         if !self.block_keyword(TokenKind::Impl) {
             return None;
         }
+        let (first, errors_before) = (self.position, self.recovery.count);
         let ty = self.ty();
         if !self.at(TokenKind::LeftBrace) {
             self.unexpected("`{`");
             self.skip_to_brace();
         }
+        let has_type = self.recovery.count == errors_before;
         let fns = self.functions(Container::Impl);
+        if !has_type {
+            self.lose(first);
+        }
         Some(ImplItem { ty, fns, span: self.span_from(start) })
     }
 
@@ -206,7 +213,10 @@ impl Parser<'_> {
             match self.peek().kind {
                 TokenKind::Fn | TokenKind::Pub => match self.function(container) {
                     Some(function) => fns.push(function),
-                    None => self.skip_statement(),
+                    None => {
+                        self.skip_statement();
+                        self.lose(start);
+                    }
                 },
                 TokenKind::RightBrace | TokenKind::Eof => break,
                 _ if self.partner(open).is_none() => break,
@@ -217,6 +227,7 @@ impl Parser<'_> {
                     // `skip_statement` stays at a `let` that starts a line.
                     self.skip_token();
                     self.skip_statement();
+                    self.lose(start);
                 }
             }
             debug_assert!(self.position > start, "the parser is stuck at token {start}");
@@ -238,7 +249,7 @@ impl Parser<'_> {
         let errors_before = self.recovery.count;
         let (shape, fields) = self.fields(false);
         if shape != Shape::Named {
-            self.end_statement();
+            self.end_item(true);
         }
         let is_broken = self.recovery.count > errors_before;
         let span = self.span_from(start);
@@ -475,16 +486,14 @@ impl Parser<'_> {
     /// Reads a parameter, or returns `None` when its name is a keyword.
     fn param(&mut self) -> Option<Param> {
         let id = self.node();
-        if self.at(TokenKind::Mut) {
-            self.mut_before_name();
-        }
+        self.mut_before_name();
         if self.at(TokenKind::SelfValue) {
             let help = "write `self`, `*self` or `*const self`, without a type";
             self.unexpected_with_help("a parameter name", Some(help));
         }
         let name = self.name_or_underscore("a parameter name");
         if name.is_none() {
-            self.advance();
+            self.skip_token();
             if !self.at(TokenKind::Colon) {
                 self.mark_as_reported();
             }
@@ -494,26 +503,39 @@ impl Parser<'_> {
         name.map(|name| Param { id, name, ty, alias })
     }
 
-    /// Skips and reports the `mut` in front of the name of a parameter. If nothing like a name follows, it was probably
-    /// meant as one itself.
+    /// Skips and reports a `mut` in front of the name of a parameter.
     fn mut_before_name(&mut self) {
-        let help = match self.tokens[self.position + 1].kind {
+        // One of them is enough to report.
+        while self.at(TokenKind::Mut) && self.tokens[self.position + 1].kind == TokenKind::Mut {
+            self.advance();
+        }
+        if !self.at(TokenKind::Mut) {
+            return;
+        }
+        let next = self.tokens[self.position + 1].kind;
+        let help = match next {
             TokenKind::Ident(name) => {
                 let name = self.names.get(name);
                 format!(
                     "leave out the `mut`; to change `{name}`, write `let mut {name} = {name};` in the function"
                 )
             }
-            TokenKind::Underscore => "leave out the `mut`".into(),
-            // What is wrong with the `self` is reported there.
-            TokenKind::SelfValue => {
+            TokenKind::Underscore | TokenKind::LeftParen => "leave out the `mut`".into(),
+            // What is wrong with a `self` or a keyword is reported there.
+            _ if next.keyword().is_some() => {
                 self.advance();
                 return;
             }
-            _ => return,
+            _ => {
+                let help = "leave out the `mut`, and give the parameter a name";
+                return self.unexpected_with_help("a parameter name", Some(help));
+            }
         };
         self.unexpected_with_help("a parameter name", Some(&help));
         self.advance();
+        if self.at(TokenKind::LeftParen) {
+            self.mark_as_reported();
+        }
     }
 
     /// Reads items separated by commas, up to the partner of the bracket at `open`.

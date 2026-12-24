@@ -1,0 +1,12 @@
+use shapes;
+use size::Size;
+
+// The function of C that a library declares too.
+extern "C" {
+    fn abs(number: u8) -> i32;
+}
+
+fn main() -> i32 {
+    let size: Size = shapes::smallest(-4);
+    size.width + abs(3)
+}

@@ -225,6 +225,46 @@ fn a_mistake_in_one_module_is_not_repeated_in_others() {
         (vec![("main", "use a::f; fn g() { f(1); }"), ("a", "pub fn f(a i32) { }")], vec![E0100]),
         (vec![("main", "use a::*; fn g(p: P) { f(1); M::new(); N }")], vec![E0100]),
         (vec![("main", "use a::S; fn g(p: S) { S::new(); }"), ("a", "pub struct S { pub x }")], vec![E0100]),
+        // What follows a path belongs to it.
+        (vec![("main", "use a/f; fn g() { f(); }"), ("a", "pub fn f() { }")], vec![E0100]),
+        (vec![("main", "use a:f; fn g() { f(); }"), ("a", "pub fn f() { }")], vec![E0100]),
+        (vec![("main", "use a: :f; fn g() { f(); }"), ("a", "pub fn f() { }")], vec![E0100]),
+        (
+            vec![("main", "use a::f, a::h; fn g() { h(); }"), ("a", "pub fn f() { } pub fn h() { }")],
+            vec![E0100],
+        ),
+        (vec![("main", "use a::f as h as i; fn g() { i(); }"), ("a", "pub fn f() { }")], vec![E0100]),
+        (vec![("main", "use a::{f}}; fn g() { f(); }"), ("a", "pub fn f() { }")], vec![E0100]),
+        (vec![("main", "use a::f}; fn g() { f(); }"), ("a", "pub fn f() { }")], vec![E0100]),
+        (vec![("main", "use a::\nfn g() { }"), ("a", "")], vec![E0100]),
+        // Something with the name of a module.
+        (vec![("main", "fn a() { } fn g() { a(); a(); }"), ("a", "")], vec![E0201]),
+        (vec![("main", "use a::a; fn g() { a(); }"), ("a", "pub fn a() { }")], vec![E0201]),
+        // Something private.
+        (
+            vec![
+                ("main", "pub use c::f; fn g() { f(); }"),
+                ("a", "fn f() { }"),
+                ("b", "pub use a::f;"),
+                ("c", "pub use b::f;"),
+            ],
+            vec![E0207],
+        ),
+        (
+            vec![
+                ("main", "fn f() { }"),
+                ("a", "pub use f; fn g() { f(); }"),
+                ("b", "pub use a::f; fn g() { f(); }"),
+            ],
+            vec![E0207],
+        ),
+        (vec![("main", "pub use a::E::A;"), ("a", "enum E { A }")], vec![E0207]),
+        (vec![("main", "use a::E::Nope;"), ("a", "enum E { Nopes }")], vec![E0207]),
+        (vec![("main", "use a; fn g() { let x: a::f = 1; }"), ("a", "fn f() { }")], vec![E0207]),
+        (vec![("main", "use a; fn g() { a::E::A; a::E::B; }"), ("a", "enum E { A }")], vec![E0207]),
+        // A `use` that leads nowhere can't define something twice.
+        (vec![("main", "fn g() { } use a::g;"), ("a", "")], vec![E0208]),
+        (vec![("main", "use a; fn g() { b::x(); b::x(); }"), ("a", "")], vec![E0200]),
     ] {
         assert_eq!(codes(&files), want, "{files:?}");
     }
@@ -261,6 +301,26 @@ fn libraries_see_only_what_they_use() {
     assert_eq!(build("", "use app::util;"), [E0208]);
     assert_eq!(build("use json::T; fn f(t: T) { }", "pub use text::T;"), []);
     assert_eq!(build("fn f() { json::parse(); }", json), [E0200]);
+}
+
+#[test]
+fn the_path_of_a_module_shows_how_to_get_there() {
+    let mut project = Project::new();
+    let app = project.library("app", &[("main", ""), ("util", "")]);
+    let json = project.library("json", &[("lib", "")]);
+    let util = project.library("util", &[("lib", ""), ("text", "")]);
+    let listed = Span::new(FileId::from_index(0), 0, 0);
+    project.tree.libraries[app].uses = vec![(json, listed)];
+    project.tree.libraries[json].uses = vec![(util, listed)];
+    let (tree, names) = (&project.tree, &project.names);
+    let path = |from, module| tree.path_from(from, module, "S", names);
+    let own = tree.modules[tree.libraries[app].root].children[0];
+    assert_eq!(path(app, own), "util::S");
+    // The program can't use this library, whose name means something else there.
+    assert_eq!(path(app, tree.libraries[util].root), "json::util::S");
+    assert_eq!(path(app, tree.modules[tree.libraries[util].root].children[0]), "json::util::text::S");
+    assert_eq!(path(json, tree.libraries[util].root), "util::S");
+    assert_eq!(path(app, tree.libraries[json].root), "json::S");
 }
 
 #[test]
@@ -303,7 +363,7 @@ fn errors_say_what_to_do() {
     let files = |main| {
         [
             ("main", main),
-            ("shapes", "pub fn area() { } fn hidden() { } pub struct Circle;"),
+            ("shapes", "pub fn area() { } fn hidden() { } pub struct Circle; pub enum Color { Red }"),
             ("shapes/round", ""),
         ]
     };
@@ -344,6 +404,9 @@ fn errors_say_what_to_do() {
         ("use shapes; fn f() { shapes; }", E0200, "expected a value, found the module `shapes`", ""),
         ("use shapes; fn f(c: shapes) { }", E0202, "expected a type, found the module `shapes`", ""),
         ("use shapes::hidden;", E0207, "the function `hidden` is private", ""),
+        ("use shapes; fn f() { shpes::area(); }", E0200, "unknown name `shpes`", "did you mean `shapes`?"),
+        ("fn f() { Red; }", E0200, "unknown name `Red`", "add `use shapes::Color;`, and write `Color::Red`"),
+        ("use shapes::Color as C; fn f() { Red; }", E0200, "unknown name `Red`", "did you mean `C::Red`?"),
         (
             "fn shapes() { }",
             E0201,
@@ -451,4 +514,54 @@ fn items_know_their_module() {
     let single = ModuleTree::single_file(crust_source::Id::from_index(0));
     let root = single.libraries[LibraryId::PROGRAM].root;
     assert_eq!(single.full_path(root, "x", &project.names), "x");
+}
+
+#[test]
+fn the_nearest_module_is_suggested() {
+    let files =
+        |z| [("main", ""), ("a", ""), ("a/y", ""), ("z", z), ("z/y", ""), ("z/x", "fn f() { y::f(); }")];
+    let help =
+        |z| project(&files(z)).errors().iter().map(|error| error.help.clone().unwrap()).collect::<Vec<_>>();
+    assert_eq!(help(""), ["add `use z::y;`"]);
+    assert_eq!(help("fn f() { y::f(); }"), ["add `use z::y;`"; 2]);
+}
+
+#[test]
+fn a_private_name_that_was_brought_in() {
+    // `a::inner` can use `f`, but only `a` and the modules in it can.
+    let files = |f| [("main", "use a::inner::f;"), ("a", f), ("a/inner", "use a::f;")];
+    let (code, text, help) = message(&files("pub fn f() { }"));
+    assert_eq!((code, &text[..], &help[..]), (E0207, "the name `f` is private", "write `use a::f;`"));
+    let (code, text, help) = message(&files("fn f() { }"));
+    assert_eq!((code, &text[..], &help[..]), (E0207, "the name `f` is private", ""));
+}
+
+#[test]
+fn a_use_can_bring_in_where_the_program_starts() {
+    for (main, name) in [
+        ("use a::main;", Some("main")),
+        ("use a::run as main;", Some("run")),
+        ("use a; use a::run;", None),
+        ("use a::Main as main;", None),
+    ] {
+        let a = "pub fn main() { } pub fn run() { } pub struct Main;";
+        let mut project = project(&[("main", main), ("a", a)]);
+        let resolutions = project.resolve();
+        let found = resolutions.main.map(|main| project.names.get(resolutions.fns[main].name));
+        assert_eq!(found, name, "{main}");
+    }
+}
+
+#[test]
+fn only_the_program_has_the_c_function_main() {
+    let foreign = "extern \"C\" { fn main() -> i32; } pub fn f() { main(); }";
+    for files in [
+        [("main", "fn main() { }"), ("a", foreign)],
+        [("main", foreign), ("a", "")],
+        [("main", "extern \"C\" { fn main(); } fn main() { }"), ("a", "")],
+        [("main", "fn main() { } extern \"C\" { fn main(); }"), ("a", "")],
+    ] {
+        let (code, text, _) = message(&files);
+        assert_eq!((code, &text[..]), (E0201, "the C function `main` is where the program starts"));
+    }
 }

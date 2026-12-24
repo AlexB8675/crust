@@ -5,7 +5,7 @@
 
 use std::fmt::Write;
 
-use crust_resolve::{AdtId, LibraryId, ModuleId, PrimitiveType};
+use crust_resolve::{AdtId, AdtName, LibraryId, ModuleId, PrimitiveType};
 use crust_source::{Id, Ident, Interner, Symbol};
 use rustc_hash::FxHashMap;
 
@@ -115,6 +115,13 @@ impl Program {
         let module = owner.map_or(function.module, |owner| owner.module);
         let name = owner.map_or(name.into(), |owner| format!("{}::{name}", names.get(owner.name.name)));
         self.modules.full_path(module, &name, names)
+    }
+
+    /// How code in `module` can write a struct or an enum.
+    pub fn name_in(&self, module: ModuleId, adt: AdtId, names: &Interner) -> AdtName {
+        let known = self.adt_names[module].get(&adt).copied();
+        let adt = &self.adts[adt];
+        AdtName::new(&self.modules, names, module, known, (adt.module, adt.name.name))
     }
 
     /// The path of a struct or an enum.

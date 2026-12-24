@@ -9,7 +9,7 @@ basic forms. It is still a tree and still close to the source, which suits type 
 
 | Type | What it is |
 |---|---|
-| `Program` | Every function, struct, enum, constant and global variable of all modules, indexed by its id, and which function is `main`. It also has the tree of modules. |
+| `Program` | Every function, struct, enum, constant and global variable of all modules, indexed by its id, and which function is `main`. It also has the tree of modules, the names of types in each module, and what couldn't be read, for the messages of the type checker. |
 | `Global` | A constant or a global variable, with its type and a `Body` for its value. |
 | `Length`, `LengthId` | The length of an array: a number that is written out, or the number of a `Body` in `Program::lengths` that calculates it. |
 | `Adt`, `Variant`, `Field` | A struct or an enum. A struct has one variant, which has the fields. |

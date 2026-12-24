@@ -9,7 +9,7 @@ use crate::check::Checker;
 use crate::coverage::{Coverage, Missing};
 use crate::infer::Look;
 use crate::patterns::{Matched, Pattern, PatternKind};
-use crate::types::{Type, TypeId, TypeStore};
+use crate::types::{Type, TypeId};
 
 impl Checker<'_> {
     pub fn pattern_mismatch(&mut self, span: Span, found: TypeId, matched: Matched) {
@@ -68,11 +68,12 @@ impl Checker<'_> {
 
     /// Reports a new variable that has the name of a variant.
     pub fn variant_as_variable(&mut self, adt: AdtId, name: Ident) {
-        let (ty, name_text) = (self.infer.types.adt(adt).name, self.names.get(name.name));
-        let variant = format!("{}::{name_text}", self.names.get(ty.name));
+        let owner = self.program.name_in(self.body.module, adt, self.names);
+        let name_text = self.names.get(name.name);
+        let variant = format!("{}::{name_text}", owner.name);
         let message = format!("`{name_text}` is a new variable here, not the variant `{variant}`");
         let error = Diagnostic::error(Code::E0320, name.span, message).label("this fits every value");
-        self.out.push(error.help(format!("write `{variant}`")));
+        self.out.push(error.help(owner.how_to_write(&variant)));
     }
 
     /// Reports an arm with a condition that would have to be tried too often.

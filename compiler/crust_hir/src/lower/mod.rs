@@ -70,7 +70,8 @@ pub fn lower(
     let types = merger.refs;
     let types = adts.refs.into_iter().chain(types).collect();
     let (modules, fns, main) = (tree.clone(), fns.into_iter().collect(), resolutions.main);
-    Program { modules, fns, adts: adts.all, consts, statics, lengths, types, main }
+    let (adt_names, lost) = (resolutions.adt_names.clone(), resolutions.lost.clone());
+    Program { modules, fns, adts: adts.all, consts, statics, lengths, types, main, adt_names, lost }
 }
 
 /// What lowering each function and each constant needs. Nothing in it changes, so that they don't depend on each other.
@@ -270,12 +271,12 @@ impl<'p> Lowerer<'_, 'p> {
                 self.misplaced_range([from, to].into_iter().flatten().map(|end| &**end), expr.span)
             }
             ast::ExprKind::StructLiteral { path, fields } => {
-                let variant = self.variant(expr.id, path.name, "value");
-                self.struct_literal(variant, path.name.span, fields, expr.span)
+                let variant = self.variant(expr.id, path, "value");
+                self.struct_literal(variant, path, fields, expr.span)
             }
             ast::ExprKind::Call { callee, args } => match &callee.kind {
-                ast::ExprKind::Path(_) if let Some(variant) = self.known_variant(callee.id) => {
-                    self.tuple_struct(variant, callee, args)
+                ast::ExprKind::Path(path) if let Some(variant) = self.known_variant(callee.id) => {
+                    self.tuple_struct(variant, path, args)
                 }
                 _ => ExprKind::Call { callee: self.expr(callee), args: self.exprs(args) },
             },
@@ -371,7 +372,7 @@ impl<'p> Lowerer<'_, 'p> {
 
     fn path(&mut self, node: NodeId, path: &'p ast::Path, span: Span) -> ExprKind {
         if let Some(variant) = self.known_variant(node) {
-            return self.variant_alone(variant, span);
+            return self.variant_alone(variant, path, span);
         }
         let member = |ty| ExprKind::TypeMember { ty, name: path.name };
         let Some(resolution) = self.types.resolution(node) else {
@@ -396,7 +397,7 @@ impl<'p> Lowerer<'_, 'p> {
             Resolution::Static(id) => ExprKind::Static(id),
             Resolution::Fn(id) => ExprKind::Fn(id),
             Resolution::Adt(id) => {
-                self.enum_alone(id, "value", span);
+                self.enum_alone(id, path, "value");
                 ExprKind::Error
             }
             Resolution::Variant(..) | Resolution::Module(_) => unreachable!("it can't get here"),

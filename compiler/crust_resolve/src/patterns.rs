@@ -156,11 +156,11 @@ impl Resolver<'_> {
 
     /// Reports a new variable that has the name of a variant.
     fn variant_as_variable(&mut self, name: Ident) {
-        let owner =
-            self.owner_of_variant(name.name).map(|owner| self.enum_path(owner)).expect("it was found");
+        let owner = self.owner_of_variant(name.name).expect("it was found");
+        let owner = self.known.adt_name(self.module, owner);
         let shown = self.known.names.get(name.name);
         let message = format!("`{shown}` is a new variable here, not a variant");
         let error = Diagnostic::error(Code::E0320, name.span, message).label("this fits every value");
-        self.out.push(error.help(format!("write `{owner}::{shown}`")));
+        self.out.push(error.help(owner.how_to_write(&format!("{}::{shown}", owner.name))));
     }
 }

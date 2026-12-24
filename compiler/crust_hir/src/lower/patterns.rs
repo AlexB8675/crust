@@ -33,7 +33,8 @@ impl<'p> Lowerer<'_, 'p> {
             ast::PatternKind::Bind { id, mutable, name } => match self.types.resolution(*id) {
                 Some(Resolution::Const(id)) => PatternKind::Literal(self.push(ExprKind::Const(id), span)),
                 Some(Resolution::Adt(_) | Resolution::Variant(..)) => {
-                    self.unit_pattern(self.known_variant(*id), span)
+                    let path = ast::Path { prefix: Vec::new(), name: *name };
+                    self.unit_pattern(self.known_variant(*id), &path, span)
                 }
                 // An alternative before this one has the same variable.
                 Some(Resolution::Local(first)) => match self.local_ids.get(&first) {
@@ -59,8 +60,8 @@ impl<'p> Lowerer<'_, 'p> {
                 if let Some(Resolution::Const(id)) = self.types.resolution(*id) {
                     PatternKind::Literal(self.push(ExprKind::Const(id), span))
                 } else {
-                    let variant = self.variant(*id, path.name, "pattern");
-                    self.unit_pattern(variant, span)
+                    let variant = self.variant(*id, path, "pattern");
+                    self.unit_pattern(variant, path, span)
                 }
             }
             ast::PatternKind::TupleStruct { id, path, fields } => {
@@ -116,13 +117,13 @@ impl<'p> Lowerer<'_, 'p> {
     }
 
     /// Lowers `V::Null`.
-    fn unit_pattern(&mut self, variant: Option<VariantId>, span: Span) -> PatternKind {
+    fn unit_pattern(&mut self, variant: Option<VariantId>, path: &ast::Path, span: Span) -> PatternKind {
         match variant {
             Some((adt, variant)) if self.adts.all[adt].variants[variant as usize].shape == Shape::Unit => {
                 PatternKind::Adt { adt, variant, fields: Vec::new() }
             }
             Some(variant) => {
-                self.wrong_shape(variant, span);
+                self.wrong_shape(variant, path, span);
                 PatternKind::Error(Vec::new())
             }
             None => PatternKind::Error(Vec::new()),
@@ -137,16 +138,16 @@ impl<'p> Lowerer<'_, 'p> {
         fields: &'p [ast::Pattern],
         span: Span,
     ) -> PatternKind {
-        let variant = self.variant(id, path.name, "pattern");
+        let variant = self.variant(id, path, "pattern");
         let fields = self.patterns(fields);
         let Some((adt, variant)) = variant else { return PatternKind::Error(fields) };
         let definition = &self.adts.all[adt].variants[variant as usize];
         if definition.shape != Shape::Tuple {
-            self.wrong_shape((adt, variant), span);
+            self.wrong_shape((adt, variant), path, span);
             return PatternKind::Error(fields);
         }
         if let Some(field) = self.private_field((adt, variant)) {
-            self.has_private_fields((adt, variant), field, span);
+            self.has_private_fields((adt, variant), field, span, "use the fields one by one, as in `a.0`");
             return PatternKind::Error(fields);
         }
         if fields.len() != definition.fields.len() {
@@ -164,12 +165,12 @@ impl<'p> Lowerer<'_, 'p> {
         fields: &'p [ast::FieldPattern],
         rest: bool,
     ) -> PatternKind {
-        let variant = self.variant(id, path.name, "pattern");
+        let variant = self.variant(id, path, "pattern");
         let patterns: Vec<_> = fields.iter().map(|field| self.pattern(&field.pattern)).collect();
         let Some((adt, variant)) = variant else { return PatternKind::Error(patterns) };
         let at = path.name.span;
         if self.adts.all[adt].variants[variant as usize].shape == Shape::Tuple {
-            self.wrong_shape((adt, variant), at);
+            self.wrong_shape((adt, variant), path, at);
             return PatternKind::Error(patterns);
         }
         let names = fields.iter().map(|field| field.name);
@@ -178,7 +179,8 @@ impl<'p> Lowerer<'_, 'p> {
                 PatternKind::Adt { adt, variant, fields: indexes.into_iter().zip(patterns).collect() }
             }
             Ok(_) if let Some(field) = self.private_field((adt, variant)) => {
-                self.has_private_fields((adt, variant), field, at);
+                let help = "write `..` at the end for the fields that can't be used here";
+                self.has_private_fields((adt, variant), field, at, help);
                 PatternKind::Error(patterns)
             }
             Ok((_, missing)) => {
@@ -189,9 +191,9 @@ impl<'p> Lowerer<'_, 'p> {
         }
     }
 
-    fn wrong_shape(&mut self, (adt, variant): VariantId, at: Span) {
+    fn wrong_shape(&mut self, (adt, variant): VariantId, path: &ast::Path, at: Span) {
         let name = self.adts.all[adt].variant_name(variant, self.names);
-        let help = self.how_to_write((adt, variant));
+        let help = self.how_to_write((adt, variant), path);
         let message = match self.adts.all[adt].variants[variant as usize].shape {
             Shape::Unit => format!("`{name}` has no fields"),
             Shape::Tuple => format!("the fields of `{name}` are in parentheses"),

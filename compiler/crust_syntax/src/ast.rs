@@ -2,7 +2,8 @@
 //!
 //! Where the source has a mistake, the tree has an `Error` node, and later stages stay quiet about it.
 
-use crust_source::{Ident, Span, Symbol};
+use crust_source::{Ident, Interner, Span, Symbol};
+use rustc_hash::FxHashSet;
 
 crust_source::define_id!(
     /// A number given to every expression, parameter and name in a pattern, so later stages can refer to it.
@@ -14,6 +15,28 @@ pub struct File {
     pub items: Vec<Item>,
     /// How many [`NodeId`]s the file uses.
     pub node_count: u32,
+    pub lost: Lost,
+}
+
+/// What may be missing in a syntax tree because a part of the file couldn't be read.
+#[derive(Clone, Debug, Default)]
+pub struct Lost {
+    /// The names in these parts, whatever they stand for.
+    pub names: FxHashSet<Symbol>,
+    /// Whether there was something without a name, so that anything may be missing.
+    pub anything: bool,
+}
+
+impl Lost {
+    /// Whether something with this name may have been lost, so that nobody should complain about it.
+    pub fn may_have(&self, name: Symbol) -> bool {
+        self.anything || self.names.contains(&name)
+    }
+
+    pub fn add(&mut self, other: &Self) {
+        self.names.extend(&other.names);
+        self.anything |= other.anything;
+    }
 }
 
 impl File {
@@ -331,6 +354,13 @@ pub struct Path {
 impl Path {
     pub fn span(&self) -> Span {
         self.prefix.first().map_or(self.name.span, |first| first.span.to(self.name.span))
+    }
+
+    /// The path as it is written.
+    pub fn text(&self, names: &Interner) -> String {
+        let all: Vec<&str> =
+            self.prefix.iter().chain([&self.name]).map(|name| names.get(name.name)).collect();
+        all.join("::")
     }
 }
 
