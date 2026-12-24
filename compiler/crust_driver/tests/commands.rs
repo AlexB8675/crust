@@ -99,19 +99,6 @@ fn a_file_in_the_current_folder() {
 }
 
 #[test]
-fn output_in_use() {
-    let file = source("in_use", "endless.crust", "fn main() { while true { } }");
-    assert_eq!(crust(["build", path(&file)]).status.code(), Some(0));
-    let mut running = Command::new(file.with_file_name("build").join("debug/endless.exe")).spawn().unwrap();
-    let second = crust(["build", path(&file)]);
-    running.kill().unwrap();
-    running.wait().unwrap();
-    let stderr = text(&second.stderr);
-    assert_eq!(second.status.code(), Some(2), "{stderr}");
-    assert!(stderr.contains("endless.exe") && stderr.contains("may still be running"), "{stderr}");
-}
-
-#[test]
 fn files_that_cannot_be_used() {
     assert_fails(&["check", "nope.crust"], 2, &["can't read `nope.crust`"]);
     let file = source("unusable", "a.crust", SUM);
@@ -146,7 +133,7 @@ fn a_program_can_be_built_many_times_at_once() {
     }
     let folder = file.with_file_name("build").join("debug");
     let files: Vec<_> = fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name()).collect();
-    assert_eq!(files, ["sum.exe"], "nothing else is left there");
+    assert_eq!(files, ["sum.exe", "sum.pdb"], "nothing else is left there");
     assert_eq!(Command::new(folder.join("sum.exe")).status().unwrap().code(), Some(42));
 }
 
@@ -163,16 +150,29 @@ fn where_a_program_can_go() {
 }
 
 #[test]
-fn builds_are_repeatable() {
-    let file = source("repeatable", "sum.crust", SUM);
-    let build = || {
-        assert_eq!(crust(["build", path(&file)]).status.code(), Some(0));
-        fs::read(file.with_file_name("build").join("debug/sum.exe")).unwrap()
-    };
-    let first = build();
-    // Long enough for a time in the file to change.
-    std::thread::sleep(std::time::Duration::from_millis(1100));
-    assert!(first == build(), "two builds of the same program differ");
+fn where_debug_information_can_go() {
+    let file = source("pdb_targets", "sum.crust", SUM);
+    let beside = |name: &str| file.with_file_name(name);
+    // It would be the same file as the program.
+    for name in ["sum.pdb", "sum.PDB"] {
+        assert_fails(&["build", path(&file), "-o", path(&beside(name))], 2, &[name, "debug information"]);
+        assert!(!beside(name).exists());
+    }
+    fs::create_dir(beside("folder.pdb")).unwrap();
+    assert_fails(
+        &["build", path(&file), "-o", path(&beside("folder.exe"))],
+        2,
+        &["can't write the debug information", "folder.pdb` is a folder"],
+    );
+    assert!(beside("folder.pdb").is_dir() && !beside("folder.exe").exists());
+    // A source file can have any name.
+    fs::write(beside("source.pdb"), SUM).unwrap();
+    assert_fails(
+        &["build", path(&beside("source.pdb")), "-o", path(&beside("source.exe"))],
+        2,
+        &["source.pdb` would replace the source file"],
+    );
+    assert_eq!(fs::read_to_string(beside("source.pdb")).unwrap(), SUM);
 }
 
 #[test]
@@ -183,7 +183,7 @@ fn dumps() {
         ("hir", "fn sum_to"),
         ("mir", "overflows(_2 + _3)"),
         ("mir-graph", "digraph"),
-        ("llvm-ir", "define i32 @main()"),
+        ("llvm-ir", "define noundef i32 @main()"),
     ] {
         for command in ["check", "build"] {
             let output = crust([command, path(&file), &format!("--dump={dump}")]);

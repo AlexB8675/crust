@@ -155,13 +155,3 @@ fn define_is_char_start(session: &Session, function: Function) {
     session.continue_in(end);
     session.return_value(session.int(session.int_type(1), 1, false));
 }
-
-/// Writes the C function `main`, where the program starts. It calls Crust's `main` and returns the exit code.
-pub fn define_main(session: &Session, crust_main: Function, returns_value: bool) {
-    let int = session.int_type(32);
-    let main = session.new_function("main", &[], int);
-    session.add_common_attributes(main);
-    session.continue_in(session.block(main, "start"));
-    let code = session.call(crust_main, &[]);
-    session.return_value(if returns_value { code } else { session.int(int, 0, true) });
-}

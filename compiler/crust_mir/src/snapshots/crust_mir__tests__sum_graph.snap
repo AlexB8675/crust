@@ -8,12 +8,12 @@ digraph program {
         label="sum_to";
         "sum_to.bb0" [label="bb0\l_2 = 0_i32;\l_3 = 1_i32;\lgoto -> bb1;\l"];
         "sum_to.bb0" -> "sum_to.bb1";
-        "sum_to.bb1" [label="bb1\l_4 = _3 <= _1;\lif _4 -> bb3 else bb2;\l"];
-        "sum_to.bb1" -> "sum_to.bb3" [label=yes];
-        "sum_to.bb1" -> "sum_to.bb2" [label=no];
-        "sum_to.bb2" [label="bb2\l_0 = _2;\lreturn;\l"];
-        "sum_to.bb3" [label="bb3\l_2 = _2 + _3;\l_3 = _3 + 1_i32;\lgoto -> bb1;\l"];
-        "sum_to.bb3" -> "sum_to.bb1";
+        "sum_to.bb1" [label="bb1\l_4 = _3 <= _1;\lif _4 -> bb2 else bb3;\l"];
+        "sum_to.bb1" -> "sum_to.bb2" [label=yes];
+        "sum_to.bb1" -> "sum_to.bb3" [label=no];
+        "sum_to.bb2" [label="bb2\l_2 = _2 + _3;\l_3 = _3 + 1_i32;\lgoto -> bb1;\l"];
+        "sum_to.bb2" -> "sum_to.bb1";
+        "sum_to.bb3" [label="bb3\l_0 = _2;\lreturn;\l"];
     }
     subgraph "cluster_main" {
         label="main";

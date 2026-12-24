@@ -15,8 +15,17 @@ crust_source::define_id!(
     pub struct BlockId
 );
 
+crust_source::define_id!(
+    /// A scope in a [`Body`]. The first one is the whole function.
+    pub struct ScopeId
+);
+
 impl Slot {
     pub const RETURN: Self = Self(0);
+}
+
+impl ScopeId {
+    pub const FUNCTION: Self = Self(0);
 }
 
 impl BlockId {
@@ -64,9 +73,22 @@ pub struct Function {
 pub struct Body {
     pub slots: IdVec<Slot, SlotDecl>,
     pub param_count: u32,
+    /// Where the names of variables mean something. Each one comes after the one around it.
+    pub scopes: IdVec<ScopeId, Scope>,
+    /// In the order of the source, so that the code of each scope is in one piece.
     pub blocks: IdVec<BlockId, Block>,
     /// The steps of all places. Use [`Body::steps`].
     pub projections: Vec<Projection>,
+}
+
+/// A part of the source where a debugger shows the same variables. Every `let` opens one that ends with the block
+/// around it, and so does every arm of a `match` with variables. So two variables with the same name are never in the
+/// same scope.
+pub struct Scope {
+    /// `None` for the whole function, which has the parameters.
+    pub parent: Option<ScopeId>,
+    /// Where it starts.
+    pub span: Span,
 }
 
 /// Memory that can be read, written or pointed to: a slot, or what some steps lead to from there.
@@ -136,6 +158,8 @@ pub struct SlotDecl {
     pub mutable: bool,
     /// Whether the source takes the address of it or a part of it. If not, only this function can change it.
     pub address_taken: bool,
+    /// Where its name means something. For a variable that the program never gets to, this is the whole function.
+    pub scope: ScopeId,
 }
 
 /// Steps that run one after the other, and what happens after them.
@@ -147,6 +171,7 @@ pub struct Block {
 pub struct Statement {
     pub kind: StatementKind,
     pub span: Span,
+    pub scope: ScopeId,
 }
 
 /// Only `Assign` and `SetVariant` do anything. The others mark what the source does to its variables, for the
@@ -167,6 +192,13 @@ pub enum StatementKind {
     Read(Slot),
     /// The source has just assigned to a variable. The first value in `let x = 1;` is not marked.
     Change(Slot),
+}
+
+impl StatementKind {
+    /// Whether this does something in the program that is built. The others are only for the checks in the MIR.
+    pub fn is_code(&self) -> bool {
+        matches!(self, StatementKind::Assign { .. } | StatementKind::SetVariant { .. })
+    }
 }
 
 /// A value that needs no computation.
@@ -229,6 +261,7 @@ pub enum Rvalue {
 pub struct Terminator {
     pub kind: TerminatorKind,
     pub span: Span,
+    pub scope: ScopeId,
 }
 
 pub enum TerminatorKind {

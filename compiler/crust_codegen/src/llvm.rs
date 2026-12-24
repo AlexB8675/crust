@@ -13,7 +13,7 @@ use std::sync::Once;
 
 use llvm_sys::analysis::*;
 use llvm_sys::core::*;
-use llvm_sys::debuginfo::{LLVMMetadataReplaceAllUsesWith, LLVMTemporaryMDNode};
+use llvm_sys::debuginfo::*;
 use llvm_sys::error::*;
 use llvm_sys::prelude::*;
 use llvm_sys::support::LLVMParseCommandLineOptions;
@@ -83,6 +83,28 @@ pub struct ScopeDomain(LLVMMetadataRef);
 
 #[derive(Clone, Copy)]
 pub struct ScopeList(LLVMMetadataRef);
+
+/// A piece of debug information: a file, a type, a field, a function, a scope, or a position in the source.
+#[derive(Clone, Copy)]
+#[repr(transparent)]
+pub struct Info(LLVMMetadataRef);
+
+/// What the bits of a number mean to a debugger. These are numbers from the DWARF standard.
+#[derive(Clone, Copy)]
+pub enum Encoding {
+    Bool = 0x02,
+    Float = 0x04,
+    Signed = 0x05,
+    Unsigned = 0x07,
+    Character = 0x10,
+}
+
+/// Whether a variable is a parameter, and which one, counted from 1.
+#[derive(Clone, Copy)]
+pub enum VariableKind {
+    Parameter(u32),
+    Local,
+}
 
 /// What memory that lives as long as the program is for.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -429,6 +451,14 @@ impl Session {
         Block(unsafe { LLVMAppendBasicBlockInContext(self.context, function.value, name.as_ptr()) })
     }
 
+    /// Adds a block behind the one that is being filled.
+    pub fn block_here(&self, function: Function, name: &str) -> Block {
+        let block = self.block(function, name);
+        // SAFETY: both blocks belong to the function that is being generated.
+        unsafe { LLVMMoveBasicBlockAfter(block.0, LLVMGetInsertBlock(self.builder)) };
+        block
+    }
+
     /// Adds the instructions that follow to the end of this block.
     pub fn continue_in(&self, block: Block) {
         // SAFETY: the block belongs to this session.
@@ -489,9 +519,12 @@ impl Session {
         // in a block while a function is generated.
         unsafe {
             let current = LLVMGetInsertBlock(self.builder);
+            let position = LLVMGetCurrentDebugLocation2(self.builder);
             LLVMPositionBuilderBefore(self.builder, LLVMGetFirstInstruction(block.0));
+            self.set_position(None);
             let memory = self.allocate(ty, align);
             LLVMPositionBuilderAtEnd(self.builder, current);
+            LLVMSetCurrentDebugLocation2(self.builder, position);
             memory
         }
     }
@@ -746,6 +779,15 @@ impl Session {
         }
     }
 
+    // Debug information
+
+    /// Sets the position in the source that the instructions after this belong to, from [`InfoBuilder::position`].
+    pub fn set_position(&self, position: Option<Info>) {
+        let position = position.map_or(ptr::null_mut(), |position| position.0);
+        // SAFETY: the position belongs to this session, and LLVM allows a null pointer for none.
+        unsafe { LLVMSetCurrentDebugLocation2(self.builder, position) };
+    }
+
     // The finished module
 
     /// Lets LLVM check that the module follows its rules. A failure is a mistake in this crate.
@@ -822,5 +864,323 @@ impl Drop for Session {
             LLVMContextDispose(self.context);
             LLVMDisposeTargetMachine(self.machine);
         }
+    }
+}
+
+/// Describes a program to debuggers. [`InfoBuilder::finish`] must be called at the end.
+///
+/// Sizes and offsets are in bytes here.
+pub struct InfoBuilder<'a> {
+    session: &'a Session,
+    builder: LLVMDIBuilderRef,
+}
+
+const BITS: u64 = 8;
+
+/// The kinds of types that have no function of their own. These are numbers from the DWARF standard.
+const STRUCT_TAG: u32 = 0x13;
+const CONST_TAG: u32 = 0x26;
+/// The step from an address to what is there.
+const DEREF: u64 = 0x06;
+
+impl<'a> InfoBuilder<'a> {
+    /// Starts the description in Microsoft's format. `compiler` is its name and version.
+    pub fn new(session: &'a Session, main_file: &str, compiler: &str, is_optimized: bool) -> Self {
+        // SAFETY: the module is alive, and LLVM copies all texts. Null pointers with the length 0 are empty texts.
+        unsafe {
+            for (name, value) in [("CodeView", 1), ("Debug Info Version", LLVMDebugMetadataVersion())] {
+                let value = session.int(session.int_type(32), value.into(), false);
+                let value = LLVMValueAsMetadata(value.0);
+                let behavior = LLVMModuleFlagBehavior::LLVMModuleFlagBehaviorWarning;
+                LLVMAddModuleFlag(session.module, behavior, name.as_ptr().cast(), name.len(), value);
+            }
+            let this = Self { session, builder: LLVMCreateDIBuilder(session.module) };
+            LLVMDIBuilderCreateCompileUnit(
+                this.builder,
+                // Visual Studio reads expressions in this language.
+                LLVMDWARFSourceLanguage::LLVMDWARFSourceLanguageC_plus_plus_14,
+                this.file(main_file).0,
+                compiler.as_ptr().cast(),
+                compiler.len(),
+                is_optimized.into(),
+                ptr::null(),
+                0,
+                0,
+                ptr::null(),
+                0,
+                LLVMDWARFEmissionKind::LLVMDWARFEmissionKindFull,
+                0,
+                0,
+                0,
+                ptr::null(),
+                0,
+                ptr::null(),
+                0,
+            );
+            this
+        }
+    }
+
+    /// A source file, by its whole path.
+    pub fn file(&self, path: &str) -> Info {
+        // SAFETY: the builder is alive, and LLVM copies the path.
+        Info(unsafe {
+            LLVMDIBuilderCreateFile(self.builder, path.as_ptr().cast(), path.len(), ptr::null(), 0)
+        })
+    }
+
+    // Types
+
+    pub fn number_type(&self, name: &str, size: u64, encoding: Encoding) -> Info {
+        let (start, length) = (name.as_ptr().cast(), name.len());
+        // SAFETY: the builder is alive, and LLVM copies the name.
+        Info(unsafe {
+            LLVMDIBuilderCreateBasicType(self.builder, start, length, size * BITS, encoding as u32, 0)
+        })
+    }
+
+    pub fn pointer_type(&self, to: Info) -> Info {
+        // SAFETY: the type belongs to this builder.
+        Info(unsafe { LLVMDIBuilderCreatePointerType(self.builder, to.0, 8 * BITS, 0, 0, ptr::null(), 0) })
+    }
+
+    pub fn const_type(&self, of: Info) -> Info {
+        // SAFETY: the type belongs to this builder.
+        Info(unsafe { LLVMDIBuilderCreateQualifiedType(self.builder, CONST_TAG, of.0) })
+    }
+
+    pub fn array_type(&self, of: Info, count: u64, size: u64) -> Info {
+        // SAFETY: the type belongs to this builder, and LLVM only reads the list.
+        Info(unsafe {
+            let mut range = LLVMDIBuilderGetOrCreateSubrange(self.builder, 0, count as i64);
+            LLVMDIBuilderCreateArrayType(self.builder, size * BITS, 0, of.0, &mut range, 1)
+        })
+    }
+
+    /// A field of a struct.
+    pub fn field(&self, name: &str, ty: Info, size: u64, offset: u64) -> Info {
+        let (start, length, none) = (name.as_ptr().cast(), name.len(), ptr::null_mut());
+        let (size, offset) = (size * BITS, offset * BITS);
+        // SAFETY: the type belongs to this builder, and LLVM copies the name.
+        Info(unsafe {
+            LLVMDIBuilderCreateMemberType(
+                self.builder,
+                none,
+                start,
+                length,
+                none,
+                0,
+                size,
+                0,
+                offset,
+                0,
+                ty.0,
+            )
+        })
+    }
+
+    /// The fields can lie over each other.
+    pub fn struct_type(&self, name: &str, size: u64, fields: &[Info]) -> Info {
+        let (start, length, none) = (name.as_ptr().cast(), name.len(), ptr::null_mut());
+        // SAFETY: `Info` has the layout of LLVM's nodes, the fields belong to this builder, LLVM only reads the list,
+        // and copies the name.
+        Info(unsafe {
+            LLVMDIBuilderCreateStructType(
+                self.builder,
+                none,
+                start,
+                length,
+                none,
+                0,
+                size * BITS,
+                0,
+                0,
+                none,
+                fields.as_ptr().cast::<LLVMMetadataRef>().cast_mut(),
+                fields.len() as u32,
+                0,
+                none,
+                ptr::null(),
+                0,
+            )
+        })
+    }
+
+    /// Names for the numbers from 0 on.
+    pub fn enum_type(&self, name: &str, size: u64, names: &[&str]) -> Info {
+        let none = ptr::null_mut();
+        // SAFETY: the builder is alive, LLVM only reads the list, and copies the names.
+        Info(unsafe {
+            let mut names: Vec<LLVMMetadataRef> = (0..)
+                .zip(names)
+                .map(|(value, name)| {
+                    LLVMDIBuilderCreateEnumerator(self.builder, name.as_ptr().cast(), name.len(), value, 1)
+                })
+                .collect();
+            LLVMDIBuilderCreateEnumerationType(
+                self.builder,
+                none,
+                name.as_ptr().cast(),
+                name.len(),
+                none,
+                0,
+                size * BITS,
+                0,
+                names.as_mut_ptr(),
+                names.len() as u32,
+                self.number_type("tag", size, Encoding::Unsigned).0,
+            )
+        })
+    }
+
+    /// Stands for a struct until [`replace`](Self::replace) is called, so that types can lead back to themselves.
+    pub fn placeholder(&self, name: &str) -> Info {
+        let (start, length, none) = (name.as_ptr().cast(), name.len(), ptr::null_mut());
+        // SAFETY: the builder is alive, and LLVM copies the name.
+        Info(unsafe {
+            LLVMDIBuilderCreateReplaceableCompositeType(
+                self.builder,
+                STRUCT_TAG,
+                start,
+                length,
+                none,
+                none,
+                0,
+                0,
+                0,
+                0,
+                0,
+                ptr::null(),
+                0,
+            )
+        })
+    }
+
+    /// Puts a type in the place of a `placeholder` everywhere. The placeholder must not be used any more.
+    pub fn replace(&self, placeholder: Info, ty: Info) {
+        // SAFETY: both belong to this builder. The placeholder is a temporary node, which this frees.
+        unsafe { LLVMMetadataReplaceAllUsesWith(placeholder.0, ty.0) };
+    }
+
+    // Functions and variables
+
+    /// Describes a function that starts on this line. `types` has that of the result, if there is one, and those of the
+    /// parameters. The result is the scope of the whole function.
+    pub fn function(
+        &self,
+        function: Function,
+        name: &str,
+        (file, line): (Info, u32),
+        types: &[Option<Info>],
+        is_optimized: bool,
+    ) -> Info {
+        let mut types: Vec<_> = types.iter().map(|ty| ty.map_or(ptr::null_mut(), |ty| ty.0)).collect();
+        let (start, length) = (name.as_ptr().cast(), name.len());
+        // SAFETY: the function, the file and the types belong to this session, LLVM only reads the list, and copies the
+        // name.
+        unsafe {
+            let (list, count) = (types.as_mut_ptr(), types.len() as u32);
+            let ty = LLVMDIBuilderCreateSubroutineType(self.builder, file.0, list, count, LLVMDIFlagZero);
+            let scope = LLVMDIBuilderCreateFunction(
+                self.builder,
+                file.0,
+                start,
+                length,
+                ptr::null(),
+                0,
+                file.0,
+                line,
+                ty,
+                1,
+                1,
+                line,
+                LLVMDIFlagPrototyped,
+                is_optimized.into(),
+            );
+            LLVMSetSubprogram(function.value, scope);
+            Info(scope)
+        }
+    }
+
+    /// A scope inside another one, which starts on this line.
+    pub fn scope(&self, parent: Info, file: Info, line: u32) -> Info {
+        // SAFETY: the scope and the file belong to this builder.
+        Info(unsafe { LLVMDIBuilderCreateLexicalBlock(self.builder, parent.0, file.0, line, 0) })
+    }
+
+    /// A position in the source. It has no column, since Microsoft's debuggers would also need to know where the
+    /// expression ends.
+    pub fn position(&self, line: u32, scope: Info) -> Info {
+        let (context, nowhere) = (self.session.context, ptr::null_mut());
+        // SAFETY: the context is alive, and the scope belongs to it.
+        Info(unsafe { LLVMDIBuilderCreateDebugLocation(context, line, 0, scope.0, nowhere) })
+    }
+
+    /// Says that a variable is at this address in its whole scope, or where the pointer at this address leads. This is
+    /// written to the end of the block that is being filled.
+    pub fn variable(
+        &self,
+        kind: VariableKind,
+        name: &str,
+        (scope, file, line): (Info, Info, u32),
+        ty: Info,
+        (address, is_pointer): (Value, bool),
+    ) {
+        let (start, length) = (name.as_ptr().cast(), name.len());
+        let mut steps = [DEREF];
+        let step_count = usize::from(is_pointer);
+        // SAFETY: everything belongs to this session, LLVM only reads the list, and copies the name.
+        unsafe {
+            let (builder, scope, file) = (self.builder, scope.0, file.0);
+            let variable = match kind {
+                VariableKind::Parameter(number) => LLVMDIBuilderCreateParameterVariable(
+                    builder, scope, start, length, number, file, line, ty.0, 0, 0,
+                ),
+                VariableKind::Local => {
+                    LLVMDIBuilderCreateAutoVariable(builder, scope, start, length, file, line, ty.0, 0, 0, 0)
+                }
+            };
+            let steps = LLVMDIBuilderCreateExpression(builder, steps.as_mut_ptr(), step_count);
+            let position = self.position(line, Info(scope)).0;
+            let block = LLVMGetInsertBlock(self.session.builder);
+            LLVMDIBuilderInsertDeclareRecordAtEnd(builder, address.0, variable, steps, position, block);
+        }
+    }
+
+    /// Describes memory from [`Session::new_global`].
+    pub fn global(&self, global: Value, name: &str, (file, line): (Info, u32), ty: Info) {
+        let (start, length) = (name.as_ptr().cast(), name.len());
+        // SAFETY: everything belongs to this session, and LLVM copies the name.
+        unsafe {
+            let info = LLVMDIBuilderCreateGlobalVariableExpression(
+                self.builder,
+                file.0,
+                start,
+                length,
+                ptr::null(),
+                0,
+                file.0,
+                line,
+                ty.0,
+                1,
+                LLVMDIBuilderCreateExpression(self.builder, ptr::null_mut(), 0),
+                ptr::null_mut(),
+                0,
+            );
+            LLVMGlobalSetMetadata(global.0, self.session.note_kind("dbg"), info);
+        }
+    }
+
+    /// Completes the description.
+    pub fn finish(self) {
+        // SAFETY: the builder is alive.
+        unsafe { LLVMDIBuilderFinalize(self.builder) };
+    }
+}
+
+impl Drop for InfoBuilder<'_> {
+    fn drop(&mut self) {
+        // SAFETY: this owns the builder and frees it once. The session is still alive.
+        unsafe { LLVMDisposeDIBuilder(self.builder) };
     }
 }

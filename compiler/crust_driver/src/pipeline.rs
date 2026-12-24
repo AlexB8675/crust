@@ -4,7 +4,7 @@ use std::any::Any;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
-use crust_codegen::{Input, Options, Profile, emit_ir, emit_object};
+use crust_codegen::{Input, Options, Profile, emit_ir, emit_object, visualizers};
 use crust_diagnostics::{Code, Diagnostic, Diagnostics, Severity, render};
 use crust_expand::Expansions;
 use crust_mir::{self as mir, BuildOptions, GlobalId};
@@ -180,7 +180,9 @@ pub fn dump(
     match stage {
         Dump::Mir => Ok(mir::print_mir(&checked.program, &checked.types, &session.names)),
         Dump::MirGraph => Ok(mir::print_graph(&checked.program, &checked.types, &session.names)),
-        _ => generate(session, project, &checked, request, emit_ir),
+        _ => generate(session, project, &checked, request, |input, options| {
+            emit_ir(input, &options).map_err(tool)
+        }),
     }
 }
 
@@ -208,21 +210,24 @@ pub fn build(
     let checked = check(session, project, request.profile).ok_or(BuildError::Program)?;
     let temporary =
         TemporaryFolder::new().map_err(|error| tool(format!("can't make a temporary folder: {error}")))?;
-    let object = temporary.0.join("program.obj");
-    generate(session, project, &checked, request, |input, options| emit_object(input, options, &object))?;
+    let [object, rules] = ["program.obj", "program.natvis"].map(|name| temporary.0.join(name));
+    generate(session, project, &checked, request, |input, options| {
+        fs::write(&rules, visualizers(input)).map_err(tool)?;
+        emit_object(input, &Options { debug_info: true, ..options }, &object).map_err(tool)
+    })?;
 
-    let output = output_path(project, request)?;
+    let output = output_path(project, &session.sources, request)?;
     let functions = checked.program.fns.iter().filter(|function| function.is_extern);
     let functions = functions.map(|function| (session.names.get(function.name.name), function.name.span));
-    let parts = Parts { object: &object, libraries: &project.linked, functions: functions.collect() };
+    let parts = Parts {
+        object: &object,
+        visualizers: &rules,
+        is_optimized: request.profile == Profile::Release,
+        libraries: &project.linked,
+        functions: functions.collect(),
+    };
     match link(&parts, &temporary.0, output.file_name().unwrap_or_default()) {
-        Ok(program) => {
-            replace(&program, &output).map_err(|error| {
-                let output = display_path(&output);
-                tool(format!("can't replace `{output}`, it may still be running: {error}"))
-            })?;
-            Ok(output)
-        }
+        Ok(program) => replace(&program, &output).map(|()| output).map_err(tool),
         Err(LinkError::Program(errors)) => {
             errors.into_iter().for_each(|error| session.diagnostics.push(error));
             Err(BuildError::Program)
@@ -231,16 +236,44 @@ pub fn build(
     }
 }
 
-/// Puts a finished file in its place, all at once. If something fails, the old one stays, and somebody who starts the
-/// program meanwhile gets a whole one.
-fn replace(new: &Path, output: &Path) -> io::Result<()> {
-    // Moving the file from another folder isn't enough. It would keep the rights of that folder, and it can't leave its
-    // drive.
-    let mut beside = output.as_os_str().to_owned();
-    beside.push(format!(".{}", std::process::id()));
-    let result = fs::copy(new, &beside).and_then(|_| fs::rename(&beside, output));
-    if result.is_err() {
-        _ = fs::remove_file(&beside);
+/// Puts a finished program and its `.pdb` in their places. If that fails, the old ones stay, and still belong to each
+/// other. Somebody who starts the program meanwhile gets a whole one.
+fn replace(new: &Path, output: &Path) -> Result<(), String> {
+    let [info, made_info] = [output, new].map(|program| program.with_extension("pdb"));
+    let beside = |path: &Path, state: &str| {
+        let mut beside = path.as_os_str().to_owned();
+        beside.push(format!(".{state}{}", std::process::id()));
+        PathBuf::from(beside)
+    };
+    let [new_output, new_info, old_info] =
+        [(output, "new"), (&info, "new"), (&info, "old")].map(|(path, state)| beside(path, state));
+    let failed = |path: &Path, reason: &'static str| {
+        let path = display_path(path);
+        move |error: io::Error| format!("can't replace `{path}`{reason}: {error}")
+    };
+    let (in_use, running) = (", a debugger may still be using it", ", it may still be running");
+    let swap = || {
+        // Moving a file from another folder isn't enough. It would keep the rights of that folder, and it can't leave
+        // its drive.
+        fs::copy(new, &new_output).map_err(failed(output, ""))?;
+        fs::copy(&made_info, &new_info).map_err(failed(&info, ""))?;
+        let had_info = match fs::rename(&info, &old_info) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                return Err(failed(&info, in_use)(error));
+            }
+            result => result.is_ok(),
+        };
+        let result = fs::rename(&new_info, &info)
+            .map_err(failed(&info, in_use))
+            .and_then(|()| fs::rename(&new_output, output).map_err(failed(output, running)));
+        if result.is_err() {
+            _ = if had_info { fs::rename(&old_info, &info) } else { fs::remove_file(&info) };
+        }
+        result
+    };
+    let result = swap();
+    for file in [new_output, new_info, old_info] {
+        _ = fs::remove_file(file);
     }
     result
 }
@@ -256,7 +289,7 @@ fn generate<T>(
     project: &Project,
     checked: &Checked,
     request: &BuildRequest,
-    emit: impl FnOnce(&Input, &Options) -> Result<T, crust_codegen::CodegenError>,
+    emit: impl FnOnce(&Input, Options) -> Result<T, BuildError>,
 ) -> Result<T, BuildError> {
     if project.is_library {
         let name = project.name.display();
@@ -272,7 +305,7 @@ fn generate<T>(
     let (functions, globals) = (&functions, &globals);
     let input = Input { program, functions, globals, types, layouts, names, sources };
     let BuildRequest { profile, assume_alias, .. } = *request;
-    emit(&input, &Options { profile, cpu: request.cpu.clone(), assume_alias }).map_err(tool)
+    emit(&input, Options { profile, cpu: request.cpu.clone(), assume_alias, debug_info: false })
 }
 
 /// Only programs need a `main`, so this isn't part of `check`.
@@ -313,7 +346,11 @@ fn check_size(checked: &Checked, globals: &[GlobalId], out: &mut Diagnostics) ->
 }
 
 /// Decides where the program goes, and makes the folder for it.
-fn output_path(project: &Project, request: &BuildRequest) -> Result<PathBuf, BuildError> {
+fn output_path(
+    project: &Project,
+    sources: &SourceMap,
+    request: &BuildRequest,
+) -> Result<PathBuf, BuildError> {
     let mut name = project.name.clone();
     name.push(".exe");
     let mut output = match &request.output {
@@ -327,13 +364,21 @@ fn output_path(project: &Project, request: &BuildRequest) -> Result<PathBuf, Bui
     if output.extension().is_none() {
         output.set_extension("exe");
     }
-    if let Ok(found) = fs::canonicalize(&output) {
-        let is_found = |path: &Path| fs::canonicalize(path).is_ok_and(|path| path == found);
+    let info = output.with_extension("pdb");
+    if output.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("pdb")) {
         let shown = display_path(&output);
+        return Err(tool(format!(
+            "can't call the program `{shown}`, since its debug information gets that name"
+        )));
+    }
+    for (file, what) in [(&output, "program"), (&info, "debug information")] {
+        let Ok(found) = fs::canonicalize(file) else { continue };
+        let is_found = |path: &Path| fs::canonicalize(path).is_ok_and(|path| path == found);
+        let shown = display_path(file);
         if found.is_dir() {
-            return Err(tool(format!("can't write the program, since `{shown}` is a folder")));
+            return Err(tool(format!("can't write the {what}, since `{shown}` is a folder")));
         }
-        if project.paths.iter().any(|path| is_found(path)) {
+        if sources.real_paths().any(is_found) {
             return Err(tool(format!("`{shown}` would replace the source file")));
         }
         // Others are only names, which the linker finds elsewhere.

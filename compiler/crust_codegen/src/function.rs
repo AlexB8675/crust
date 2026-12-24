@@ -4,8 +4,8 @@
 
 use crust_hir::{BinaryOp, UnaryOp};
 use crust_mir::{
-    BlockId, Body, Operand, PanicMessage, Rvalue, Slot, Statement, StatementKind, Summaries, Terminator,
-    TerminatorKind,
+    BlockId, Body, Operand, PanicMessage, Rvalue, ScopeId, Slot, Statement, StatementKind, Summaries,
+    Terminator, TerminatorKind,
 };
 use crust_resolve::FnId;
 use crust_source::{Id, IdVec, Span};
@@ -15,6 +15,7 @@ use llvm_sys::{LLVMIntPredicate, LLVMOpcode, LLVMRealPredicate};
 use crate::Module;
 use crate::aliasing::Scopes;
 use crate::constants::c_text;
+use crate::debug_info::FunctionInfo;
 use crate::llvm::{Block, Function, Session, Value};
 use crate::memory::{Loaded, allocate, scalar_type};
 use crate::runtime::RuntimeFunction;
@@ -45,15 +46,32 @@ pub fn define(module: &mut Module, id: FnId, body: &Body, summaries: Option<&Sum
         session.keep_scopes_apart(function);
         Scopes::declare(session, module.input, id, summaries)
     });
-    let mut generator = FunctionGenerator { module, session, function, body, slots, start, blocks, scopes };
+    let info = module.debug_info.as_mut().map(|debug_info| debug_info.function(id, function, body));
+    let is_main = id == module.input.main();
+    let mut generator =
+        FunctionGenerator { module, session, function, is_main, body, slots, start, blocks, scopes, info };
     generator.receive();
+    generator.describe_variables();
+    // Nothing up to here has a position in the source, so a debugger stops after it.
     session.jump(generator.blocks[BlockId::ENTRY]);
 
     for (id, block) in body.blocks.iter_enumerated() {
         session.continue_in(generator.blocks[id]);
-        block.statements.iter().for_each(|statement| generator.statement(statement));
+        let mut has_code = false;
+        for statement in &block.statements {
+            if statement.kind.is_code() {
+                has_code = true;
+                generator.start_step(statement.span, statement.scope);
+                generator.statement(statement);
+            }
+        }
+        // Going on belongs to the step before it.
+        if !has_code || !matches!(block.terminator.kind, TerminatorKind::Goto(_)) {
+            generator.start_step(block.terminator.span, block.terminator.scope);
+        }
         generator.terminator(&block.terminator);
     }
+    session.set_position(None);
 }
 
 /// How an operator treats its operands.
@@ -79,6 +97,7 @@ pub struct FunctionGenerator<'a, 'm> {
     pub module: &'a mut Module<'m>,
     pub session: &'m Session,
     pub function: Function,
+    pub is_main: bool,
     pub body: &'a Body,
     /// Where each slot is in memory. `None` for those that have no content.
     pub slots: IdVec<Slot, Option<Value>>,
@@ -87,9 +106,28 @@ pub struct FunctionGenerator<'a, 'm> {
     blocks: IdVec<BlockId, Block>,
     /// For functions where some parameters have an `alias`, and others don't.
     pub scopes: Option<Scopes<'a>>,
+    /// If debuggers are told about the program.
+    info: Option<FunctionInfo>,
 }
 
 impl FunctionGenerator<'_, '_> {
+    /// Tells debuggers where the variables are.
+    fn describe_variables(&mut self) {
+        let (Some(debug_info), Some(info)) = (&mut self.module.debug_info, &self.info) else { return };
+        for (slot, decl) in self.body.slots.iter_enumerated() {
+            if let Some(address) = self.slots[slot] {
+                debug_info.variable(info, (slot, decl), self.body.param_count, address);
+            }
+        }
+    }
+
+    /// Everything that is generated after this belongs to a place in the source.
+    fn start_step(&self, span: Span, scope: ScopeId) {
+        if let (Some(debug_info), Some(info)) = (&self.module.debug_info, &self.info) {
+            debug_info.start_step(info, span, scope);
+        }
+    }
+
     pub fn layout(&self, ty: TypeId) -> &Layout {
         self.module.input.layouts.of(ty)
     }
@@ -324,7 +362,7 @@ impl FunctionGenerator<'_, '_> {
             }
             TerminatorKind::Assert { cond, expected, panic, next } => {
                 let (cond, next) = (self.scalar(cond), self.blocks[*next]);
-                let failed = self.session.block(self.function, "panic");
+                let failed = self.session.block_here(self.function, "panic");
                 let (if_true, if_false) = if *expected { (next, failed) } else { (failed, next) };
                 self.session.branch(cond, if_true, if_false);
                 self.session.continue_in(failed);

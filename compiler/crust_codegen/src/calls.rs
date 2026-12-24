@@ -3,7 +3,7 @@
 //! A [`ValueKind::Memory`] argument is passed as a pointer to a copy, which belongs to the called function. For
 //! such a result, the function gets a pointer to the memory where it goes, before all arguments.
 
-use crust_mir::{self as mir, Operand, Place, Region, Slot};
+use crust_mir::{Operand, Place, Region, Slot};
 use crust_resolve::FnId;
 use crust_typeck::{Layout, Layouts, Scalar, Signature, Types, ValueKind};
 
@@ -64,8 +64,9 @@ fn return_type(session: &Session, kind: ValueKind) -> llvm::Type {
 /// Declares a function of the program.
 ///
 /// Functions written in Crust get the prefix `crust.`. No C function and no function of the runtime has a name
-/// that starts with it.
-pub fn declare(session: &Session, input: &Input, function: &mir::Function, rule: Rule) -> llvm::Function {
+/// that starts with it. Only `main` is the C function `main` itself, which the system calls.
+pub fn declare(session: &Session, input: &Input, id: FnId, rule: Rule) -> llvm::Function {
+    let (function, is_main) = (&input.program.fns[id], id == input.main());
     let params = params(&function.signature, input.types, input.layouts);
     let types: Vec<_> = params
         .iter()
@@ -75,10 +76,13 @@ pub fn declare(session: &Session, input: &Input, function: &mir::Function, rule:
         })
         .collect();
     let result = input.layouts.of(function.signature.ret).value;
-    let ret = return_type(session, result);
+    // It returns the exit code.
+    let ret = if is_main { session.int_type(32) } else { return_type(session, result) };
     let is_extern = function.is_extern;
     let declared = if is_extern {
         session.c_function(input.names.get(function.name.name), &types, ret)
+    } else if is_main {
+        session.new_function("main", &types, ret)
     } else {
         let declared = session.new_function(&format!("crust.{}", function.path), &types, ret);
         session.make_internal(declared);
@@ -207,6 +211,10 @@ impl FunctionGenerator<'_, '_> {
 
     pub fn return_result(&self) {
         match self.load(Slot::RETURN.into()) {
+            // Everything went well.
+            Loaded::Nothing if self.is_main => {
+                self.session.return_value(self.session.int(self.session.int_type(32), 0, true));
+            }
             Loaded::Nothing | Loaded::InMemory(..) => self.session.return_nothing(),
             Loaded::One(value) => self.session.return_value(value),
             Loaded::Two(first, second) => self.session.return_value(self.session.pair(first, second)),

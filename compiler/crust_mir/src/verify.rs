@@ -116,6 +116,7 @@ fn ensure(holds: bool, problem: impl FnOnce() -> String) -> Result<(), String> {
 impl Verifier<'_> {
     fn body(&self) -> Result<(), String> {
         self.signature()?;
+        self.scopes()?;
         ensure(!self.body.blocks.is_empty(), || "has no blocks".into())?;
         for (id, block) in self.body.blocks.iter_enumerated() {
             self.block(block).map_err(|problem| format!("bb{}: {problem}", id.index()))?;
@@ -135,6 +136,19 @@ impl Verifier<'_> {
             ensure(decl.ty == *ty, || format!("_{} doesn't have the type in the signature", slot.index()))?;
         }
         Ok(())
+    }
+
+    fn scopes(&self) -> Result<(), String> {
+        let Body { scopes, slots, blocks, .. } = self.body;
+        for (id, scope) in scopes.iter_enumerated() {
+            let is_right = scope.parent.map_or(id == ScopeId::FUNCTION, |parent| parent < id);
+            ensure(is_right, || format!("scope {} is in the wrong place", id.index()))?;
+        }
+        let steps = blocks.iter().flat_map(|block| {
+            block.statements.iter().map(|statement| statement.scope).chain([block.terminator.scope])
+        });
+        let last = slots.iter().map(|slot| slot.scope).chain(steps).max();
+        ensure(last < Some(scopes.next_id()), || "uses a scope that doesn't exist".into())
     }
 
     /// A called function may get a temporary slot itself instead of a copy, and may change it. So nothing else

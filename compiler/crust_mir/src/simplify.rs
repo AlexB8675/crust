@@ -83,7 +83,8 @@ fn reachable(blocks: &[Block]) -> Vec<bool> {
     reached
 }
 
-/// Joins a block with the next one when the first always jumps there and nothing else does.
+/// Joins blocks that follow each other when the first always jumps to the second and nothing else does. Others stay
+/// apart, since moving code could tear a scope to pieces.
 fn join_blocks(blocks: &mut [Block]) {
     let reached = reachable(blocks);
     let mut jumps_to = vec![0; blocks.len()];
@@ -91,19 +92,20 @@ fn join_blocks(blocks: &mut [Block]) {
     for (block, _) in blocks.iter().zip(&reached).filter(|(_, reached)| **reached) {
         block.terminator.kind.targets().for_each(|target| jumps_to[target.index()] += 1);
     }
-    for index in 0..blocks.len() {
-        while let TerminatorKind::Goto(next) = blocks[index].terminator.kind
-            && reached[index]
-            && next.index() != index
-            && jumps_to[next.index()] == 1
-        {
-            let next = &mut blocks[next.index()];
-            let mut statements = std::mem::take(&mut next.statements);
-            let unreachable = Terminator { kind: TerminatorKind::Unreachable, span: next.terminator.span };
-            let terminator = std::mem::replace(&mut next.terminator, unreachable);
-            blocks[index].statements.append(&mut statements);
-            blocks[index].terminator = terminator;
+    let mut first = BlockId::ENTRY.index();
+    for next in (1..blocks.len()).filter(|index| reached[*index]) {
+        let is_joined =
+            matches!(blocks[first].terminator.kind, TerminatorKind::Goto(to) if to.index() == next);
+        if !is_joined || jumps_to[next] != 1 {
+            first = next;
+            continue;
         }
+        let Terminator { span, scope, .. } = blocks[next].terminator;
+        let unreachable = Terminator { kind: TerminatorKind::Unreachable, span, scope };
+        let terminator = std::mem::replace(&mut blocks[next].terminator, unreachable);
+        let mut statements = std::mem::take(&mut blocks[next].statements);
+        blocks[first].statements.append(&mut statements);
+        blocks[first].terminator = terminator;
     }
 }
 

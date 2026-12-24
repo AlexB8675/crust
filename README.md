@@ -63,7 +63,7 @@ This builds `crust` itself as `target/release/crust.exe`, which has these comman
 
 | Command | What it does |
 |---|---|
-| `crust build` | Builds `build/debug/NAME.exe`. |
+| `crust build` | Builds `build/debug/NAME.exe`, and `NAME.pdb` for debuggers. |
 | `crust run` | Builds the program and runs it. |
 | `crust check` | Only looks for errors. |
 | `crust explain E0300` | Explains an error. |
@@ -92,6 +92,20 @@ use json;                               // the library, for json::parse(text)
 
 More about this is in the page on [projects](docs/compiler/projects.md).
 
+### Debugging
+
+Visual Studio can debug every program that `crust` has built:
+
+```
+crust build
+devenv /debugexe build\debug\NAME.exe
+```
+
+Press F11 to start, and it stops in `main`. Open a source file with File > Open and click beside a line to set a
+breakpoint. Variables, text, slices and enums look as they do in the source. LLVM's `lldb` works too.
+
+With `--release` there are breakpoints as well, but many variables have been optimized away.
+
 ## Working on the compiler
 
 Start with the [overview](docs/compiler/overview.md). Before every commit:
@@ -101,3 +115,5 @@ cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
+
+One of the tests uses LLVM's `lldb`, which needs Python. `CRUST_SKIP_LLDB=1` leaves it out.

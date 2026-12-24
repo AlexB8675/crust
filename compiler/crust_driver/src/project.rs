@@ -25,8 +25,6 @@ pub struct Project {
     pub tree: ModuleTree,
     /// The file of each module, if it has one that can be parsed. `tree` also has the files that can't be read.
     pub files: IdVec<ModuleId, Option<FileId>>,
-    /// Where every file is that was read. The paths in messages are different ones.
-    pub paths: Vec<PathBuf>,
     pub is_library: bool,
     pub linked: Vec<LinkedLibrary>,
 }
@@ -40,7 +38,6 @@ impl Project {
             build: path.with_file_name("build"),
             tree: ModuleTree::single_file(file),
             files: IdVec::from_iter([Some(file)]),
-            paths: vec![path.into()],
             is_library: false,
             linked: Vec::new(),
         }
@@ -81,18 +78,18 @@ pub fn open(session: &mut Session, path: Option<&Path>) -> Result<Project, Build
         return Err(tool(format!("there is no `crust.toml` in {shown}")));
     }
 
-    let Packages { all, linked, manifests } = libraries::find(session, &folder).ok_or(BuildError::Program)?;
+    let Packages { all, linked } = libraries::find(session, &folder).ok_or(BuildError::Program)?;
     let modules = read_modules(&all);
     let (tree, files) = (ModuleTree::default(), IdVec::new());
-    let mut loader = Loader { session, package: &all[LibraryId::PROGRAM], tree, files, paths: manifests };
+    let mut loader = Loader { session, package: &all[LibraryId::PROGRAM], tree, files };
     all.iter().zip(modules).for_each(|(package, modules)| loader.library(package, modules));
-    let Loader { mut tree, files, paths, .. } = loader;
+    let Loader { mut tree, files, .. } = loader;
     for (id, package) in all.iter_enumerated() {
         tree.libraries[id].uses.clone_from(&package.uses);
     }
     let Package { name, is_library, .. } = &all[LibraryId::PROGRAM];
     let (name, build) = (name.text.clone().into(), folder.join("build"));
-    Ok(Project { name, build, tree, files, paths, is_library: *is_library, linked })
+    Ok(Project { name, build, tree, files, is_library: *is_library, linked })
 }
 
 /// The way up to the nearest folder with a `crust.toml`.
@@ -286,7 +283,6 @@ struct Loader<'a> {
     package: &'a Package,
     tree: ModuleTree,
     files: IdVec<ModuleId, Option<FileId>>,
-    paths: Vec<PathBuf>,
 }
 
 impl<'a> Loader<'a> {
@@ -344,12 +340,11 @@ impl<'a> Loader<'a> {
     /// Adds a file, given by its path in the package. If it can't be read, this reports it, and the file has the text
     /// before the problem. Returns whether it can be read.
     fn add(&mut self, path: &Path, text: Result<String, Unreadable>) -> (FileId, bool) {
-        self.paths.push(self.package.folder.join(path));
-        let shown = self.package.shown.join(path);
+        let (real, shown) = self.paths(path);
         match text {
-            Ok(text) => (self.session.sources.add(shown, text), true),
+            Ok(text) => (self.session.sources.add_from(real, shown, text), true),
             Err(Unreadable { problem, text }) => {
-                let file = self.session.sources.add(shown, text);
+                let file = self.session.sources.add_from(real, shown, text);
                 let end = self.session.sources.text(file).len() as u32;
                 let message = format!("can't read this file: {problem}");
                 let error = Diagnostic::error(Code::E0209, Span::new(file, end, end), message);
@@ -359,10 +354,16 @@ impl<'a> Loader<'a> {
         }
     }
 
+    /// Where a file of the package is, and its path in messages.
+    fn paths(&self, path: &Path) -> (PathBuf, PathBuf) {
+        (usual_path(&self.package.folder.join(path)), self.package.shown.join(path))
+    }
+
     /// Reports a file or a folder as a whole.
     fn report(&mut self, path: &Path, message: String, help: Option<&str>) {
         // Errors are about files, so it counts as one without text.
-        let file = self.session.sources.add(self.package.shown.join(path), String::new());
+        let (real, shown) = self.paths(path);
+        let file = self.session.sources.add_from(real, shown, String::new());
         let mut error = Diagnostic::error(Code::E0209, Span::new(file, 0, 0), message);
         error.help = help.map(String::from);
         self.session.diagnostics.push(error);

@@ -165,22 +165,22 @@ fn loops_leave_and_repeat() {
 
     bb1: {
         _3 = _2 < _1;
-        if _3 -> bb3 else bb2;
+        if _3 -> bb2 else bb4;
     }
 
     bb2: {
-        _0 = _2;
-        return;
+        _4 = _2 == 5_i32;
+        if _4 -> bb4 else bb3;
     }
 
     bb3: {
-        _4 = _2 == 5_i32;
-        if _4 -> bb2 else bb4;
+        _2 = _2 + 1_i32;
+        goto -> bb1;
     }
 
     bb4: {
-        _2 = _2 + 1_i32;
-        goto -> bb1;
+        _0 = _2;
+        return;
     }
 "
     );
@@ -590,7 +590,7 @@ fn the_verifier_knows_fields_and_temporaries() {
             let value = Rvalue::Use(Operand::Copy(Slot::from_index(2).into()));
             let kind = StatementKind::Assign { target: Slot::from_index(1).into(), value };
             let span = body.blocks[BlockId::ENTRY].terminator.span;
-            body.blocks[BlockId::ENTRY].statements.push(Statement { kind, span });
+            body.blocks[BlockId::ENTRY].statements.push(Statement { kind, span, scope: ScopeId::FUNCTION });
         }),
         // The function would write its result over its own argument.
         problem(|body| {
@@ -952,41 +952,41 @@ fn a_match_on_an_enum_is_one_switch() {
     let want = r"
     bb0: {
         _4 = variant(_1);
-        switch _4 { 0 -> bb2, 1 -> bb5, 2 -> bb6, else bb1 };
+        switch _4 { 0 -> bb1, 1 -> bb2, 2 -> bb3, else bb7 };
     }
 
     bb1: {
-        unreachable;
+        _0 = 0.0_f64;
+        goto -> bb6;
     }
 
     bb2: {
-        _0 = 0.0_f64;
-        goto -> bb4;
+        _2 = (_1 as Number).0;
+        _0 = _2;
+        goto -> bb6;
     }
 
     bb3: {
-        _0 = 1.0_f64;
-        goto -> bb4;
+        switch (_1 as Pair).0 { 0 -> bb4, else bb5 };
     }
 
     bb4: {
-        return;
+        _0 = 1.0_f64;
+        goto -> bb6;
     }
 
     bb5: {
-        _2 = (_1 as Number).0;
-        _0 = _2;
-        goto -> bb4;
+        _3 = (_1 as Pair).0;
+        _0 = _3 as f64;
+        goto -> bb6;
     }
 
     bb6: {
-        switch (_1 as Pair).0 { 0 -> bb3, else bb7 };
+        return;
     }
 
     bb7: {
-        _3 = (_1 as Pair).0;
-        _0 = _3 as f64;
-        goto -> bb4;
+        unreachable;
     }
 ";
     assert_eq!(blocks(&source, RELEASE).trim_end(), want.trim_start_matches('\n').trim_end());
@@ -1182,7 +1182,7 @@ fn the_verifier_knows_enums_and_switches() {
         let target = Slot::from_index(target as usize).into();
         let block = &mut body.blocks[BlockId::ENTRY];
         let kind = StatementKind::SetVariant { target, variant };
-        block.statements.push(Statement { kind, span: block.terminator.span });
+        block.statements.push(Statement { kind, span: block.terminator.span, scope: ScopeId::FUNCTION });
     };
     type Change<'a> = &'a dyn Fn(&mut Body);
     let changes: [(Change, &str); 6] = [
@@ -1330,4 +1330,93 @@ fn the_verifier_checks_the_values_of_globals() {
     let mut built = unsimplified("static A: i32 = 1; fn f() -> i32 { A }", RELEASE);
     built.program.statics = IdVec::new();
     assert!(verify(&built.program, &built.typed.types).is_err());
+}
+
+/// The scope of every named variable, with the scopes around it from the inside to the outside.
+fn scopes(built: &Built) -> Vec<(&str, Vec<usize>)> {
+    let body = built.program.fns.iter().last().unwrap().body.as_ref().unwrap();
+    let around = |scope| std::iter::successors(Some(scope), |scope: &ScopeId| body.scopes[*scope].parent);
+    let named = body.slots.iter().filter_map(|slot| Some((slot.name?, slot.scope)));
+    named
+        .map(|(name, scope)| (built.names.get(name.name), around(scope).map(|scope| scope.index()).collect()))
+        .collect()
+}
+
+#[test]
+fn scopes_keep_shadowed_names_apart() {
+    let shadowed = built("fn f(a: i32) { let x = 1; let x = x + a; { let x = 2.0; } let b = x; }", RELEASE);
+    let want = [
+        ("a", vec![0]),
+        ("x", vec![1, 0]),
+        ("x", vec![2, 1, 0]),
+        ("x", vec![3, 2, 1, 0]),
+        ("b", vec![4, 2, 1, 0]),
+    ];
+    assert_eq!(scopes(&shadowed), want);
+    // The value of a variable is calculated before its name means anything.
+    let body = shadowed.program.fns.iter().last().unwrap().body.as_ref().unwrap();
+    let statements = body.blocks[BlockId::ENTRY].statements.iter().map(|statement| statement.scope.index());
+    assert_eq!(statements.collect::<Vec<_>>(), [0, 1, 2, 2]);
+
+    let source = "enum Shape { Circle(f64), Box { w: f64, h: f64 }, Dot }
+        fn f(s: Shape) -> f64 {
+            let (one, two) = (1.0, 2.0);
+            match s {
+                Shape::Circle(r) if r > one => { let two = r; two }
+                Shape::Circle(r) => r,
+                Shape::Box { w, h: r } => w * r,
+                _ => two,
+            }
+        }";
+    let want = [
+        ("s", vec![0]),
+        ("one", vec![1, 0]),
+        ("two", vec![1, 0]),
+        ("r", vec![2, 1, 0]),
+        ("two", vec![5, 2, 1, 0]),
+        ("r", vec![3, 1, 0]),
+        ("w", vec![4, 1, 0]),
+        ("r", vec![4, 1, 0]),
+    ];
+    assert_eq!(scopes(&built(source, RELEASE)), want);
+    // Nothing gets to these variables, so there is nothing to show.
+    let source = "fn f() { return; let x = 1; { let y = x; } }";
+    assert_eq!(scopes(&built(source, RELEASE)), [("x", vec![0]), ("y", vec![0])]);
+}
+
+/// Debuggers can only be told about scopes whose code is in one piece.
+#[test]
+fn every_scope_is_one_piece() {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/run");
+    let files = std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path());
+    let is_source = |path: &std::path::PathBuf| path.extension().is_some_and(|end| end == "crust");
+    let mut count = 0;
+    for path in files.filter(is_source) {
+        let built = built(&std::fs::read_to_string(&path).unwrap(), DEBUG);
+        for function in built.program.fns.iter() {
+            let Some(body) = &function.body else { continue };
+            // Jumps belong to what comes before them.
+            let steps = body.blocks.iter().flat_map(|block| {
+                let is_jump =
+                    matches!(block.terminator.kind, TerminatorKind::Goto(_) | TerminatorKind::Unreachable);
+                let last = (!is_jump).then_some(block.terminator.scope);
+                block.statements.iter().map(|statement| statement.scope).chain(last)
+            });
+            let mut left = std::collections::BTreeSet::new();
+            let mut open: Vec<ScopeId> = Vec::new();
+            for scope in steps {
+                let around = std::iter::successors(Some(scope), |scope| body.scopes[*scope].parent);
+                let mut now: Vec<_> = around.collect();
+                now.reverse();
+                left.extend(open.iter().filter(|scope| !now.contains(scope)).copied());
+                let again = now.iter().find(|scope| left.contains(scope));
+                let (path, name) = (path.display(), &function.path);
+                assert!(again.is_none(), "{path}: {name}: goes back to scope {again:?}\n{}", {
+                    print_mir(&built.program, &built.typed.types, &built.names)
+                });
+                (open, count) = (now, count + 1);
+            }
+        }
+    }
+    assert!(count > 1_000, "{count}");
 }

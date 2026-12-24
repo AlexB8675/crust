@@ -7,8 +7,8 @@ extern fn putchar(_1: i32) -> i32;
 fn sum_to(_1: i32) -> i32 {
     let _0: i32;      // return value
     let _1: i32;      // n
-    let mut _2: i32;  // total
-    let mut _3: i32;  // i
+    let mut _2: i32;  // total, scope 1
+    let mut _3: i32;  // i, scope 2 in 1
     let _4: bool;
     let _5: bool;
     let _6: bool;
@@ -21,28 +21,28 @@ fn sum_to(_1: i32) -> i32 {
 
     bb1: {
         _4 = _3 <= _1;
-        if _4 -> bb3 else bb2;
+        if _4 -> bb2 else bb5;
     }
 
     bb2: {
-        _0 = _2;
-        return;
+        _5 = overflows(_2 + _3);
+        assert !_5, "overflow in addition" -> bb3;
     }
 
     bb3: {
-        _5 = overflows(_2 + _3);
-        assert !_5, "overflow in addition" -> bb4;
+        _2 = _2 + _3;
+        _6 = overflows(_3 + 1_i32);
+        assert !_6, "overflow in addition" -> bb4;
     }
 
     bb4: {
-        _2 = _2 + _3;
-        _6 = overflows(_3 + 1_i32);
-        assert !_6, "overflow in addition" -> bb5;
+        _3 = _3 + 1_i32;
+        goto -> bb1;
     }
 
     bb5: {
-        _3 = _3 + 1_i32;
-        goto -> bb1;
+        _0 = _2;
+        return;
     }
 }
 

@@ -14,6 +14,7 @@ viewer/
   src/shapes.crust         module `shapes`
   src/shapes/round.crust   module `shapes::round`
   build/debug/viewer.exe
+  build/debug/viewer.pdb   what debuggers need, see the page on code generation
 ```
 
 `crust build`, `run` and `check` take the folder of a project, or a single `.crust` file, which is a program with one

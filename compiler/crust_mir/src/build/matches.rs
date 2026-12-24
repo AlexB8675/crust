@@ -97,6 +97,7 @@ enum Goal {
 struct Guard {
     condition: ExprId,
     body: BlockId,
+    scope: ScopeId,
     /// Whether it could change the matched value, so that everything known about that is lost.
     may_change: bool,
     /// `None` if only one row leads here.
@@ -176,7 +177,12 @@ impl Builder<'_> {
         let can_change = self.can_change(place) || patterns.iter().any(follows_pointer);
 
         let mut matcher = self.matcher(place, self.span(value));
-        let bodies: Vec<_> = arms.iter().map(|_| self.new_block()).collect();
+        let outer = self.scope;
+        let bodies = arms.iter().map(|arm| {
+            self.open_scope(&arm.pattern);
+            (self.new_block(), std::mem::replace(&mut self.scope, outer))
+        });
+        let bodies: Vec<_> = bodies.collect();
         let split = patterns.iter().zip(arms).map(|(pattern, arm)| match arm.guard {
             Some(_) => pattern.combinations(),
             None => Vec::new(),
@@ -184,8 +190,9 @@ impl Builder<'_> {
         let split: Vec<_> = split.collect();
         let mut rows = VecDeque::new();
         for (index, arm) in arms.iter().enumerate() {
+            let (body, scope) = bodies[index];
             let Some(condition) = arm.guard else {
-                let goal = Goal::Block(bodies[index]);
+                let goal = Goal::Block(body);
                 self.add_rows(&mut matcher.parts, WHOLE, &patterns[index], goal, &mut rows);
                 continue;
             };
@@ -193,7 +200,8 @@ impl Builder<'_> {
             let combinations = &split[index];
             matcher.guards.push(Guard {
                 condition,
-                body: bodies[index],
+                body,
+                scope,
                 may_change: can_change && guard_writes[index],
                 shared: (combinations.len() > 1).then(|| SharedGuard {
                     start: self.new_block(),
@@ -220,11 +228,21 @@ impl Builder<'_> {
             self.panic_unless(Operand::Bool(false), PanicKind::MatchedValueChanged, span);
             self.terminate(TerminatorKind::Unreachable, span);
         }
-        for (arm, body) in arms.iter().zip(bodies) {
+        // Each body goes right behind its test, and whatever comes after the `match` behind all of them.
+        let mut last = self.last;
+        for (arm, (body, scope)) in arms.iter().zip(bodies) {
+            let test = self.blocks[body].test.unwrap_or(last);
+            self.last = test;
             self.enter(body);
+            self.scope = scope;
             self.expr_into(target, arm.body);
             self.goto(end, span);
+            self.scope = outer;
+            if test == last {
+                last = self.last;
+            }
         }
+        self.last = last;
         self.enter(end);
     }
 
@@ -430,13 +448,16 @@ impl Builder<'_> {
             self.assign(slot_of(variable.local).into(), value, matcher.span);
         }
         let guard = match row.goal {
-            Goal::Block(block) => return self.goto(block, matcher.span),
+            Goal::Block(block) => {
+                self.blocks[block].test = self.current;
+                return self.goto(block, matcher.span);
+            }
             Goal::Guard(guard) => guard,
         };
         let rest = self.rest(matcher, rows, otherwise);
         let (span, unreachable) = (matcher.span, matcher.unreachable);
-        let Guard { condition, body, ref mut shared, .. } = matcher.guards[guard];
-        let Some(shared) = shared else { return self.branch(condition, body, rest) };
+        let Guard { condition, body, scope, ref mut shared, .. } = matcher.guards[guard];
+        let Some(shared) = shared else { return self.guard(condition, scope, body, rest) };
 
         let number = shared.row_count;
         shared.row_count += 1;
@@ -445,7 +466,7 @@ impl Builder<'_> {
         let failed = *shared.failed.get_or_insert_with(|| {
             let failed = self.new_block();
             self.enter(shared.start);
-            self.branch(condition, body, failed);
+            self.guard(condition, scope, body, failed);
             self.enter(failed);
             let value = Operand::Copy(shared.row.into());
             self.terminate(TerminatorKind::Switch { value, cases: Vec::new(), otherwise: unreachable }, span);
@@ -458,6 +479,14 @@ impl Builder<'_> {
             cases.push((number, rest));
             self.blocks[rest].is_target = true;
         }
+    }
+
+    /// Builds the condition of an arm, where the variables of its pattern can be used.
+    fn guard(&mut self, condition: ExprId, scope: ScopeId, body: BlockId, failed: BlockId) {
+        let outer = std::mem::replace(&mut self.scope, scope);
+        self.branch(condition, body, failed);
+        self.scope = outer;
+        self.blocks[body].test = Some(self.last);
     }
 
     /// Builds a `switch` for the first test of the first row. The rows below that test the same part go along.

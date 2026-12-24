@@ -132,19 +132,25 @@ impl Printer<'_> {
     }
 
     fn slots(&self, body: &Body) -> String {
+        // Where a name means something, unless that is the whole function.
+        let scope = |id: ScopeId| match body.scopes[id].parent {
+            None => String::new(),
+            Some(ScopeId::FUNCTION) => format!(", scope {}", id.index()),
+            Some(parent) => format!(", scope {} in {}", id.index(), parent.index()),
+        };
         let declare = |(slot, decl): (Slot, &SlotDecl)| {
             let keyword = if decl.mutable { "let mut" } else { "let" };
             let note = match decl.name {
-                Some(name) => self.names.get(name.name),
-                None if slot == Slot::RETURN => "return value",
-                None => "",
+                Some(name) => self.names.get(name.name).to_string() + &scope(decl.scope),
+                None if slot == Slot::RETURN => "return value".into(),
+                None => String::new(),
             };
             (format!("{keyword} _{}: {};", slot.index(), self.ty(decl.ty)), note)
         };
         let lines: Vec<_> = body.slots.iter_enumerated().map(declare).collect();
         let width =
             lines.iter().filter(|(_, note)| !note.is_empty()).map(|(line, _)| line.len()).max().unwrap_or(0);
-        let line = |(line, note): (String, &str)| match note {
+        let line = |(line, note): (String, String)| match &*note {
             "" => format!("    {line}\n"),
             note => format!("    {line:width$}  // {note}\n"),
         };

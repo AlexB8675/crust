@@ -9,6 +9,7 @@ use crate::Profile::{Debug, Release};
 use crate::*;
 
 mod aliasing;
+mod debug_info;
 
 const SUM: &str = include_str!("../../../tests/run/sum.crust");
 
@@ -57,7 +58,7 @@ fn compile(source: &str, profile: Profile) -> Compiled {
 }
 
 fn options(profile: Profile) -> Options {
-    Options { profile, cpu: DEFAULT_CPU.into(), assume_alias: false }
+    Options { profile, cpu: DEFAULT_CPU.into(), assume_alias: false, debug_info: false }
 }
 
 fn ir(source: &str, profile: Profile) -> String {
@@ -446,10 +447,16 @@ fn structs_cost_nothing_when_optimized() {
     assert_contains(&ir(source, Release), &["ret i32 41"]);
 }
 
-/// The code of one function, up to its closing brace.
+/// The code of one function of the program, up to its closing brace.
 fn function<'a>(ir: &'a str, name: &str) -> &'a str {
+    let is_main = name == "main";
+    definition(ir, &if is_main { name.into() } else { format!("crust.{name}") })
+}
+
+/// The same for any function, by its name in LLVM.
+fn definition<'a>(ir: &'a str, name: &str) -> &'a str {
     let mut functions = ir.split("\ndefine ").filter_map(|text| text.split("\n}").next());
-    let head = format!("@crust.{name}(");
+    let head = format!("@{name}(");
     let is_wanted = |text: &&str| text.lines().next().unwrap().contains(&head);
     functions.find(is_wanted).unwrap_or_else(|| panic!("no `{name}` in:\n{ir}"))
 }

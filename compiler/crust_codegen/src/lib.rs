@@ -5,12 +5,15 @@
 mod aliasing;
 mod calls;
 mod constants;
+mod debug_info;
 mod function;
 mod llvm;
 mod memory;
 mod runtime;
 #[cfg(test)]
 mod tests;
+mod type_names;
+mod visualizers;
 
 use std::fmt;
 use std::path::Path;
@@ -18,13 +21,15 @@ use std::path::Path;
 use crust_mir::{self as mir, GlobalId, Summaries};
 use crust_resolve::FnId;
 use crust_source::{IdVec, Interner, SourceMap};
-use crust_typeck::{Layouts, TypeId, Types};
+use crust_typeck::{Layouts, Types};
 
 use aliasing::Rule;
 use constants::Globals;
+use debug_info::DebugInfo;
 use llvm::Session;
 pub use llvm::llvm_version;
 use runtime::Runtime;
+pub use visualizers::visualizers;
 
 /// The processor that programs are built for by default: any x86-64 with AVX2.
 pub const DEFAULT_CPU: &str = "x86-64-v3";
@@ -42,6 +47,8 @@ pub struct Options {
     pub cpu: String,
     /// Whether every pointer parameter counts as one with an `alias`.
     pub assume_alias: bool,
+    /// Whether to describe the program to debuggers. This changes nothing in the code.
+    pub debug_info: bool,
 }
 
 /// A program that has passed every check.
@@ -55,6 +62,13 @@ pub struct Input<'a> {
     pub layouts: &'a Layouts,
     pub names: &'a Interner,
     pub sources: &'a SourceMap,
+}
+
+impl Input<'_> {
+    /// The function where the program starts.
+    fn main(&self) -> FnId {
+        self.functions[0]
+    }
 }
 
 #[derive(Debug)]
@@ -89,30 +103,39 @@ pub fn emit_ir(input: &Input, options: &Options) -> Result<String, CodegenError>
 
 fn generate(input: &Input, options: &Options) -> Result<Session, CodegenError> {
     let session = Session::new(options)?;
+    write_program(&session, input, options);
+    session.verify()?;
+    session.optimize(options.profile)?;
+    Ok(session)
+}
+
+/// Writes the whole program into the module of the session.
+fn write_program(session: &Session, input: &Input, options: &Options) {
     // Without the rule, it doesn't matter where pointers come from.
     let needed = if options.assume_alias { &[] } else { input.functions };
     let summaries = Summaries::compute(input.program, input.types, input.layouts, needed);
     let rule = |id: FnId| if options.assume_alias { Rule::Nothing } else { Rule::of(id, input, &summaries) };
     let mut functions: IdVec<FnId, _> = input.program.fns.iter().map(|_| None).collect();
     for id in input.functions {
-        let function = &input.program.fns[*id];
-        functions[*id] = Some(calls::declare(&session, input, function, rule(*id)));
+        functions[*id] = Some(calls::declare(session, input, *id, rule(*id)));
     }
-    let globals = constants::define(&session, input);
-    let mut module = Module { session: &session, input, functions, globals, runtime: Runtime::default() };
+    let globals = constants::define(session, input);
+    let mut debug_info = options.debug_info.then(|| DebugInfo::new(session, input, options.profile));
+    if let Some(debug_info) = &mut debug_info {
+        input.globals.iter().for_each(|id| debug_info.global(*id, globals[id]));
+    }
+    let runtime = Runtime::default();
+    let mut module = Module { session, input, functions, globals, runtime, debug_info };
     for id in input.functions {
         if let Some(body) = &input.program.fns[*id].body {
             let summaries = (rule(*id) == Rule::Scopes).then_some(&summaries);
             function::define(&mut module, *id, body, summaries);
         }
     }
-    module.runtime.define(&session);
-    let main = input.functions[0];
-    let returns_value = input.program.fns[main].signature.ret != TypeId::UNIT;
-    runtime::define_main(&session, module.function(main), returns_value);
-    session.verify()?;
-    session.optimize(options.profile)?;
-    Ok(session)
+    module.runtime.define(session);
+    if let Some(debug_info) = module.debug_info {
+        debug_info.finish();
+    }
 }
 
 /// What the functions of a program share while they are generated.
@@ -122,6 +145,7 @@ struct Module<'a> {
     functions: IdVec<FnId, Option<llvm::Function>>,
     globals: Globals,
     runtime: Runtime,
+    debug_info: Option<DebugInfo<'a>>,
 }
 
 impl Module<'_> {

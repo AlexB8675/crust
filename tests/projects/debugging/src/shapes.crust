@@ -1,0 +1,26 @@
+pub struct Circle {
+    pub id: i32,
+    pub radius: f64,
+}
+
+pub enum Shape {
+    Dot,
+    Round(Circle),
+}
+
+impl Circle {
+    pub fn new(id: i32, radius: f64) -> Circle {
+        Circle { id: id, radius: radius }
+    }
+
+    pub fn area(*const self) -> f64 {
+        let size = self.radius;
+        let copy = *self;
+        let steps = 3;
+        {
+            let size = size * size;
+            let steps = steps as f64;
+            size * steps
+        }
+    }
+}

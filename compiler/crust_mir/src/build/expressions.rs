@@ -62,12 +62,17 @@ impl Builder<'_> {
         }
         match &body.exprs[id].kind {
             ExprKind::Block { stmts, tail } => {
+                let outer = self.scope;
                 for &stmt in stmts {
                     self.expr_into(None, stmt);
+                    if let ExprKind::Let { pattern, .. } = &body.exprs[stmt].kind {
+                        self.open_scope(pattern);
+                    }
                 }
                 if let Some(tail) = tail {
                     self.expr_into(target, *tail);
                 }
+                self.scope = outer;
             }
             ExprKind::If { cond, then, otherwise } => self.if_into(target, *cond, *then, *otherwise, span),
             ExprKind::Match { value, arms, source } => self.match_into(target, id, *value, arms, *source),

@@ -12,9 +12,10 @@ flow of a program run here, and it is what code generation reads.
 |---|---|
 | `Function` | The signature and the body of a function, and its path, which no other function has: `viewer::shapes::Circle::area`. |
 | `Global`, `GlobalId` | A constant or a global variable, with its type and its value as a `ConstValue`. |
-| `Body` | The slots and blocks of one function. |
+| `Body` | The slots, blocks and scopes of one function. |
 | `Slot` | The memory for one value. `_0` is the return value, then come the parameters, the variables and the temporaries. |
 | `Block` | Statements that run in order, and a terminator. `bb0` is where the function starts. |
+| `Scope` | A part of the source where the same variables have a meaning. It only matters for debuggers. |
 | `Place` | Memory that can be read, written or pointed to: a slot, or what some steps lead to from there. The steps of all places are in one list in the `Body`, so a `Place` is small and can be copied. |
 | `Projection` | One of these steps. `Deref` goes to what a pointer points to, `Field` to a field of a struct or tuple, `VariantField` to one of an enum that is this variant, `Element` to a value of an array with a known number, and `Index` to the one whose number is in a slot. |
 | `Statement` | `Assign` stores an `Rvalue` in a place. `SetVariant` makes an enum a certain variant. `Declare`, `Read` and `Change` mark what the source does to a variable, for the checks below. |
@@ -43,6 +44,7 @@ flow of a program run here, and it is what code generation reads.
 - Constants fit their type.
 - `if` and `assert` use a `bool`, and calls pass the right arguments.
 - A `switch` is on a whole number, a `char` or a `bool`, and has each case once.
+- Every scope comes after the one around it, and the first one, the function, has none around it.
 
 Integer operators in an `Rvalue` always wrap. Where the language wants a panic, an `assert` comes first. Dividing by
 zero, shifting too far, and using a value that an array or a slice doesn't have have no result at all, so a check
@@ -175,6 +177,23 @@ Checks that a constant makes unnecessary are left out: `n / 2` has none.
 
 A value that nobody uses isn't computed, but its checks stay: `7 / a;` still panics when `a` is 0.
 
+### Scopes
+
+Every slot, statement and terminator knows its scope, so that debuggers can show the variables that have a meaning at
+each step. A `let` opens a scope that ends with the block around it, and so does every arm of a `match` whose pattern
+has variables. Two variables with the same name are therefore never in the same scope:
+
+```crust
+fn f(n: i32) -> i32 {   // the function has scope 0, with `n`
+    let x = n;          // scope 1 starts here
+    let x = x + 1;      // scope 2 in 1: the first `x` can't be seen from here on
+    x
+}                       // both end
+```
+
+The value of a `let` still belongs to the scope before it. Blocks are in the order of the source, so the code of each
+scope is in one piece. Only an optimizer moves it apart.
+
 ## Initialization and mutability
 
 `check_initialized` runs right after building and reports two errors:
@@ -263,7 +282,8 @@ Sets have room for 1,024 parameters. Those after the 1,023rd share a number, and
 
 ## Printers
 
-`crust check --dump=mir` prints the text form below. `--dump=mir-graph` prints the same blocks as a graph
+`crust check --dump=mir` prints the text form below. Behind the name of a variable is its scope, such as `x, scope 2
+in 1`, unless that is the whole function. `--dump=mir-graph` prints the same blocks as a graph
 in the Graphviz language: `crust check FILE --dump=mir-graph | dot -Tsvg -o graph.svg`.
 
 ## Example

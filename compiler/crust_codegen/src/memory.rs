@@ -201,7 +201,7 @@ impl FunctionGenerator<'_, '_> {
         let int = self.session.int_type(POINTER_BITS);
         let constant = |value: u64| self.session.int(int, value.into(), false);
         let counter = self.session.allocate_at_start(self.start, int, POINTER_BITS as u64 / 8);
-        let [fill, filled] = ["fill", "filled"].map(|name| self.session.block(self.function, name));
+        let [filled, fill] = ["filled", "fill"].map(|name| self.session.block_here(self.function, name));
         self.session.store(constant(0), counter);
         self.session.jump(fill);
 

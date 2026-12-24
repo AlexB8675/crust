@@ -41,14 +41,12 @@ pub struct Packages {
     /// The program comes first, and each library after the first one that lists it.
     pub all: IdVec<LibraryId, Package>,
     pub linked: Vec<LinkedLibrary>,
-    /// The files that have been read.
-    pub manifests: Vec<PathBuf>,
 }
 
 /// Finds all libraries, beginning with the project in `folder`. Returns `None` if something is wrong, which is
 /// reported.
 pub fn find(session: &mut Session, folder: &Path) -> Option<Packages> {
-    let packages = Packages { all: IdVec::new(), linked: Vec::new(), manifests: Vec::new() };
+    let packages = Packages { all: IdVec::new(), linked: Vec::new() };
     let start = project::real_path(folder).unwrap_or_default();
     let (known, names) = (BTreeMap::new(), BTreeMap::new());
     let mut finder = Finder { session, start: &start, packages, known, names, open: Vec::new() };
@@ -75,7 +73,6 @@ impl Finder<'_> {
     /// lists it.
     fn package(&mut self, folder: PathBuf, listed: Option<&Entry>) -> Option<LibraryId> {
         let path = folder.join(manifest::FILE_NAME);
-        self.packages.manifests.push(path.clone());
         let mut shown = PathBuf::new();
         let show = |name: Option<&str>| {
             shown = relative(self.start, &folder).unwrap_or_else(|| {
@@ -86,7 +83,7 @@ impl Finder<'_> {
         };
         let Session { sources, diagnostics, .. } = &mut *self.session;
         self.known.insert(folder.clone(), None);
-        let manifest = manifest::add(project::read(&path), show, sources, diagnostics)?;
+        let manifest = manifest::add(&path, show, sources, diagnostics)?;
         let name = manifest.name;
         if let Some(first) = self.names.insert(name.text.clone(), name.span) {
             let message = format!("two projects in this program are called `{}`", name.text);

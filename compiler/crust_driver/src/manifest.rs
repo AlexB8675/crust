@@ -1,7 +1,7 @@
 //! Reads `crust.toml`, which says what a project is called and what it needs.
 
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crust_diagnostics::{Code, Diagnostic, Diagnostics};
 use crust_source::{FileId, SourceMap, Span};
@@ -9,7 +9,7 @@ use crust_syntax::name_problem;
 use serde::Deserialize;
 use toml::Spanned;
 
-use crate::project::Unreadable;
+use crate::project::{Unreadable, read};
 
 pub const FILE_NAME: &str = "crust.toml";
 
@@ -42,14 +42,14 @@ pub struct Manifest {
 
 /// Adds a `crust.toml` to the source files, and reads what is in it. `None` if that isn't possible, which is reported.
 ///
-/// The path in messages can depend on the name of the project, so `path` gets that if it is known.
+/// Its path in messages can depend on the name of the project, so `shown` gets that if it is known.
 pub fn add(
-    read: Result<String, Unreadable>,
-    path: impl FnOnce(Option<&str>) -> PathBuf,
+    path: &Path,
+    shown: impl FnOnce(Option<&str>) -> PathBuf,
     sources: &mut SourceMap,
     out: &mut Diagnostics,
 ) -> Option<Manifest> {
-    let (text, problem) = match read {
+    let (text, problem) = match read(path) {
         Ok(text) => (text, None),
         Err(Unreadable { text, problem }) => (text, Some(problem)),
     };
@@ -58,7 +58,7 @@ pub fn add(
     let written = if problem.is_none() { Some(toml::from_str::<Written>(&text)) } else { None };
     let name =
         written.as_ref().and_then(|written| written.as_ref().ok()).map(|written| written.name.get_ref());
-    let file = sources.add(path(name.map(String::as_str)), text);
+    let file = sources.add_from(path.into(), shown(name.map(String::as_str)), text);
     let end = sources.text(file).len();
     let error =
         |span: Range<usize>, message: String| Diagnostic::error(Code::E0210, span_of(file, span), message);

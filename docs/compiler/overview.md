@@ -112,39 +112,39 @@ how it gets there:
 fn area(_1: *const Shape) -> i32 {
     let _0: i32;           // return value
     let _1: *const Shape;  // shape
-    let _2: i32;           // side
-    let _3: Size;          // size
+    let _2: i32;           // side, scope 1
+    let _3: Size;          // size, scope 2
     let _4: u32;
 
     bb0: {
         _4 = variant((*_1));
-        switch _4 { 0 -> bb3, 1 -> bb4, else bb1 };
+        switch _4 { 0 -> bb1, 1 -> bb2, else bb4 };
     }
 
     bb1: {
-        unreachable;
+        _2 = ((*_1) as Square).0;
+        _0 = _2 * _2;
+        goto -> bb3;
     }
 
     bb2: {
-        return;
+        _3 = ((*_1) as Rectangle).0;
+        _0 = _3.0 * _3.1;
+        goto -> bb3;
     }
 
     bb3: {
-        _2 = ((*_1) as Square).0;
-        _0 = _2 * _2;
-        goto -> bb2;
+        return;
     }
 
     bb4: {
-        _3 = ((*_1) as Rectangle).0;
-        _0 = _3.0 * _3.1;
-        goto -> bb2;
+        unreachable;
     }
 }
 
 fn main() -> i32 {
     let _0: i32;    // return value
-    let _1: Shape;  // shape
+    let _1: Shape;  // shape, scope 1
     let _2: *const Shape;
 
     bb0: {
@@ -165,7 +165,7 @@ fn main() -> i32 {
 
 ```llvm
 define noundef i32 @main() local_unnamed_addr #0 {
-start:
+crust.area.exit:
   ret i32 42
 }
 ```
@@ -194,6 +194,7 @@ cargo test --release -p crust_driver --test speed -- --ignored --nocapture
 | `compiler/crust_driver/tests/libraries.rs` | `crust.toml`, libraries and C libraries. |
 | `compiler/crust_driver/tests/threads.rs` | 200 random projects, half of them with mistakes. The number of threads must not change anything. |
 | `compiler/crust_driver/tests/commands.rs` | The `crust` command. |
+| `compiler/crust_driver/tests/debugging.rs` | `tests/projects/debugging` as debuggers see it. One test drives Visual Studio, and only runs with `--ignored`. |
 | `compiler/crust_driver/tests/robustness.rs` | 20,000 broken programs and 7,000 generated ones. None may crash the compiler. |
 | `compiler/crust_driver/tests/results.rs` | 960 random functions with numbers. They must compute the same in Crust and in Rust. |
 | `compiler/crust_driver/tests/data.rs` | The same for 720 functions with structs, enums, arrays, slices, pointers and `match`. |

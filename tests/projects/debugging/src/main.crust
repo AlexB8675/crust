@@ -1,0 +1,64 @@
+// `crust_driver/tests/debugging.rs` stops this program at some of its lines and looks at the variables.
+use shapes::{Circle, Shape};
+
+extern "C" {
+    fn putchar(c: i32) -> i32;
+}
+
+enum Color { Red, Green, Blue }
+
+enum Value {
+    Null,
+    Number(f64),
+    Text(str),
+    Pair { first: i32, second: Color },
+}
+
+enum Found {
+    None,
+    Some(*const Circle),
+}
+
+const LIMITS: [i32; 3] = [10, 20, 30];
+static mut CALLS: i32 = 0;
+
+fn find(circles: *const [Circle], id: i32) -> Found {
+    let mut i = 0;
+    while i < circles.len() {
+        if circles[i].id == id {
+            return Found::Some(&circles[i]);
+        }
+        i += 1;
+    }
+    Found::None
+}
+
+fn show(values: *const [Value], name: str, shape: Shape, small: (i8, bool)) -> i32 {
+    let color = Color::Blue;
+    let letter = 'é';
+    let count = values.len() as i32;
+    count + LIMITS[0]
+}
+
+fn fibonacci(n: i32) -> i32 {
+    CALLS += 1;
+    if n < 2 {
+        return n;
+    }
+    let before = fibonacci(n - 1);
+    before + fibonacci(n - 2)
+}
+
+fn main() -> i32 {
+    let circles = [Circle::new(1, 0.5), Circle::new(2, 1.5), Circle::new(3, 2.5)];
+    let list = &circles[..];
+    let found = find(list, 2);
+    let nothing = find(list, 9);
+    let pair = Value::Pair { first: 7, second: Color::Green };
+    let values = [Value::Null, Value::Number(4.25), Value::Text("héllo"), pair];
+    let area = circles[1].area();
+    let shown = show(&values[..], "name", Shape::Round(circles[2]), (-5, true));
+    let result = fibonacci(10);
+    putchar('0' as i32 + shown % 10);
+    if CALLS > 100 { result } else { area as i32 }
+}

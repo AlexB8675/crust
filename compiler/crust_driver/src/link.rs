@@ -24,13 +24,17 @@ pub enum LinkError {
 /// What goes into a program.
 pub struct Parts<'a> {
     pub object: &'a Path,
+    /// How Visual Studio shows the values of the program, as a `.natvis` file.
+    pub visualizers: &'a Path,
+    pub is_optimized: bool,
     pub libraries: &'a [LinkedLibrary],
     /// The C functions that the program declares, and where.
     pub functions: Vec<(&'a str, Span)>,
 }
 
 /// Links an object file with C libraries, the standard one included. The program is made in `folder`, which is for
-/// temporary files, and gets the name `name`. Returns where it is.
+/// temporary files, and gets the name `name`. Returns where it is. What debuggers need is beside it, in a file whose name
+/// ends with `.pdb`.
 pub fn link(parts: &Parts, folder: &Path, name: &OsStr) -> Result<PathBuf, LinkError> {
     let Some(tool) = find_msvc_tools::find_tool("x86_64", "link.exe") else {
         let problem = "the linker of Visual Studio was not found; install its C++ build tools";
@@ -41,11 +45,20 @@ pub fn link(parts: &Parts, folder: &Path, name: &OsStr) -> Result<PathBuf, LinkE
     let start = folder.join("linked");
     fs::create_dir(&start).map_err(failed)?;
     let program = start.join(name);
-    let mut out = OsString::from("/out:");
-    out.push(&program);
+    let paths = [
+        ("/out:", &*program),
+        ("/pdb:", &program.with_extension("pdb")),
+        ("/natvis:", parts.visualizers),
+        ("", parts.object),
+    ];
+    let paths = paths.map(|(option, path)| {
+        let mut argument = OsString::from(option);
+        argument.push(path);
+        argument
+    });
     // There can be more libraries than a command line has room for.
     let libraries = parts.libraries.iter().map(|library| &*library.argument);
-    let arguments: Vec<&OsStr> = [&*out, parts.object.as_os_str()].into_iter().chain(libraries).collect();
+    let arguments: Vec<&OsStr> = paths.iter().map(|path| &**path).chain(libraries).collect();
     let list = folder.join("arguments.txt");
     fs::write(&list, argument_file(&arguments)).map_err(failed)?;
     let mut list_argument = OsString::from("@");
@@ -55,6 +68,9 @@ pub fn link(parts: &Parts, folder: &Path, name: &OsStr) -> Result<PathBuf, LinkE
         .current_dir(&start)
         // `/Brepro` keeps the time out of the program, so that every build gives the same file.
         .args(["/nologo", "/Brepro", "/subsystem:console", "/defaultlib:libcmt"])
+        // The program only has the name of the `.pdb`, which debuggers look for beside it.
+        .args(["/debug", "/pdbaltpath:%_PDB%", "/incremental:no", "/opt:ref"])
+        .arg(if parts.is_optimized { "/opt:icf" } else { "/opt:noicf" })
         .arg(list_argument)
         .output()
         .map_err(failed)?;
@@ -184,7 +200,8 @@ mod tests {
             .map(|(index, name)| LinkedLibrary { argument: name.into(), listed: span(index) })
             .collect();
         let functions = vec![("first", span(10)), ("second", span(11))];
-        let parts = Parts { object: Path::new("program.obj"), libraries: &libraries, functions };
+        let (object, visualizers) = (Path::new("program.obj"), Path::new("program.natvis"));
+        let parts = Parts { object, visualizers, is_optimized: false, libraries: &libraries, functions };
         for (line, want) in [
             ("LINK : fatal error LNK1181: cannot open input file 'my_user32.lib'", Some(1)),
             ("LINK : fatal error LNK1181: cannot open input file 'USER32.LIB'", Some(0)),

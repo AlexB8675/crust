@@ -56,10 +56,11 @@ fn body(id: FnId, function: &hir::Function, typed: &Typed, options: BuildOptions
     let (body, body_types) = (function.body.as_ref()?, typed.bodies[id].as_ref()?);
     let (types, signature) = (&typed.types, &typed.signatures[id]);
     let mut slots = IdVec::new();
-    slots.push(SlotDecl { ty: signature.ret, name: None, mutable: false, address_taken: false });
+    let scope = ScopeId::FUNCTION;
+    slots.push(SlotDecl { ty: signature.ret, name: None, mutable: false, address_taken: false, scope });
     for (id, local) in body.locals.iter_enumerated() {
         let (ty, name) = (body_types.locals[id], Some(local.name));
-        slots.push(SlotDecl { ty, name, mutable: local.mutable, address_taken: false });
+        slots.push(SlotDecl { ty, name, mutable: local.mutable, address_taken: false, scope });
     }
     for (id, _) in body.exprs.iter_enumerated() {
         if let Some(local) = variable_with_address(id, body, body_types, types) {
@@ -75,7 +76,10 @@ fn body(id: FnId, function: &hir::Function, typed: &Typed, options: BuildOptions
         may_write: may_write(body, body_types),
         slots,
         projections: Vec::new(),
+        scopes: IdVec::from_iter([Scope { parent: None, span: function.span }]),
+        scope,
         blocks: IdVec::new(),
+        last: BlockId::ENTRY,
         current: None,
         loops: Vec::new(),
     };
@@ -144,6 +148,11 @@ struct PendingBlock {
     terminator: Option<Terminator>,
     /// Whether something jumps here.
     is_target: bool,
+    /// The next one in the finished function.
+    next: Option<BlockId>,
+    /// For the body of an arm, the last block that tests its pattern or condition. The two belong together, but the
+    /// body is only built after the tests for all arms.
+    test: Option<BlockId>,
 }
 
 struct LoopBlocks {
@@ -161,7 +170,12 @@ struct Builder<'a> {
     may_write: Vec<bool>,
     slots: IdVec<Slot, SlotDecl>,
     projections: Vec<Projection>,
+    scopes: IdVec<ScopeId, Scope>,
+    /// The scope of what is being built.
+    scope: ScopeId,
     blocks: IdVec<BlockId, PendingBlock>,
+    /// The next block that is entered comes after this one in the finished function.
+    last: BlockId,
     /// The block being filled, or `None` where the code can't be reached. Nothing is built there.
     current: Option<BlockId>,
     loops: Vec<LoopBlocks>,
@@ -171,18 +185,31 @@ impl Builder<'_> {
     fn function(mut self, param_count: usize, span: Span) -> Body {
         self.current = Some(self.new_block());
         self.expr_into(self.return_place(), self.body.root);
-        self.terminate(TerminatorKind::Return, span);
-
-        let finish = |block: PendingBlock| Block {
-            statements: block.statements,
-            terminator: block.terminator.unwrap_or(Terminator { kind: TerminatorKind::Unreachable, span }),
-        };
+        // This happens at the closing brace.
+        self.terminate(TerminatorKind::Return, Span { start: span.end - 1, ..span });
         Body {
             slots: self.slots,
             param_count: param_count as u32,
-            blocks: self.blocks.into_iter().map(finish).collect(),
+            scopes: self.scopes,
+            blocks: in_order(self.blocks, span),
             projections: self.projections,
         }
+    }
+
+    /// Opens a scope for the variables of a pattern, if it has any. It lasts until the caller sets the old one again.
+    fn open_scope(&mut self, pattern: &hir::Pattern) {
+        if pattern.has_variables() && self.current.is_some() {
+            self.scope = self.scopes.push(Scope { parent: Some(self.scope), span: pattern.span });
+            self.declare(pattern);
+        }
+    }
+
+    /// Puts the variables of a pattern into the current scope.
+    fn declare(&mut self, pattern: &hir::Pattern) {
+        if let hir::PatternKind::Bind(local) = pattern.kind {
+            self.slots[slot_of(local)].scope = self.scope;
+        }
+        pattern.parts().for_each(|part| self.declare(part));
     }
 
     /// Where a returned value goes, or `None` when there is nothing to return.
@@ -191,7 +218,8 @@ impl Builder<'_> {
     }
 
     fn temporary(&mut self, ty: TypeId) -> Slot {
-        self.slots.push(SlotDecl { ty, name: None, mutable: false, address_taken: false })
+        let scope = self.scope;
+        self.slots.push(SlotDecl { ty, name: None, mutable: false, address_taken: false, scope })
     }
 
     fn new_block(&mut self) -> BlockId {
@@ -201,6 +229,10 @@ impl Builder<'_> {
     /// Continues in `block`, or stops building if nothing jumps to it.
     fn enter(&mut self, block: BlockId) {
         self.current = self.blocks[block].is_target.then_some(block);
+        if self.current.is_some() {
+            self.blocks[block].next = self.blocks[self.last].next.replace(block);
+            self.last = block;
+        }
     }
 
     /// Ends the current block.
@@ -209,7 +241,7 @@ impl Builder<'_> {
             for target in kind.targets() {
                 self.blocks[target].is_target = true;
             }
-            self.blocks[current].terminator = Some(Terminator { kind, span });
+            self.blocks[current].terminator = Some(Terminator { kind, span, scope: self.scope });
         }
     }
 
@@ -219,7 +251,7 @@ impl Builder<'_> {
 
     fn statement(&mut self, kind: StatementKind, span: Span) {
         if let Some(current) = self.current {
-            self.blocks[current].statements.push(Statement { kind, span });
+            self.blocks[current].statements.push(Statement { kind, span, scope: self.scope });
         }
     }
 
@@ -254,4 +286,25 @@ impl Builder<'_> {
         self.terminate(TerminatorKind::Assert { cond, expected, panic, next }, span);
         self.enter(next);
     }
+}
+
+/// The finished blocks in their order, without those that nothing jumps to. Only `Unreachable` ends a block that isn't
+/// finished.
+fn in_order(mut blocks: IdVec<BlockId, PendingBlock>, span: Span) -> IdVec<BlockId, Block> {
+    let mut new_ids = vec![None; blocks.len()];
+    let order: Vec<_> = std::iter::successors(Some(BlockId::ENTRY), |block| blocks[*block].next).collect();
+    let is_left = |id: &BlockId| blocks[*id].is_target && blocks[*id].terminator.is_none();
+    let order: Vec<_> = order.iter().copied().chain(blocks.ids().filter(is_left)).collect();
+    for (index, block) in order.iter().enumerate() {
+        new_ids[block.index()] = Some(BlockId::from_index(index));
+    }
+    let finish = |id: &BlockId| {
+        let block = std::mem::take(&mut blocks[*id]);
+        let (kind, scope) = (TerminatorKind::Unreachable, ScopeId::FUNCTION);
+        let mut terminator = block.terminator.unwrap_or(Terminator { kind, span, scope });
+        let new_id = |id: BlockId| new_ids[id.index()].expect("something jumps to it");
+        terminator.kind.for_each_target_mut(|target| *target = new_id(*target));
+        Block { statements: block.statements, terminator }
+    };
+    order.iter().map(finish).collect()
 }

@@ -412,6 +412,11 @@ impl Types {
         &self.adts[id]
     }
 
+    /// All types that the program and its libraries define.
+    pub fn definitions(&self) -> impl Iterator<Item = (AdtId, TypeId)> {
+        self.adts.iter_enumerated().map(|(id, _)| (id, self.adt_type(id)))
+    }
+
     /// The type that a definition makes.
     pub(crate) fn adt_type(&self, id: AdtId) -> TypeId {
         self.table.type_ids[&Type::Adt(id)]
