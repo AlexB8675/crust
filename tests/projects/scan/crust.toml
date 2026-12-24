@@ -1,0 +1,2 @@
+# Splits a line into names, numbers and signs. `calculator` uses it.
+name = "scan"

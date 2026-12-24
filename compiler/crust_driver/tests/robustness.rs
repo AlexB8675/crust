@@ -4,13 +4,15 @@
 
 mod common;
 
+use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
 
 use crust_codegen::Profile;
-use crust_driver::{BuildError, BuildRequest, Dump, Project, Session, dump};
+use crust_driver::{BuildError, BuildRequest, Dump, Project, Session, dump, open};
 use crust_syntax::with_deep_stack;
 
-use common::{Random, data, mixed_up, sources};
+use common::{Random, data, folder, mixed_up, side_by_side, sources};
 
 const TOKENS: &[&str] = &[
     "fn", "pub", "extern", "\"C\"", "let", "mut", "if", "else", "while", "break", "continue", "return",
@@ -153,16 +155,21 @@ fn compile(source: &str, profile: Profile) -> bool {
     let mut session = Session::default();
     let file = session.sources.add("random.crust".into(), source.into());
     let project = Project::single_file(file, &session.sources);
+    compile_project(session, &project, profile).unwrap()
+}
+
+/// The same for a project. The error is a problem outside of the program.
+fn compile_project(mut session: Session, project: &Project, profile: Profile) -> Result<bool, String> {
     let request = BuildRequest { profile, cpu: "x86-64-v3".into(), assume_alias: false, output: None };
-    let result = dump(&mut session, &project, &request, Dump::LlvmIr);
+    let result = dump(&mut session, project, &request, Dump::LlvmIr);
     let has_errors = session.diagnostics.has_errors();
     let messages = session.take_messages();
     match result {
         Ok(_) => assert!(!has_errors, "{messages}"),
         Err(BuildError::Program) => assert!(has_errors, "it failed without an error"),
-        Err(BuildError::Tool(problem)) => panic!("{problem}"),
+        Err(BuildError::Tool(problem)) => return Err(problem),
     }
-    !has_errors
+    Ok(!has_errors)
 }
 
 /// Compiles `count` programs on all processors, and returns how many of them have no errors.
@@ -219,4 +226,173 @@ fn random_programs_compile() {
         // Otherwise this test says nothing about the later stages.
         assert!(correct > 500, "only {correct} programs have no errors");
     }
+}
+
+/// The files of a project, each with its path and its content.
+type Files = Vec<(String, Vec<u8>)>;
+
+/// Some projects in `tests/projects`, with the libraries that they use.
+fn sample_projects() -> Vec<(&'static str, Files)> {
+    fn read(top: &Path, inside: &str, files: &mut Files) {
+        let mut entries: Vec<_> =
+            fs::read_dir(top.join(inside)).unwrap().map(|entry| entry.unwrap()).collect();
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let path = format!("{inside}/{}", entry.file_name().to_str().unwrap());
+            if !entry.path().is_dir() {
+                files.push((path, fs::read(entry.path()).unwrap()));
+            } else if entry.file_name() != "build" {
+                read(top, &path, files);
+            }
+        }
+    }
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/projects");
+    let samples: [&[&str]; 6] = [
+        &["calculator", "scan"],
+        &["viewer", "json_like"],
+        &["shapes"],
+        &["same_names"],
+        &["debugging"],
+        &["library_circle"],
+    ];
+    let all = samples.iter().map(|folders| {
+        let mut files = Files::new();
+        folders.iter().for_each(|folder| read(&top, folder, &mut files));
+        files.retain(|(path, _)| !path.ends_with("expected.txt"));
+        (folders[0], files)
+    });
+    all.collect()
+}
+
+/// Does what can happen to the files of a project: moved lines, lost and renamed files, broken text.
+fn damage(random: &mut Random, files: &mut Files) {
+    const NAMES: &[&str] = &[
+        "main.crust",
+        "lib.crust",
+        "tree.crust",
+        "Tree.crust",
+        "scan.crust",
+        "2d.crust",
+        "a b.crust",
+        "é.crust",
+        "main/main.crust",
+        "deep/er/shapes.crust",
+        "crust.toml",
+        "notes.txt",
+        ".crust",
+        "self.crust",
+        "fn.crust",
+    ];
+    const ENTRIES: &[&str] = &[
+        "name = \"scan\"",
+        "name = \"\"",
+        "name = 5",
+        "name = \"fn\"",
+        "libraries = [\"../scan\"]",
+        "libraries = [\".\"]",
+        "libraries = [\"..\", \"../nope\"]",
+        "libraries = \"../scan\"",
+        "link = [\"nope.lib\", \"./nope.lib\"]",
+        "link = [5]",
+        "[package]",
+        "= =",
+        "\"",
+        "[[",
+        "é = 1",
+        "libraries = [",
+        "]",
+        "#",
+    ];
+    if files.is_empty() {
+        return;
+    }
+    let at = random.below(files.len());
+    let is_settings = files[at].0.ends_with("crust.toml");
+    let line = |random: &mut Random, content: &[u8]| {
+        let starts: Vec<_> = (0..content.len()).filter(|at| *at == 0 || content[at - 1] == b'\n').collect();
+        let start = if starts.is_empty() { 0 } else { starts[random.below(starts.len())] };
+        let end = content[start..].iter().position(|byte| *byte == b'\n');
+        start..end.map_or(content.len(), |end| start + end + 1)
+    };
+    match random.below(if is_settings { 12 } else { 8 }) {
+        0 => drop(files.remove(at)),
+        1 | 2 => {
+            let (path, content) = files[at].clone();
+            let new = format!("{}/{}", path.rsplit_once('/').unwrap().0, random.pick(NAMES));
+            if random.below(3) > 0 {
+                files.remove(at);
+            }
+            files.push((new, content));
+        }
+        3 | 4 => {
+            // Some lines go to another file.
+            let to = random.below(files.len());
+            for _ in 0..1 + random.below(4) {
+                let range = line(random, &files[at].1);
+                let moved: Vec<u8> = files[at].1.drain(range).collect();
+                let place = line(random, &files[to].1).start;
+                files[to].1.splice(place..place, moved);
+            }
+        }
+        5 => {
+            let place = random.below(files[at].1.len() + 1);
+            files[at].1.splice(place..place, [0xff, random.next() as u8]);
+        }
+        6 | 7 => {
+            if let Ok(text) = String::from_utf8(files[at].1.clone())
+                && !text.trim().is_empty()
+            {
+                files[at].1 = mixed_up(random, &text).into();
+            }
+        }
+        _ => {
+            let range = line(random, &files[at].1);
+            let range = if random.below(2) == 0 { range } else { range.start..range.start };
+            files[at].1.splice(range, format!("{}\n", random.pick(ENTRIES)).into_bytes());
+        }
+    }
+}
+
+#[test]
+fn damaged_projects_never_panic() {
+    let samples = sample_projects();
+    let top = folder("robustness_projects");
+    let results = side_by_side(1_200, |seed| {
+        let mut random = Random(seed as u64);
+        let (name, mut files) = samples[random.below(samples.len())].clone();
+        for _ in 0..1 + random.below(3) {
+            damage(&mut random, &mut files);
+        }
+        let place = top.join(seed.to_string());
+        fs::create_dir_all(place.join(name)).unwrap();
+        for (path, content) in &files {
+            let path: PathBuf = place.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
+        }
+        let work = || {
+            let mut session = Session::default();
+            let profile = if seed % 2 == 0 { Profile::Debug } else { Profile::Release };
+            let result = match open(&mut session, Some(&place.join(name))) {
+                Ok(project) => compile_project(session, &project, profile),
+                Err(BuildError::Program) => {
+                    assert!(session.diagnostics.has_errors(), "it failed without an error");
+                    Ok(false)
+                }
+                Err(BuildError::Tool(problem)) => Err(problem),
+            };
+            assert!(!matches!(&result, Err(problem) if problem.is_empty()));
+            result.ok()
+        };
+        let result = catch_unwind(AssertUnwindSafe(|| with_deep_stack(work)));
+        // What is left there shows what crashed the compiler.
+        let result =
+            result.unwrap_or_else(|_| panic!("the project in {} crashed the compiler", place.display()));
+        fs::remove_dir_all(&place).unwrap();
+        result
+    });
+    // Otherwise this test says nothing about the later stages.
+    let count = |wanted| results.iter().filter(|result| **result == wanted).count();
+    let (correct, wrong, refused) = (count(Some(true)), count(Some(false)), count(None));
+    assert!(correct > 40 && wrong > 700 && refused > 50, "{correct}, {wrong}, {refused}");
 }

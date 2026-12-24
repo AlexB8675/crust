@@ -1,9 +1,11 @@
 # Crust: language and compiler design
 
-Status: approved on 2026-12-23. Nothing is built yet.
+Status: approved on 2026-12-23. Milestones 1 and 2 of [section 9](#9-building-it) are built: everything here except
+generics, traits, `for`, ownership, macros, attributes, closures and the standard library.
 
 Each choice is marked **[decided]** (made by the language's owner) or **[proposed]** (filled in
-by Claude, open to change). Syntax in examples is as intended for v1.
+by Claude, open to change). Choices that came up later, in the plans for the milestones, are in
+[section 11](#11-choices-from-the-plans). Syntax in examples is as intended for v1.
 
 ## 1. Intent
 
@@ -515,3 +517,37 @@ works end to end. **[proposed]**
 
 Internal data layouts, exact error wording, the names of helper functions, the hash function and
 list growth policy in the standard library, and the choice of test and benchmark crates.
+
+## 11. Choices from the plans
+
+The design left these open. They were made in the plans for milestone 2, which the owner approved
+as a whole, and are built. Smaller ones are on the pages with decisions beside the plans.
+
+**Data and pointers**
+
+- A variant is written `Value::Null`, or `Null` after `use Value::Null;`. A plain name in a pattern
+  that equals a variant of the matched type is an error, since it would fit everything.
+- Arrays and slices take a `usize` as index, pointers also an `isize`.
+- `p[i]` on a pointer to an array is the element `i` of that array, with a check, and will be the
+  same for lists. In C it would step over whole arrays, which `*(p + i)` does here.
+- `&s[1..3]` on a `str` is a `str`, and cutting a character in half panics. `==` compares the text.
+- Built-in types only have the methods `len()`, `as_ptr()`, `get_unchecked(i)` and `as_bytes()`.
+- A `static` without `mut` is in read-only memory.
+- A struct literal in a condition needs parentheses.
+- A calculation with only constants that overflows is an error.
+
+**Modules and libraries**
+
+- A `use` path always starts at the top: with a module or item of the project's root, or with a
+  library. There is no `crate`, `super` or `self`.
+- In code, the first name of a path is an item of the same module or something from a `use`.
+- Types, functions and constants of a module share one set of names, and none may be called like a
+  module directly below.
+- What is private can be used in its module and the modules below it: items, fields and methods.
+  Variants are as visible as their enum, and modules always are.
+- Only the library that defines a type can have an `impl` for it, until there are traits.
+- There is no `use` inside functions, and no `use a::*`.
+
+**Debugging**
+
+- Every build writes a `.pdb` beside the program, release builds too.

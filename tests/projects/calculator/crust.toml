@@ -1,0 +1,3 @@
+# A program with several modules and a library: it calculates what is in a list of lines.
+name = "calculator"
+libraries = ["../scan"]

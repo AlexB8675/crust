@@ -1,0 +1,112 @@
+// Calculates some lines, and says what is wrong with others. Returns how many are wrong.
+use output;
+use parser::{Line, parse};
+use tree::{Outcome, Tree};
+use variables::{Found, Variables, swap};
+
+const LINES: [str; 34] = [
+    "1 + 2 * 3",
+    "(1 + 2) * 3",
+    "10 - 4 - 3",
+    "2 ^ 3 ^ 2",
+    "-2 ^ 2",
+    "2 ^ -1",
+    "2 * -3 + 1",
+    "7 / 2 - 7 % 4",
+    "0.1 + 0.2",
+    "1000000 * 1000000",
+    "10 ^ 20",
+    "root(2)",
+    "max(3, 8, 5) - min(4, 2)",
+    "width = 12.5",
+    "height = width / 5",
+    "width * height",
+    "width <-> height",
+    "width - height",
+    "width <-> width",
+    "width",
+    "",
+    "é = 5",
+    "1 + 2 €",
+    "1 +",
+    "(1 + 2",
+    "1 + 2)",
+    "2 3",
+    "4 / (width - width)",
+    "root(1 - 2)",
+    "wide * 2",
+    "square(4)",
+    "width <-> 5",
+    "width <-> depth",
+    "1+1+1+1+1+1+1+1+1+1+1+1+1+1+1",
+];
+
+fn main() -> i32 {
+    let mut variables = Variables::new();
+    let mut tree = Tree::new();
+    let mut problems = 0;
+    let mut index = 0;
+    while index < LINES.len() {
+        let line = LINES[index];
+        tree.clear();
+        output::text("> ");
+        output::text(line);
+        output::text("\n");
+        match run(line, &tree, &variables) {
+            Done::Nothing => { }
+            Done::Value(value) => {
+                output::spaces(2);
+                output::number(value);
+                output::text("\n");
+            }
+            Done::Problem { text, at } => {
+                output::spaces(2 + width(&line[..at]));
+                output::text("^ ");
+                output::text(text);
+                output::text("\n");
+                problems += 1;
+            }
+        }
+        index += 1;
+    }
+    problems
+}
+
+enum Done { Nothing, Value(f64), Problem { text: str, at: usize } }
+
+fn run(line: str, tree: *Tree, variables: *Variables) -> Done {
+    match parse(line, tree) {
+        Line::Empty => Done::Nothing,
+        Line::Problem { text, at } => Done::Problem { text, at },
+        Line::Value(node) => match node.calculate(variables) {
+            Outcome::Value(value) => Done::Value(value),
+            Outcome::Problem { text, at } => Done::Problem { text, at },
+        },
+        Line::Assign { name, value } => match value.calculate(variables) {
+            Outcome::Value(value) if variables.set(name, value) => Done::Value(value),
+            Outcome::Value(_) => Done::Problem { text: "there are too many names", at: 0 },
+            Outcome::Problem { text, at } => Done::Problem { text, at },
+        },
+        Line::Swap { first, second } => match (variables.find(first), variables.find(second)) {
+            (Found::Some(first), Found::Some(second)) => {
+                swap(first, second);
+                Done::Nothing
+            }
+            _ => Done::Problem { text: "one of them has no value", at: 0 },
+        },
+    }
+}
+
+// How many characters a text has.
+fn width(text: str) -> usize {
+    let mut count = 0;
+    let mut end = 0;
+    while end < text.len() {
+        // Every byte that doesn't start with the bits 10 starts a character.
+        if text.as_bytes()[end] & 0xC0 != 0x80 {
+            count += 1;
+        }
+        end += 1;
+    }
+    count
+}

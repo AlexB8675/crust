@@ -90,7 +90,8 @@ use shapes::round::{Circle, area};      // from src/shapes/round.crust
 use json;                               // the library, for json::parse(text)
 ```
 
-More about this is in the page on [projects](docs/compiler/projects.md).
+More about this is in the page on [projects](docs/compiler/projects.md). A larger example is the
+[calculator](tests/projects/calculator/src/main.crust), which has a library and four modules.
 
 ### Debugging
 

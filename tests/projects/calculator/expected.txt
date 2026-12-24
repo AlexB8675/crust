@@ -1,0 +1,70 @@
+exit code: 13
+
+output:
+> 1 + 2 * 3
+  7
+> (1 + 2) * 3
+  9
+> 10 - 4 - 3
+  3
+> 2 ^ 3 ^ 2
+  512
+> -2 ^ 2
+  -4
+> 2 ^ -1
+  0.5
+> 2 * -3 + 1
+  -5
+> 7 / 2 - 7 % 4
+  0.5
+> 0.1 + 0.2
+  0.3
+> 1000000 * 1000000
+  1000000000000
+> 10 ^ 20
+  a large number
+> root(2)
+  1.4142
+> max(3, 8, 5) - min(4, 2)
+  6
+> width = 12.5
+  12.5
+> height = width / 5
+  2.5
+> width * height
+  31.25
+> width <-> height
+> width - height
+  -10
+> width <-> width
+> width
+  2.5
+> 
+> é = 5
+  ^ this has no meaning
+> 1 + 2 €
+        ^ this has no meaning
+> 1 +
+     ^ something is missing here
+> (1 + 2
+        ^ a `)` is missing here
+> 1 + 2)
+       ^ this closes nothing
+> 2 3
+    ^ an operator is missing here
+> 4 / (width - width)
+    ^ this divides by zero
+> root(1 - 2)
+  ^ a negative number has no root
+> wide * 2
+  ^ nothing has this name
+> square(4)
+  ^ there is no such function
+> width <-> 5
+            ^ a name is missing here
+> width <-> depth
+  ^ one of them has no value
+> 1+1+1+1+1+1+1+1+1+1+1+1+1+1+1
+                         ^ this line is too long
+
+errors:

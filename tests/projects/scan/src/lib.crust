@@ -1,0 +1,102 @@
+// Splits a line into tokens, one after the other.
+use letters;
+
+pub enum Token {
+    End,
+    Number(f64),
+    Name(str),
+    // One of `+-*/%^=(),`.
+    Sign(char),
+    // `<->`
+    Swap,
+    // Text that means nothing.
+    Unknown(str),
+}
+
+pub struct Scanner { text: str, start: usize, end: usize }
+
+impl Scanner {
+    pub fn new(text: str) -> Scanner { Scanner { text, start: 0, end: 0 } }
+
+    // Where the last token is, counted in bytes.
+    pub fn start(*const self) -> usize { self.start }
+
+    pub fn next(*self) -> Token {
+        while self.peek() == ' ' {
+            self.end += 1;
+        }
+        self.start = self.end;
+        if self.end == self.text.len() {
+            return Token::End;
+        }
+        let first = self.peek();
+        if letters::is_digit(first) {
+            return self.number();
+        }
+        if letters::is_letter(first) {
+            while letters::is_letter(self.peek()) || letters::is_digit(self.peek()) {
+                self.end += 1;
+            }
+            return Token::Name(self.token());
+        }
+        self.end += 1;
+        match first {
+            '+' | '-' | '*' | '/' | '%' | '^' | '=' | '(' | ')' | ',' => Token::Sign(first),
+            '<' if self.follows("->") => Token::Swap,
+            _ => {
+                // A character can have several bytes.
+                while self.end < self.text.len() && letters::is_inside(self.text.as_bytes()[self.end]) {
+                    self.end += 1;
+                }
+                Token::Unknown(self.token())
+            }
+        }
+    }
+
+    fn token(*const self) -> str { &self.text[self.start..self.end] }
+
+    // The next character, or a zero at the end. Those with several bytes don't matter here.
+    fn peek(*const self) -> char {
+        if self.end < self.text.len() { self.text.as_bytes()[self.end] as char } else { '\0' }
+    }
+
+    // Goes on behind a text if it comes next.
+    fn follows(*self, text: str) -> bool {
+        let bytes = self.text.as_bytes();
+        if bytes.len() - self.end < text.len() {
+            return false;
+        }
+        let mut index = 0;
+        while index < text.len() {
+            if bytes[self.end + index] != text.as_bytes()[index] {
+                return false;
+            }
+            index += 1;
+        }
+        self.end += text.len();
+        true
+    }
+
+    fn number(*self) -> Token {
+        let whole = self.digits();
+        if self.peek() != '.' {
+            return Token::Number(whole.value);
+        }
+        self.end += 1;
+        let part = self.digits();
+        Token::Number(whole.value + part.value / part.scale)
+    }
+
+    fn digits(*self) -> Digits {
+        let mut digits = Digits { value: 0.0, scale: 1.0 };
+        while letters::is_digit(self.peek()) {
+            digits.value = digits.value * 10.0 + letters::digit(self.peek()) as f64;
+            digits.scale *= 10.0;
+            self.end += 1;
+        }
+        digits
+    }
+}
+
+// Some digits as a number, and ten to the power of how many there are.
+struct Digits { value: f64, scale: f64 }

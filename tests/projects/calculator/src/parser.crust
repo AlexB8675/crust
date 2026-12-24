@@ -1,0 +1,187 @@
+// Turns a line into a tree.
+use scan::{Scanner, Token};
+use tree::{Binary, Kind, Node, Tree, Unary};
+
+pub enum Line {
+    Empty,
+    Value(*const Node),
+    Assign { name: str, value: *const Node },
+    Swap { first: str, second: str },
+    Problem { text: str, at: usize },
+}
+
+struct Parser {
+    scanner: Scanner,
+    // The next token.
+    token: Token,
+    tree: *Tree,
+    // The first problem. An empty text means that there is none.
+    problem: str,
+    problem_at: usize,
+}
+
+pub fn parse(text: str, tree: *Tree) -> Line {
+    let mut scanner = Scanner::new(text);
+    let token = scanner.next();
+    let mut parser = Parser { scanner, token, tree, problem: "", problem_at: 0 };
+    let line = parser.line();
+    match parser.token {
+        Token::End => { }
+        Token::Sign(')') => parser.fail("this closes nothing"),
+        Token::Unknown(_) => parser.fail("this has no meaning"),
+        _ => parser.fail("an operator is missing here"),
+    }
+    if parser.problem.len() > 0 { Line::Problem { text: parser.problem, at: parser.problem_at } } else { line }
+}
+
+impl Parser {
+    fn line(*self) -> Line {
+        let first = match self.token {
+            Token::End => return Line::Empty,
+            Token::Name(name) => name,
+            _ => return Line::Value(self.sum()),
+        };
+        // Only the token behind the name says what it is for.
+        let start = self.scanner;
+        let token = self.token;
+        self.advance();
+        if self.takes('=') {
+            return Line::Assign { name: first, value: self.sum() };
+        }
+        if self.is_swap() {
+            self.advance();
+            let second = match self.token {
+                Token::Name(name) => name,
+                _ => { self.fail("a name is missing here"); "" }
+            };
+            self.advance();
+            return Line::Swap { first, second };
+        }
+        self.scanner = start;
+        self.token = token;
+        Line::Value(self.sum())
+    }
+
+    fn sum(*self) -> *const Node { self.binary(0) }
+
+    // Reads operators that bind at least this strong.
+    fn binary(*self, least: i32) -> *const Node {
+        let mut left = self.unary();
+        while true {
+            let (operator, strength) = match self.token {
+                Token::Sign('+') => (Binary::Add, 1),
+                Token::Sign('-') => (Binary::Subtract, 1),
+                Token::Sign('*') => (Binary::Multiply, 2),
+                Token::Sign('/') => (Binary::Divide, 2),
+                Token::Sign('%') => (Binary::Remainder, 2),
+                Token::Sign('^') => (Binary::Power, 4),
+                _ => return left,
+            };
+            if strength < least {
+                return left;
+            }
+            let at = self.scanner.start();
+            self.advance();
+            // `2 ^ 3 ^ 2` is `2 ^ (3 ^ 2)`, but `1 - 2 - 3` is `(1 - 2) - 3`.
+            let right = self.binary(if strength == 4 { 4 } else { strength + 1 });
+            left = self.node(Kind::Binary { operator, left, right }, at);
+        }
+        left
+    }
+
+    fn unary(*self) -> *const Node {
+        let at = self.scanner.start();
+        if self.takes('-') {
+            // `-2 ^ 2` is `-(2 ^ 2)`.
+            let value = self.binary(3);
+            return self.node(Kind::Unary { operator: Unary::Negate, value }, at);
+        }
+        self.operand()
+    }
+
+    fn operand(*self) -> *const Node {
+        let at = self.scanner.start();
+        let token = self.token;
+        self.advance();
+        match token {
+            Token::Number(number) => self.node(Kind::Number(number), at),
+            Token::Name(name) if self.takes('(') => self.call(name, at),
+            Token::Name(name) => self.node(Kind::Variable(name), at),
+            Token::Sign('(') => {
+                let inside = self.sum();
+                self.close();
+                inside
+            }
+            Token::Unknown(_) => self.wrong("this has no meaning", at),
+            Token::End => self.wrong("something is missing here", at),
+            Token::Sign(_) | Token::Swap => self.wrong("a number is missing here", at),
+        }
+    }
+
+    // Reads the arguments of a function, whose `(` has been read.
+    fn call(*self, name: str, at: usize) -> *const Node {
+        let mut value = self.sum();
+        let operator = match name {
+            "root" => {
+                self.close();
+                return self.node(Kind::Unary { operator: Unary::Root, value }, at);
+            }
+            "max" => Binary::Larger,
+            "min" => Binary::Smaller,
+            _ => return self.wrong("there is no such function", at),
+        };
+        while self.takes(',') {
+            let right = self.sum();
+            value = self.node(Kind::Binary { operator, left: value, right }, at);
+        }
+        self.close();
+        value
+    }
+
+    fn close(*self) {
+        if !self.takes(')') {
+            self.fail("a `)` is missing here");
+        }
+    }
+
+    fn advance(*self) { self.token = self.scanner.next(); }
+
+    // Goes on behind a sign if it comes next.
+    fn takes(*self, sign: char) -> bool {
+        match self.token {
+            Token::Sign(next) if next == sign => { self.advance(); true }
+            _ => false,
+        }
+    }
+
+    fn is_swap(*const self) -> bool {
+        match self.token {
+            Token::Swap => true,
+            _ => false,
+        }
+    }
+
+    fn node(*self, kind: Kind, at: usize) -> *const Node {
+        if self.tree.is_full() {
+            // After a problem, nobody looks at the tree.
+            self.tree.clear();
+            return self.wrong("this line is too long", at);
+        }
+        self.tree.add(kind, at)
+    }
+
+    // Remembers a problem, and returns a node that stands for the missing one.
+    fn wrong(*self, text: str, at: usize) -> *const Node {
+        self.fail_at(text, at);
+        self.node(Kind::Number(0.0), at)
+    }
+
+    fn fail(*self, text: str) { self.fail_at(text, self.scanner.start()); }
+
+    fn fail_at(*self, text: str, at: usize) {
+        if self.problem.len() == 0 {
+            self.problem = text;
+            self.problem_at = at;
+        }
+    }
+}

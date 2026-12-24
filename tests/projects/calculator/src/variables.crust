@@ -1,0 +1,43 @@
+// The values that have a name.
+const MOST: usize = 4;
+
+struct Variable { name: str, value: f64 }
+
+pub struct Variables { list: [Variable; MOST], used: usize }
+
+pub enum Found { None, Some(*f64) }
+
+impl Variables {
+    pub fn new() -> Variables { Variables { list: [Variable { name: "", value: 0.0 }; MOST], used: 0 } }
+
+    pub fn find(*const self, name: str) -> Found {
+        let mut index = 0;
+        while index < self.used {
+            if self.list[index].name == name {
+                return Found::Some(&self.list[index].value as *f64);
+            }
+            index += 1;
+        }
+        Found::None
+    }
+
+    // Returns whether there was a place for it.
+    pub fn set(*self, name: str, value: f64) -> bool {
+        match self.find(name) {
+            Found::Some(old) => *old = value,
+            Found::None if self.used == MOST => return false,
+            Found::None => {
+                self.list[self.used] = Variable { name, value };
+                self.used += 1;
+            }
+        }
+        true
+    }
+}
+
+// Both can be the same variable, so one of them needs an `alias`.
+pub fn swap(first: *alias f64, second: *f64) {
+    let value = *first;
+    *first = *second;
+    *second = value;
+}

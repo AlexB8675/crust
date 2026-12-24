@@ -1,0 +1,93 @@
+// What a line means, as a tree.
+use variables::{Found, Variables};
+
+extern "C" {
+    fn pow(base: f64, exponent: f64) -> f64;
+    fn fmod(value: f64, by: f64) -> f64;
+    fn sqrt(value: f64) -> f64;
+}
+
+// `at` is where it is in the line.
+pub struct Node { pub kind: Kind, pub at: usize }
+
+pub enum Kind {
+    Number(f64),
+    Variable(str),
+    Unary { operator: Unary, value: *const Node },
+    Binary { operator: Binary, left: *const Node, right: *const Node },
+}
+
+pub enum Unary { Negate, Root }
+
+pub enum Binary { Add, Subtract, Multiply, Divide, Remainder, Power, Larger, Smaller }
+
+pub enum Outcome { Value(f64), Problem { text: str, at: usize } }
+
+impl Node {
+    pub fn calculate(*const self, variables: *const Variables) -> Outcome {
+        match self.kind {
+            Kind::Number(number) => Outcome::Value(number),
+            Kind::Variable(name) => match variables.find(name) {
+                Found::None => self.problem("nothing has this name"),
+                Found::Some(value) => Outcome::Value(*value),
+            },
+            Kind::Unary { operator, value } => match value.calculate(variables) {
+                Outcome::Value(value) => self.unary(operator, value),
+                problem => problem,
+            },
+            Kind::Binary { operator, left, right } => {
+                match (left.calculate(variables), right.calculate(variables)) {
+                    (Outcome::Value(left), Outcome::Value(right)) => self.binary(operator, left, right),
+                    (Outcome::Value(_), problem) | (problem, _) => problem,
+                }
+            }
+        }
+    }
+
+    fn unary(*const self, operator: Unary, value: f64) -> Outcome {
+        match operator {
+            Unary::Negate => Outcome::Value(-value),
+            Unary::Root if value < 0.0 => self.problem("a negative number has no root"),
+            Unary::Root => Outcome::Value(sqrt(value)),
+        }
+    }
+
+    fn binary(*const self, operator: Binary, left: f64, right: f64) -> Outcome {
+        let result = match operator {
+            Binary::Add => left + right,
+            Binary::Subtract => left - right,
+            Binary::Multiply => left * right,
+            Binary::Divide | Binary::Remainder if right == 0.0 => return self.problem("this divides by zero"),
+            Binary::Divide => left / right,
+            Binary::Remainder => fmod(left, right),
+            Binary::Power => pow(left, right),
+            Binary::Larger => if left > right { left } else { right },
+            Binary::Smaller => if left < right { left } else { right },
+        };
+        Outcome::Value(result)
+    }
+
+    fn problem(*const self, text: str) -> Outcome { Outcome::Problem { text, at: self.at } }
+}
+
+const MOST_NODES: usize = 24;
+
+// All nodes of a tree are in one array, so there is nothing to free.
+pub struct Tree { nodes: [Node; MOST_NODES], used: usize }
+
+impl Tree {
+    pub fn new() -> Tree { Tree { nodes: [Node { kind: Kind::Number(0.0), at: 0 }; MOST_NODES], used: 0 } }
+
+    // Forgets all nodes.
+    pub fn clear(*self) { self.used = 0; }
+
+    pub fn is_full(*const self) -> bool { self.used == MOST_NODES }
+
+    // The node keeps its place until the tree is cleared.
+    pub fn add(*self, kind: Kind, at: usize) -> *const Node {
+        let node = &self.nodes[self.used];
+        *node = Node { kind, at };
+        self.used += 1;
+        node
+    }
+}

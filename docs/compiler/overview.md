@@ -195,7 +195,7 @@ cargo test --release -p crust_driver --test speed -- --ignored --nocapture
 | `compiler/crust_driver/tests/threads.rs` | 200 random projects, half of them with mistakes. The number of threads must not change anything. |
 | `compiler/crust_driver/tests/commands.rs` | The `crust` command. |
 | `compiler/crust_driver/tests/debugging.rs` | `tests/projects/debugging` as debuggers see it. One test drives Visual Studio, and only runs with `--ignored`. |
-| `compiler/crust_driver/tests/robustness.rs` | 20,000 broken programs and 7,000 generated ones. None may crash the compiler. |
+| `compiler/crust_driver/tests/robustness.rs` | 20,000 broken programs, 7,000 generated ones, and 1,200 projects with lost, renamed and mixed up files. None may crash the compiler. |
 | `compiler/crust_driver/tests/results.rs` | 960 random functions with numbers. They must compute the same in Crust and in Rust. |
 | `compiler/crust_driver/tests/data.rs` | The same for 720 functions with structs, enums, arrays, slices, pointers and `match`. |
 | `compiler/crust_driver/tests/constants.rs` | 2,000 random constants. The compiler must calculate the same as a program does. |

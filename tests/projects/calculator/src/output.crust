@@ -1,0 +1,47 @@
+// Writes text and numbers.
+extern "C" { fn putchar(c: i32) -> i32; }
+
+pub fn text(text: str) {
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        putchar(bytes[index] as i32);
+        index += 1;
+    }
+}
+
+pub fn spaces(count: usize) {
+    let mut left = count;
+    while left > 0 {
+        text(" ");
+        left -= 1;
+    }
+}
+
+// Writes a number with up to four digits behind the point.
+pub fn number(value: f64) {
+    if value < 0.0 {
+        text("-");
+        return number(-value);
+    }
+    if value >= 1e14 {
+        return text("a large number");
+    }
+    let shifted = (value * 10000.0 + 0.5) as u64;
+    whole(shifted / 10000);
+    let mut rest = shifted % 10000;
+    if rest > 0 {
+        text(".");
+    }
+    while rest > 0 {
+        whole(rest / 1000);
+        rest = rest % 1000 * 10;
+    }
+}
+
+fn whole(value: u64) {
+    if value >= 10 {
+        whole(value / 10);
+    }
+    putchar('0' as i32 + (value % 10) as i32);
+}
