@@ -317,6 +317,7 @@ fn pointer_operators() {
         ("*i32", "p + 3", vec!["_0 = offset(_1, 3_isize);"]),
         ("*i32", "p - 3", vec!["_0 = offset(_1, -3_isize);"]),
         ("*i32", "p - i", vec!["_4 = -_3;", "_0 = offset(_1, _4);"]),
+        ("*i32", "p - -9223372036854775808isize", vec!["_0 = offset(_1, -9223372036854775808_isize);"]),
         ("isize", "p - q", vec!["_0 = distance(_1, _2);"]),
         ("bool", "p < q", vec!["_0 = _1 < _2;"]),
         ("usize", "p as usize", vec!["_0 = _1 as usize;"]),
@@ -786,6 +787,8 @@ fn functions_of_arrays_slices_and_text() {
     for (function, want) in [
         ("fn f(a: [i32; 3]) -> usize { a.len() }", &["_0 = 3_usize;"][..]),
         ("fn f(p: *[i32; 3]) -> usize { p.len() }", &["_0 = 3_usize;"]),
+        ("const A: [i32; 3] = [1, 2, 3]; fn f() -> usize { A.len() }", &["_0 = 3_usize;"]),
+        ("fn f(p: **[i32; 3]) -> usize { (*p).len() }", &["_0 = 3_usize;"]),
         ("fn f(s: *[i32]) -> usize { s.len() }", &["_0 = len(_1);"]),
         ("fn f(s: str) -> usize { s.len() }", &["_0 = len(_1);"]),
         ("fn f(a: [i32; 3]) -> *const i32 { a.as_ptr() }", &["_2 = &_1;", "_0 = _2;"]),

@@ -1,4 +1,4 @@
-// stdout: 22222
+// stdout: 22222222
 // A pointer can be made from a number, and the number from any pointer. The aliasing rule then doesn't know which
 // parameter it is through, so nothing may be promised.
 
@@ -57,6 +57,48 @@ fn equal_bytes(end: *i32, q: *i32, k: usize, j: usize) -> i32 {
     *q
 }
 
+struct PointerFirst { p: *i32, n: usize }
+struct NumberFirst { n: usize, p: *i32 }
+
+// The same with structs that both contain a pointer, but in different places.
+fn equal_bytes_in_structs(end: *i32, q: *i32, k: usize, j: usize) -> i32 {
+    *q = 1;
+    let (at_q, at_end) = (PointerFirst { p: q, n: 0 }, PointerFirst { p: end, n: 0 });
+    let n = (&at_q as *const NumberFirst).n ^ k;
+    let m = (&at_end as *const NumberFirst).n ^ j;
+    let r = NumberFirst { n: if n == m { n } else { m }, p: end };
+    *(&r as *const PointerFirst).p = 2;
+    *q
+}
+
+// The numbers are in variables of their own, and pointers are written over them.
+fn equal_bytes_of_numbers(end: *i32, q: *i32, k: usize, j: usize) -> i32 {
+    *q = 1;
+    let (mut n, mut m) = (0usize, 0usize);
+    *(&n as **i32) = q;
+    *(&m as **i32) = end;
+    n = n ^ k;
+    m = m ^ j;
+    let mut r = if n == m { n } else { m };
+    **(&r as **i32) = 2;
+    *q
+}
+
+static mut NUMBER: usize = 0;
+static AS_POINTER: **i32 = &NUMBER as **i32;
+
+// No function has a conversion here.
+fn equal_bytes_of_a_global(end: *i32, q: *i32, k: usize, j: usize) -> i32 {
+    *q = 1;
+    *AS_POINTER = q;
+    let n = NUMBER ^ k;
+    *AS_POINTER = end;
+    let m = NUMBER ^ j;
+    NUMBER = if n == m { n } else { m };
+    **AS_POINTER = 2;
+    *q
+}
+
 fn main() {
     let (mut x, mut y) = (0, 0);
     let one = unknown(1) as isize;
@@ -66,4 +108,7 @@ fn main() {
     let mut s = S { all: [0; 4], next: 0 };
     putchar('0' as i32 + equal_numbers(&s.all[0] + unknown(4), &s.next, unknown(0), unknown(0)));
     putchar('0' as i32 + equal_bytes(&s.all[0] + unknown(4), &s.next, unknown(0), unknown(0)));
+    putchar('0' as i32 + equal_bytes_in_structs(&s.all[0] + unknown(4), &s.next, unknown(0), unknown(0)));
+    putchar('0' as i32 + equal_bytes_of_numbers(&s.all[0] + unknown(4), &s.next, unknown(0), unknown(0)));
+    putchar('0' as i32 + equal_bytes_of_a_global(&s.all[0] + unknown(4), &s.next, unknown(0), unknown(0)));
 }

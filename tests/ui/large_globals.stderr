@@ -1,0 +1,9 @@
+error[E0312]: the global variables and constants of this program take 2200001000 bytes
+ --> large_globals.crust:6:12
+  |
+6 | static mut SECOND: [u32; 300000000] = [1; 300000000];
+  |            ^^^^^^ this is the largest one, with 1200000000 bytes
+  |
+  = help: a program has room for 2147483647 bytes; use `malloc` for so much memory
+
+1 error

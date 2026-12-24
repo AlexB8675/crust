@@ -143,6 +143,8 @@ impl Builder<'_> {
                 self.terminate(TerminatorKind::Return, span);
             }
             ExprKind::Panic(message) => self.terminate(TerminatorKind::Panic(*message), span),
+            // Nothing runs to find these.
+            ExprKind::Const(_) | ExprKind::Static(_) if target.is_none() => {}
             ExprKind::Int { .. }
             | ExprKind::Float { .. }
             | ExprKind::Bool(_)

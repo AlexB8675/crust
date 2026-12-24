@@ -77,6 +77,15 @@ impl Builder<'_> {
         (1..derefs).fold(first, |place, _| self.pointed_to(Operand::Copy(place)))
     }
 
+    /// The type of that place.
+    pub(super) fn member_type(&self, base: ExprId) -> TypeId {
+        let derefs = self.body_types.adjustment(base).derefs;
+        (0..derefs).fold(self.type_of(base), |ty, _| match self.types.get(ty) {
+            Type::Pointer { to, .. } => to,
+            _ => unreachable!("only pointers are followed"),
+        })
+    }
+
     /// What a method gets for `self`. `may_write` says whether its other arguments could change that.
     pub(super) fn receiver(&mut self, base: ExprId, may_write: bool) -> Operand {
         let (mut place, span) = (self.member_place(base), self.span(base));
@@ -190,8 +199,10 @@ impl Builder<'_> {
             (BinaryOp::Sub, Type::Pointer { .. }) => Rvalue::Distance(left, right),
             (BinaryOp::Sub, _) => {
                 let by = match self.as_signed(right) {
-                    Operand::Int(value, TypeId::ISIZE) => Operand::Int(-value, TypeId::ISIZE),
-                    // This wraps, but a `usize` for which that matters would be out of bounds anyway.
+                    // Both of these can wrap, but then the pointer is far out of bounds anyway.
+                    Operand::Int(value, TypeId::ISIZE) => {
+                        Operand::Int((value as i64).wrapping_neg().into(), TypeId::ISIZE)
+                    }
                     _ => self.store(Rvalue::Unary(UnaryOp::Neg, right), right_type, span),
                 };
                 Rvalue::Offset { pointer: left, by }

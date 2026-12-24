@@ -188,6 +188,11 @@ impl Builder<'_> {
         args: &[ExprId],
     ) -> Option<Rvalue> {
         let (span, ty) = (self.span(id), self.type_of(id));
+        if let (Builtin::Len, Type::Array { len, .. }) = (builtin, self.types.get(self.member_type(base))) {
+            // The array itself isn't needed, which matters for a large constant.
+            self.expr_into(None, base);
+            return self.current.map(|_| Rvalue::Use(usize(len)));
+        }
         let place = self.member_place(base);
         self.current?;
         let values = match self.types.get(self.place_type(place)) {
@@ -195,7 +200,6 @@ impl Builder<'_> {
             _ => Values::Slice(Operand::Copy(place)),
         };
         Some(match (builtin, values) {
-            (Builtin::Len, Values::Array { len, .. }) => Rvalue::Use(usize(len)),
             (Builtin::Len, _) => Rvalue::Len(Operand::Copy(place)),
             (Builtin::AsBytes, _) => Rvalue::Cast(Operand::Copy(place), ty),
             (Builtin::AsPtr, _) => Rvalue::Use(self.first_pointer(values, ty, span)),

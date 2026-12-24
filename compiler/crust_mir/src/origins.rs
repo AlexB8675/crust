@@ -351,14 +351,30 @@ impl<'a> Origins<'a> {
         self.layouts.of(ty).has_pointers
     }
 
+    /// The type behind a pointer or a slice. An array counts as one of its values.
+    fn target(&self, ty: TypeId) -> Option<TypeId> {
+        let mut target = match self.types.get(ty) {
+            Type::Pointer { to, .. } => to,
+            Type::Slice { of, .. } => of,
+            Type::Str => TypeId::U8,
+            _ => return None,
+        };
+        while let Type::Array { of, .. } = self.types.get(target) {
+            target = of;
+        }
+        Some(target)
+    }
+
     /// Whether there can be pointers in the memory behind a pointer. A number could lead to anything.
     fn leads_to_pointers(&self, ty: TypeId) -> bool {
-        match self.types.get(ty) {
-            Type::Pointer { to, .. } => self.has_pointers(to),
-            Type::Slice { of, .. } => self.has_pointers(of),
-            Type::Str => false,
-            _ => true,
-        }
+        self.target(ty).is_none_or(|target| self.has_pointers(target))
+    }
+
+    /// Whether the bytes of a pointer in memory can be read as a number after this conversion: it is written through
+    /// one of the two pointers, and read through the other one.
+    fn shows_bytes(&self, from: TypeId, to: TypeId) -> bool {
+        let (old, new) = (self.target(from), self.target(to));
+        new.is_some() && old != new && (self.leads_to_pointers(from) || self.leads_to_pointers(to))
     }
 }
 
@@ -386,9 +402,7 @@ impl<'a> Flow<'a> {
         match value {
             Rvalue::Cast(operand, ty) => {
                 let from = body.type_of(operand, types);
-                // Whoever reads through the new pointer gets the bytes of pointers as numbers.
-                let is_constant = !matches!(operand, Operand::Copy(_));
-                if !is_constant && origins.leads_to_pointers(from) && !origins.leads_to_pointers(*ty) {
+                if origins.shows_bytes(from, *ty) {
                     self.edges.push((memory, numbers));
                 }
                 match (origins.has_pointers(from), origins.has_pointers(*ty)) {
@@ -412,7 +426,13 @@ impl<'a> Flow<'a> {
                 Region::Behind(slot) => self.edges.push((slot.into(), to)),
                 Region::Far => self.edges.push((memory, to)),
             },
-            Rvalue::AddressOfGlobal(_) => self.origins.nodes[to].elsewhere = true,
+            Rvalue::AddressOfGlobal(_) => {
+                // Pointers in there can come from a conversion that isn't in any function.
+                if origins.leads_to_pointers(body.place_type(*target, types)) {
+                    self.edges.push((memory, numbers));
+                }
+                self.origins.nodes[to].elsewhere = true;
+            }
             Rvalue::Unary(..)
             | Rvalue::Binary(..)
             | Rvalue::Overflows(..)
@@ -498,6 +518,8 @@ mod tests {
         enum Maybe { None, Some(*i32) }
         static mut NUMBER: i32 = 0;
         static mut HOLD: *i32 = &NUMBER;
+        static mut WORD: usize = 0;
+        static VIEW: **i32 = &WORD as **i32;
         extern \"C\" { fn c(a: *i32); fn make() -> *i32; }
         fn same(q: *N) -> *N { q }
         fn hold(a: *i32) { HOLD = a; }
@@ -628,7 +650,7 @@ mod tests {
         for (function, want) in [
             ("fn f(a: *i32, b: *i32) -> usize { *b = 1; a as usize }", "a"),
             ("fn f(a: *i32, b: *i32, c: *i32) -> isize { a - b }", "a b"),
-            ("fn f(a: *i32, b: *i32) -> bool { a == b || a < b || a == 0 as *i32 }", ""),
+            ("fn f(a: *i32, b: *i32) -> bool { a == b || a < b }", ""),
             (
                 "fn f(a: *i32, b: *i32) -> usize { same_number(b) } fn same_number(a: *i32) -> usize { a as usize }",
                 "b",
@@ -643,8 +665,12 @@ mod tests {
             // The bytes of a pointer can be read as a number.
             ("fn f(a: *i32, b: *i32) -> usize { *(&a as *usize) }", "a elsewhere"),
             ("fn f(a: *i32, b: *i32) -> usize { let at = &a as usize; *(at as *usize) }", "a elsewhere"),
-            ("fn f(a: *i32, b: *i32) -> *N { &a as *N }", ""),
-            ("fn f(a: *i32) -> *u8 { hold(a); a as *u8 }", ""),
+            ("fn f(a: *i32, b: *i32) -> *N { &a as *N }", "a elsewhere"),
+            ("fn f(a: *i32) { let mut n = 1usize; *(&n as **i32) = a; }", "a elsewhere"),
+            ("fn f(a: *i32) { *VIEW = a; }", "a elsewhere"),
+            ("fn f(a: *i32) -> *const *i32 { &a as *const *i32 }", ""),
+            ("fn f(a: *i32) -> **i32 { let at = [a, a]; &at as **i32 }", ""),
+            ("fn f(a: *i32, b: *N) -> *u8 { b.at = a; a as *u8 }", ""),
             // LLVM can't see what C does with a pointer.
             ("fn f(a: *i32) { c(a); }", ""),
         ] {

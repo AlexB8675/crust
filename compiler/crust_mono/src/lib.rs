@@ -155,7 +155,7 @@ mod tests {
             let inner = "[".repeat(index) + "[*const i32; 2]" + &"; 2]".repeat(index);
             source += &format!("const C{index}: {inner} = [C{0}, C{0}]; ", index - 1);
         }
-        source += "fn main() { let a = C23.len(); }";
+        source += "fn main() { let a = C23[1]; }";
         assert_eq!(reached(&source)[1], ["C23", "X"]);
     }
 }

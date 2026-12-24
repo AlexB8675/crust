@@ -6,11 +6,11 @@ use std::{fs, io};
 use crust_codegen::{Input, Options, Profile, emit_ir, emit_object};
 use crust_diagnostics::{Code, Diagnostic, Diagnostics, Severity, render};
 use crust_expand::Expanded;
-use crust_mir::{self as mir, BuildOptions};
+use crust_mir::{self as mir, BuildOptions, GlobalId};
 use crust_mono::Reachable;
 use crust_resolve::FnId;
 use crust_source::{FileId, Interner, SourceMap, Span};
-use crust_typeck::{Layouts, TypeId, Typed, Types};
+use crust_typeck::{Layouts, MAX_SIZE, TypeId, Typed, Types};
 
 use crate::link;
 
@@ -197,6 +197,7 @@ fn generate<T>(
     let Checked { program, types, layouts } = checked;
     let main = find_main(checked, file, &mut session.diagnostics).ok_or(BuildError::Program)?;
     let Reachable { functions, globals } = crust_mono::reachable(program, main);
+    check_size(checked, &globals, &mut session.diagnostics).ok_or(BuildError::Program)?;
     let (names, sources) = (&session.names, &session.sources);
     let (functions, globals) = (&functions, &globals);
     let input = Input { program, functions, globals, types, layouts, names, sources };
@@ -219,6 +220,19 @@ fn find_main(checked: &Checked, file: FileId, out: &mut Diagnostics) -> Option<F
     }
     let error = Diagnostic::error(Code::E0206, function.name.span, "`main` has the wrong signature");
     out.push(error.help("write `fn main()` or `fn main() -> i32`"));
+    None
+}
+
+/// Windows can't load a larger program, so it's better not to generate one.
+fn check_size(checked: &Checked, globals: &[GlobalId], out: &mut Diagnostics) -> Option<()> {
+    let size = |id: &GlobalId| checked.layouts.of(checked.program.global(*id).ty).size;
+    let total = globals.iter().map(size).fold(0, u64::saturating_add);
+    let largest = globals.iter().max_by_key(|id| size(id)).filter(|_| total > MAX_SIZE);
+    let Some(largest) = largest else { return Some(()) };
+    let message = format!("the global variables and constants of this program take {total} bytes");
+    let error = Diagnostic::error(Code::E0312, checked.program.global(*largest).name.span, message);
+    let error = error.label(format!("this is the largest one, with {} bytes", size(largest)));
+    out.push(error.help(format!("a program has room for {MAX_SIZE} bytes; use `malloc` for so much memory")));
     None
 }
 
