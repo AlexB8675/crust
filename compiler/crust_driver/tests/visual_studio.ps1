@@ -35,12 +35,14 @@ function Show-Stop($Debugger) {
     }
 }
 
-# Only the process that is started here may be stopped at the end.
-$before = @(Get-Process devenv -ErrorAction SilentlyContinue | ForEach-Object Id)
+# Only a process that was started here may be stopped at the end. One that somebody has opened to work with it doesn't
+# have this option.
+function Get-Hidden { @(Get-CimInstance Win32_Process -Filter "Name = 'devenv.exe' AND CommandLine LIKE '%-Embedding%'") }
+$before = Get-Hidden | ForEach-Object ProcessId
 $newest = 40..16 | Where-Object { [Type]::GetTypeFromProgID("VisualStudio.DTE.$_.0") } | Select-Object -First 1
 if (-not $newest) { throw 'Visual Studio was not found' }
 $studio = New-Object -ComObject "VisualStudio.DTE.$newest.0"
-$own = @(Get-Process devenv | Where-Object { $before -notcontains $_.Id } | ForEach-Object Id)
+$own = Get-Hidden | Where-Object { $before -notcontains $_.ProcessId } | ForEach-Object { Get-Process -Id $_.ProcessId }
 try {
     Invoke-Patiently { $studio.SuppressUI = $true }
     Invoke-Patiently { $studio.ExecuteCommand('File.OpenProject', "`"$Exe`"") }
@@ -59,8 +61,7 @@ try {
     Invoke-Patiently { $studio.Solution.Close($false) }
 } finally {
     try { $studio.Quit() } catch { "can't close Visual Studio: $_" }
-    $running = $own | ForEach-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }
-    foreach ($process in $running) {
+    foreach ($process in $own) {
         if (-not $process.WaitForExit(10000)) { $process.Kill() }
     }
 }

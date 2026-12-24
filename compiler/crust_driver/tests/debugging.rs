@@ -9,9 +9,9 @@ use std::ffi::OsStr;
 use std::fs;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Output};
 
-use common::{crust, folder, text};
+use common::{crust, folder, side_by_side, text};
 
 /// The project in `tests/projects/debugging`.
 fn project() -> PathBuf {
@@ -20,9 +20,14 @@ fn project() -> PathBuf {
 
 /// Builds a program, which must work.
 fn build(source: &Path, program: &Path, release: bool) {
-    let args = [OsStr::new("build"), source.as_os_str(), OsStr::new("-o"), program.as_os_str()];
-    let output = crust(args.into_iter().chain(release.then_some(OsStr::new("--release"))));
+    let output = build_there(source, program, release);
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+}
+
+/// Runs `crust build` with a source file or project and the place of the program.
+fn build_there(source: &Path, program: &Path, release: bool) -> Output {
+    let args = [OsStr::new("build"), source.as_os_str(), OsStr::new("-o"), program.as_os_str()];
+    crust(args.into_iter().chain(release.then_some(OsStr::new("--release"))))
 }
 
 /// One of LLVM's programs, which are where `crust_codegen/build.rs` finds its library.
@@ -75,6 +80,8 @@ fn the_pdb_describes_the_program() {
     let bytes = fs::read(&program).unwrap();
     let has = |part: &str| bytes.windows(part.len()).any(|bytes| bytes == part.as_bytes());
     assert!(has("debugging.pdb") && has("src/main.crust:"));
+    // The display rules for Visual Studio.
+    assert_contains(&dump("-named-streams"), &["program.natvis"]);
     assert!(!has(r"\debugging.pdb") && !has(r"src\main.crust"));
 }
 
@@ -175,7 +182,7 @@ fn visual_studio_shows_values() {
             "values.[0] = Null\n",
             "values.[1] = Number(4.25",
             "values.[2] = Text(\"héllo\")\n",
-            "values.[3] = Pair { first: 7, second: Green",
+            "values.[3] = Pair { operator: 7, second: Green",
             "name: str = \"name\"\n",
             "shape: shapes::Shape = Round({id=3 radius=2.5",
             "small._0 = -5",
@@ -220,38 +227,147 @@ fn builds_are_repeatable() {
     }
 }
 
-/// Builds a program that runs until it is stopped, changes its source, and builds it again while `use_it` keeps
-/// something busy. The old program and its `.pdb` must still be there. Returns the message.
-fn build_again<T>(test: &str, use_it: impl FnOnce(&Path) -> T) -> String {
+/// Programs that ask Windows for the real path of a file get one that starts with `\\?\`, which debuggers can't read.
+#[test]
+fn a_real_path_of_a_file() {
+    let (_, source, program) = endless("debugging_real_path");
+    let real = fs::canonicalize(&source).unwrap();
+    assert!(real.to_str().unwrap().starts_with(r"\\?\"));
+    build(&real, &program, false);
+    let output =
+        llvm("llvm-pdbutil").args(["dump", "-files", "-l"]).arg(program.with_extension("pdb")).output();
+    let files = text(&output.unwrap().stdout);
+    assert_contains(&files, &["endless.crust"]);
+    assert!(!files.contains("?"), "{files}");
+}
+
+/// What nothing uses isn't in the program. With debug information, the linker must be told to leave it out.
+#[test]
+fn programs_are_small() {
+    let (_, source, program) = endless("debugging_small");
+    for release in [false, true] {
+        build(&source, &program, release);
+        let size = files(&program)[0].len();
+        assert!(size < 200_000, "{size}");
+    }
+}
+
+/// Whether the `.pdb` was made for this program. Both have the same random number, behind these letters in the program.
+fn belong_together(program: &Path) -> bool {
+    let [program, info] = files(program);
+    let at = program.windows(4).position(|bytes| bytes == b"RSDS").expect("it has a `.pdb`") + 4;
+    info.windows(16).any(|bytes| bytes == &program[at..at + 16])
+}
+
+/// What is in a folder.
+fn names(folder: &Path) -> Vec<String> {
+    let entries = fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().file_name());
+    let mut names: Vec<String> = entries.map(|name| name.into_string().unwrap()).collect();
+    names.sort();
+    names
+}
+
+/// A program that runs. It is ended even if the test fails.
+struct Running(Child);
+
+impl Running {
+    fn start(program: &Path) -> Self {
+        Self(Command::new(program).spawn().unwrap())
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.kill().unwrap();
+        self.0.wait().unwrap();
+    }
+}
+
+const ENDLESS: &str = "fn main() { while true { } }";
+const CHANGED: &str = "fn main() -> i32 { let changed = 5; changed }";
+
+/// Makes a folder with `endless.crust`, `endless.exe` and its `.pdb`.
+fn endless(test: &str) -> (PathBuf, PathBuf, PathBuf) {
     let folder = folder(test);
     let (source, program) = (folder.join("endless.crust"), folder.join("endless.exe"));
-    fs::write(&source, "fn main() { while true { } }").unwrap();
+    fs::write(&source, ENDLESS).unwrap();
     build(&source, &program, false);
+    (folder, source, program)
+}
+
+/// Changes the source of a program and builds it again while `use_it` keeps something busy. The old program and its
+/// `.pdb` must still be there. Returns the message.
+fn build_again<T>(test: &str, use_it: impl FnOnce(&Path) -> T) -> String {
+    let (folder, source, program) = endless(test);
     let old = files(&program);
-    fs::write(&source, "fn main() -> i32 { let changed = 5; changed }").unwrap();
+    fs::write(&source, CHANGED).unwrap();
     let busy = use_it(&program);
-    let output =
-        crust(["build".as_ref(), source.as_os_str()].into_iter().chain(["-o".as_ref(), program.as_os_str()]));
+    let output = build_there(&source, &program, false);
     assert_eq!(output.status.code(), Some(2));
     assert!(old == files(&program), "the old files must stay");
-    let left = fs::read_dir(&folder).unwrap().count();
-    assert_eq!(left, 3, "nothing else is left there");
+    assert_eq!(names(&folder), ["endless.crust", "endless.exe", "endless.pdb"]);
     drop(busy);
     text(&output.stderr)
 }
 
 #[test]
 fn a_running_program() {
-    /// Ends it even if the test fails.
-    struct Running(std::process::Child);
-    impl Drop for Running {
-        fn drop(&mut self) {
-            self.0.kill().unwrap();
-            self.0.wait().unwrap();
-        }
-    }
-    let message = build_again("debugging_running", |program| Running(Command::new(program).spawn().unwrap()));
+    let message = build_again("debugging_running", Running::start);
     assert_contains(&message, &["endless.exe`, it may still be running"]);
+}
+
+#[test]
+fn a_running_program_without_a_pdb() {
+    let (folder, source, program) = endless("debugging_no_pdb");
+    fs::remove_file(program.with_extension("pdb")).unwrap();
+    let running = Running::start(&program);
+    assert_eq!(build_there(&source, &program, false).status.code(), Some(2));
+    assert_eq!(names(&folder), ["endless.crust", "endless.exe"]);
+    drop(running);
+}
+
+#[test]
+fn different_programs_in_one_place_at_once() {
+    let (folder, source, program) = endless("debugging_at_once");
+    let changed = folder.join("changed.crust");
+    fs::write(&changed, CHANGED).unwrap();
+    let build_many = |code| {
+        let results = side_by_side(8, |index| {
+            build_there(if index % 2 == 0 { &source } else { &changed }, &program, index % 3 == 0)
+        });
+        for result in results {
+            assert_eq!(result.status.code(), Some(code), "{}", text(&result.stderr));
+        }
+        assert!(belong_together(&program));
+        assert_eq!(names(&folder), ["changed.crust", "endless.crust", "endless.exe", "endless.pdb"]);
+    };
+    (0..4).for_each(|_| build_many(0));
+    // None of them may take the `.pdb` of a program that runs.
+    build(&source, &program, false);
+    let (old, running) = (files(&program), Running::start(&program));
+    (0..4).for_each(|_| build_many(2));
+    assert!(files(&program) == old);
+    drop(running);
+}
+
+/// A build that was stopped while it replaced the files leaves some behind.
+#[test]
+fn after_a_build_that_was_stopped() {
+    let (folder, source, program) = endless("debugging_stopped");
+    let info = program.with_extension("pdb");
+    let old = files(&program);
+    for is_running in [true, false] {
+        // The new `.pdb` was in its place already, the new program wasn't.
+        fs::rename(&info, folder.join("endless.pdb.crust-old")).unwrap();
+        fs::write(&info, &old[1][..5000]).unwrap();
+        fs::write(folder.join("endless.exe.crust-new"), "new").unwrap();
+        let running = is_running.then(|| Running::start(&program));
+        let output = build_there(&source, &program, false);
+        assert_eq!(output.status.code(), Some(if is_running { 2 } else { 0 }), "{}", text(&output.stderr));
+        assert!(files(&program)[0] == old[0] && belong_together(&program));
+        assert_eq!(names(&folder), ["endless.crust", "endless.exe", "endless.pdb"]);
+        drop(running);
+    }
 }
 
 #[test]

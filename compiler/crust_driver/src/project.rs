@@ -66,7 +66,8 @@ pub fn open(session: &mut Session, path: Option<&Path>) -> Result<Project, Build
         Some(path) => {
             let unreadable =
                 |error: Unreadable| tool(format!("can't read `{}`: {}", display_path(path), error.problem));
-            let file = session.sources.add(path.into(), read(path).map_err(unreadable)?);
+            let text = read(path).map_err(unreadable)?;
+            let file = session.sources.add_from(usual_path(path), path.into(), text);
             return Ok(Project::single_file(file, &session.sources));
         }
     };

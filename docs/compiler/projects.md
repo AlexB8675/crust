@@ -82,7 +82,7 @@ At the end, `link.rs` starts the linker and explains its errors.
 - Libraries are told apart by the real paths of their folders, after links and `..`. One that is reached in two ways
   is loaded once. Everything in a package is found from this real path.
 - A build never leaves a broken program behind, and never replaces a file that it needs. If it fails, the last program
-  that could be built is still there. Several builds of the same project can run at once.
+  that could be built is still there, with its `.pdb`. Several builds of the same project can run at once.
 - If there is a mistake in a `crust.toml`, no module is read, since it isn't known what they can use.
 - A file that can't be read, or isn't UTF-8, is in the tree with the text before the problem, so that the error has a
   place. It isn't parsed. What it defines isn't known, so nothing complains about names from it, and all other files
@@ -98,8 +98,14 @@ At the end, `link.rs` starts the linker and explains its errors.
   of the names.
 - **Linking** gets each C library once, in the order of the projects that list them. The linker gets its arguments
   in a file, because a command line has too little room for hundreds of libraries. It is started in an empty folder,
-  since it also looks for libraries where it is started. The finished program is copied beside its place and then
-  takes the name of the old one in a single step.
+  since it also looks for libraries where it is started. It doesn't see the variables `LINK` and `_LINK_`, which
+  could change the program.
+- **Replacing** the program and its `.pdb` takes several steps, since no single one can change two files. `replace.rs`
+  copies both beside their places, sets the old `.pdb` aside, and then renames the new `.pdb` and the new program. If
+  the last step fails, because the program is still running, it takes the first ones back. A lock file lets builds of
+  the same program do this one after another. Windows deletes that file even if the build is stopped. The other files
+  have fixed names, so if a build was stopped in between, the next one finds them and takes the steps back.
+- **A `.pdb`** is only replaced if it is one: `-o notes.exe` doesn't overwrite a `notes.pdb` with something else in it.
 - **Errors of the linker** are found by their numbers, because the text depends on the language of Visual Studio, and
   its letters on the code page of the system. If they are about a listed library, the error shows the line in the
   `crust.toml` (E0210). If a C function doesn't exist, it shows the declaration (E0212). Everything else is printed as

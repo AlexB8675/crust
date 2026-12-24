@@ -11,15 +11,98 @@ use crate::Input;
 /// any computer can hold.
 const LONGEST_NAME: usize = 400;
 
-/// The name of a type.
+/// Words that can be names in Crust, but have a meaning in C++. Visual Studio can't read expressions and types with such
+/// a name, and then ignores all display rules of the type. So they get a `_` at the end.
+const WORDS_OF_CPP: &[&str] = &[
+    "alignas",
+    "alignof",
+    "and",
+    "and_eq",
+    "asm",
+    "auto",
+    "bitand",
+    "bitor",
+    "case",
+    "catch",
+    "char8_t",
+    "char16_t",
+    "char32_t",
+    "class",
+    "co_await",
+    "co_return",
+    "co_yield",
+    "compl",
+    "concept",
+    "const_cast",
+    "consteval",
+    "constexpr",
+    "constinit",
+    "decltype",
+    "default",
+    "delete",
+    "do",
+    "double",
+    "dynamic_cast",
+    "explicit",
+    "export",
+    "float",
+    "for",
+    "friend",
+    "goto",
+    "inline",
+    "int",
+    "long",
+    "mutable",
+    "namespace",
+    "new",
+    "noexcept",
+    "not",
+    "not_eq",
+    "nullptr",
+    "operator",
+    "or",
+    "or_eq",
+    "private",
+    "protected",
+    "public",
+    "register",
+    "reinterpret_cast",
+    "requires",
+    "short",
+    "signed",
+    "sizeof",
+    "static_assert",
+    "static_cast",
+    "switch",
+    "template",
+    "this",
+    "thread_local",
+    "throw",
+    "try",
+    "typedef",
+    "typeid",
+    "typename",
+    "union",
+    "unsigned",
+    "using",
+    "virtual",
+    "void",
+    "volatile",
+    "wchar_t",
+    "xor",
+    "xor_eq",
+];
+
+/// The name of a type. If it is too long, it only has the start, and the number of the type.
 pub fn type_name(input: &Input, ty: TypeId) -> String {
     let mut name = String::new();
     write_name(input, ty, &mut name);
     if name.len() <= LONGEST_NAME {
         return name;
     }
-    let start = name.find('<').filter(|start| *start < LONGEST_NAME).unwrap_or(0);
-    format!("{}<type {}>", &name[..start], crust_source::Id::index(ty))
+    // Visual Studio can read it if it looks like `tuple<5>`.
+    let start = name.split('<').next().unwrap_or_default().rsplit("::").next().unwrap_or_default();
+    format!("{}<{}>", &start[..start.floor_char_boundary(100)], crust_source::Id::index(ty))
 }
 
 fn write_name(input: &Input, ty: TypeId, out: &mut String) {
@@ -51,8 +134,12 @@ fn write_name(input: &Input, ty: TypeId, out: &mut String) {
             }
             *out += ">";
         }
-        Type::Adt(adt) => *out += &types.adt(adt).path,
-        Type::Unit => *out += "unit",
+        Type::Adt(adt) => {
+            let path: Vec<_> = types.adt(adt).path.split("::").map(readable).collect();
+            *out += &path.join("::");
+        }
+        // No struct can have this name.
+        Type::Unit => *out += "tuple<>",
         // The others are called the same as in the source.
         _ => *out += &types.name(ty),
     }
@@ -60,10 +147,18 @@ fn write_name(input: &Input, ty: TypeId, out: &mut String) {
 
 /// The name of a field. Debuggers can't read `value.0`.
 pub fn field_name(input: &Input, variant: &Variant, index: usize) -> String {
-    match variant.fields[index].name {
-        Some(name) => input.names.get(name.name).into(),
-        None => part_name(index),
-    }
+    variant.fields[index].name.map_or_else(|| part_name(index), |name| readable(input.names.get(name.name)))
+}
+
+/// The name of the struct with the fields of a variant.
+pub fn variant_name(input: &Input, variant: &Variant) -> String {
+    readable(input.names.get(variant.name.name))
+}
+
+/// A name in Crust as debuggers can read it. Two names never become the same.
+fn readable(name: &str) -> String {
+    let is_word = WORDS_OF_CPP.contains(&name.trim_end_matches('_'));
+    name.to_string() + if is_word { "_" } else { "" }
 }
 
 /// The name of a part of a tuple.

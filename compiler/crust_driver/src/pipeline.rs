@@ -1,6 +1,7 @@
 //! The stages in order, from a source file to a program.
 
 use std::any::Any;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
@@ -17,6 +18,7 @@ use crust_typeck::{Layouts, TypeId, Typed, Types};
 
 use crate::link::{LinkError, Parts, link};
 use crate::project::Project;
+use crate::replace::replace;
 
 /// How many errors and warnings are printed. Nobody reads more at once, and a broken file can have thousands.
 const MOST_MESSAGES: usize = 100;
@@ -236,48 +238,6 @@ pub fn build(
     }
 }
 
-/// Puts a finished program and its `.pdb` in their places. If that fails, the old ones stay, and still belong to each
-/// other. Somebody who starts the program meanwhile gets a whole one.
-fn replace(new: &Path, output: &Path) -> Result<(), String> {
-    let [info, made_info] = [output, new].map(|program| program.with_extension("pdb"));
-    let beside = |path: &Path, state: &str| {
-        let mut beside = path.as_os_str().to_owned();
-        beside.push(format!(".{state}{}", std::process::id()));
-        PathBuf::from(beside)
-    };
-    let [new_output, new_info, old_info] =
-        [(output, "new"), (&info, "new"), (&info, "old")].map(|(path, state)| beside(path, state));
-    let failed = |path: &Path, reason: &'static str| {
-        let path = display_path(path);
-        move |error: io::Error| format!("can't replace `{path}`{reason}: {error}")
-    };
-    let (in_use, running) = (", a debugger may still be using it", ", it may still be running");
-    let swap = || {
-        // Moving a file from another folder isn't enough. It would keep the rights of that folder, and it can't leave
-        // its drive.
-        fs::copy(new, &new_output).map_err(failed(output, ""))?;
-        fs::copy(&made_info, &new_info).map_err(failed(&info, ""))?;
-        let had_info = match fs::rename(&info, &old_info) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                return Err(failed(&info, in_use)(error));
-            }
-            result => result.is_ok(),
-        };
-        let result = fs::rename(&new_info, &info)
-            .map_err(failed(&info, in_use))
-            .and_then(|()| fs::rename(&new_output, output).map_err(failed(output, running)));
-        if result.is_err() {
-            _ = if had_info { fs::rename(&old_info, &info) } else { fs::remove_file(&info) };
-        }
-        result
-    };
-    let result = swap();
-    for file in [new_output, new_info, old_info] {
-        _ = fs::remove_file(file);
-    }
-    result
-}
-
 /// An error that isn't in the program.
 pub fn tool(problem: impl ToString) -> BuildError {
     BuildError::Tool(problem.to_string())
@@ -345,6 +305,14 @@ fn check_size(checked: &Checked, globals: &[GlobalId], out: &mut Diagnostics) ->
     None
 }
 
+/// Whether a file starts as every `.pdb` does.
+fn is_debug_info(path: &Path) -> io::Result<bool> {
+    const START: &[u8] = b"Microsoft C/C++ MSF 7.00\r\n";
+    let mut start = Vec::new();
+    fs::File::open(path)?.take(START.len() as u64).read_to_end(&mut start)?;
+    Ok(start == START)
+}
+
 /// Decides where the program goes, and makes the folder for it.
 fn output_path(
     project: &Project,
@@ -361,6 +329,11 @@ fn output_path(
         Some(path) if path.is_dir() || display_path(path).ends_with('/') => path.join(name),
         Some(path) => path.clone(),
     };
+    // Windows leaves out dots and spaces at the end of a name.
+    if let Some(name) = output.file_name().and_then(|name| name.to_str()) {
+        let name = name.trim_end_matches(['.', ' ']).to_string();
+        output.set_file_name(name);
+    }
     if output.extension().is_none() {
         output.set_extension("exe");
     }
@@ -382,9 +355,15 @@ fn output_path(
             return Err(tool(format!("`{shown}` would replace the source file")));
         }
         // Others are only names, which the linker finds elsewhere.
-        let mut files = project.linked.iter().map(|library| Path::new(&library.argument));
-        if files.any(|path| path.is_absolute() && is_found(path)) {
+        let files = project.linked.iter().map(|library| Path::new(&library.argument));
+        let mut files = files.filter(|path| path.is_absolute());
+        if files.any(|path| is_found(path) || is_found(&path.with_extension("pdb"))) {
             return Err(tool(format!("`{shown}` would replace a library that the program needs")));
+        }
+        if *file == info && !is_debug_info(&found).unwrap_or(true) {
+            return Err(tool(format!(
+                "the debug information would replace `{shown}`, which isn't debug information"
+            )));
         }
     }
     if let Some(folder) = output.parent() {

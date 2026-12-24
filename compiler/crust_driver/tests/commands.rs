@@ -149,6 +149,24 @@ fn where_a_program_can_go() {
     assert_fails(&["build", path(&file)], 2, &["sum.exe` is a folder"]);
 }
 
+/// These variables have options for the linker, which would change what is built.
+#[test]
+fn variables_of_the_linker() {
+    let file = source("linker_variables", "sum.crust", SUM);
+    let program = file.with_file_name("sum.exe");
+    let build = |options: &[(&str, &str)]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_crust"));
+        command.args(["build", path(&file), "-o", path(&program)]).envs(options.iter().copied());
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(0), "{options:?}: {}", text(&output.stderr));
+        fs::read(&program).unwrap()
+    };
+    let usual = build(&[]);
+    let changed =
+        build(&[("LINK", "/debug:none"), ("_LINK_", "/debug:none /pdbaltpath:C:/secret.pdb /stack:5000000")]);
+    assert!(changed == usual);
+}
+
 #[test]
 fn where_debug_information_can_go() {
     let file = source("pdb_targets", "sum.crust", SUM);
@@ -165,6 +183,24 @@ fn where_debug_information_can_go() {
         &["can't write the debug information", "folder.pdb` is a folder"],
     );
     assert!(beside("folder.pdb").is_dir() && !beside("folder.exe").exists());
+    // Dots and spaces at the end don't count for Windows.
+    for name in ["dots.pdb.", "dots.pdb. ."] {
+        assert_fails(
+            &["build", path(&file), "-o", path(&beside(name))],
+            2,
+            &["dots.pdb`", "debug information"],
+        );
+    }
+    assert_eq!(crust(["build", path(&file), "-o", path(&beside("dots. "))]).status.code(), Some(0));
+    assert!(beside("dots.exe").exists() && beside("dots.pdb").exists());
+    // Something else with that ending.
+    fs::write(beside("notes.pdb"), "my notes").unwrap();
+    assert_fails(
+        &["build", path(&file), "-o", path(&beside("notes.exe"))],
+        2,
+        &["would replace `", "notes.pdb`, which isn't debug information"],
+    );
+    assert_eq!(fs::read_to_string(beside("notes.pdb")).unwrap(), "my notes");
     // A source file can have any name.
     fs::write(beside("source.pdb"), SUM).unwrap();
     assert_fails(

@@ -47,7 +47,8 @@ pub struct Options {
     pub cpu: String,
     /// Whether every pointer parameter counts as one with an `alias`.
     pub assume_alias: bool,
-    /// Whether to describe the program to debuggers. This changes nothing in the code.
+    /// Whether to describe the program to debuggers. The code stays the same, except that debug builds store the
+    /// addresses of parameters in memory.
     pub debug_info: bool,
 }
 

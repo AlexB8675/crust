@@ -82,7 +82,9 @@ pub fn declare(session: &Session, input: &Input, id: FnId, rule: Rule) -> llvm::
     let declared = if is_extern {
         session.c_function(input.names.get(function.name.name), &types, ret)
     } else if is_main {
-        session.new_function("main", &types, ret)
+        let declared = session.new_function("main", &types, ret);
+        session.add_common_attributes(declared);
+        declared
     } else {
         let declared = session.new_function(&format!("crust.{}", function.path), &types, ret);
         session.make_internal(declared);

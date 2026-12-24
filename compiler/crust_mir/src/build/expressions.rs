@@ -72,7 +72,10 @@ impl Builder<'_> {
                 if let Some(tail) = tail {
                     self.expr_into(target, *tail);
                 }
-                self.scope = outer;
+                // The closing brace of a function belongs to it, so that debuggers show all variables there.
+                if id != body.root {
+                    self.scope = outer;
+                }
             }
             ExprKind::If { cond, then, otherwise } => self.if_into(target, *cond, *then, *otherwise, span),
             ExprKind::Match { value, arms, source } => self.match_into(target, id, *value, arms, *source),

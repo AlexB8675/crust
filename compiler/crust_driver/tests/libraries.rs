@@ -260,9 +260,14 @@ fn a_failed_build_changes_nothing() {
     let library = project.join("extra/helper.lib");
     c_library(&library);
     let before = fs::read(&library).unwrap();
-    let (code, _, errors) = run_in(&project, &["build", "-o", "extra/helper.lib"]);
-    assert_eq!(code, Some(2), "{errors}");
-    assert!(errors.contains("would replace"), "{errors}");
+    let info = project.join("extra/helper.pdb");
+    fs::write(&info, "Microsoft C/C++ MSF 7.00\r\n").unwrap();
+    for output in ["extra/helper.lib", "extra/helper.exe"] {
+        let (code, _, errors) = run_in(&project, &["build", "-o", output]);
+        assert_eq!(code, Some(2), "{errors}");
+        assert!(errors.contains("would replace"), "{errors}");
+    }
+    assert_eq!(fs::read(&info).unwrap().len(), 26);
     assert!(fs::read(&library).unwrap() == before);
 
     assert_eq!(run_in(&project, &["run"]).0, Some(5));

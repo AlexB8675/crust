@@ -980,10 +980,12 @@ impl<'a> InfoBuilder<'a> {
     }
 
     /// The fields can lie over each other.
-    pub fn struct_type(&self, name: &str, size: u64, fields: &[Info]) -> Info {
+    /// `id` must be different for each one. LLVM keeps equal descriptions only once: if two became equal when a
+    /// placeholder is replaced, it would free one of them, and everything that leads to it.
+    pub fn struct_type(&self, name: &str, id: &str, size: u64, fields: &[Info]) -> Info {
         let (start, length, none) = (name.as_ptr().cast(), name.len(), ptr::null_mut());
         // SAFETY: `Info` has the layout of LLVM's nodes, the fields belong to this builder, LLVM only reads the list,
-        // and copies the name.
+        // and copies the name and the id.
         Info(unsafe {
             LLVMDIBuilderCreateStructType(
                 self.builder,
@@ -1000,8 +1002,8 @@ impl<'a> InfoBuilder<'a> {
                 fields.len() as u32,
                 0,
                 none,
-                ptr::null(),
-                0,
+                id.as_ptr().cast(),
+                id.len(),
             )
         })
     }

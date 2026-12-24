@@ -1357,6 +1357,7 @@ fn scopes_keep_shadowed_names_apart() {
     let body = shadowed.program.fns.iter().last().unwrap().body.as_ref().unwrap();
     let statements = body.blocks[BlockId::ENTRY].statements.iter().map(|statement| statement.scope.index());
     assert_eq!(statements.collect::<Vec<_>>(), [0, 1, 2, 2]);
+    assert_eq!(body.blocks[BlockId::ENTRY].terminator.scope.index(), 4);
 
     let source = "enum Shape { Circle(f64), Box { w: f64, h: f64 }, Dot }
         fn f(s: Shape) -> f64 {

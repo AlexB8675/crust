@@ -205,7 +205,7 @@ fn every_step_has_a_line_and_its_variables() {
         own(23, &outer),
         own(24, &outer),
         // The closing brace.
-        own(25, &params),
+        own(25, &outer),
     ];
     assert_eq!(positions(&ir, "sum"), want);
     // An inner variable hides an outer one with the same name.
@@ -250,15 +250,22 @@ fn without_notes(ir: &str) -> String {
     lines.map(strip).collect()
 }
 
+/// `%12` becomes `%`.
+fn without_numbers(text: &str) -> String {
+    let mut parts = text.split('%');
+    let first = parts.next().unwrap_or_default().to_string();
+    parts.fold(first, |out, part| out + "%" + part.trim_start_matches(|c: char| c.is_ascii_digit()))
+}
+
 #[test]
 fn debug_information_changes_no_code() {
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/run");
     let mut files: Vec<_> = std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()).collect();
     files.retain(|path| path.extension().is_some_and(|end| end == "crust"));
     assert!(files.len() > 5);
-    let compare = |path: &std::path::PathBuf| {
-        let compiled = compile(&std::fs::read_to_string(path).unwrap(), Release);
-        let [with, without] = [true, false].map(|debug| debug_ir(&compiled, Release, debug));
+    let compare = |path: &std::path::PathBuf, profile| {
+        let compiled = compile(&std::fs::read_to_string(path).unwrap(), profile);
+        let [with, without] = [true, false].map(|debug| debug_ir(&compiled, profile, debug));
         assert!(with.contains("!DICompileUnit(") && !without.contains("!DI"));
         let (with, without) = (without_notes(&with), without_notes(&without));
         // LLVM numbers the notes about aliasing together with those for debuggers.
@@ -267,11 +274,28 @@ fn debug_information_changes_no_code() {
             words.map(|word| if word.starts_with('!') { "!" } else { word }).collect::<String>()
         };
         let (with, without) = (same(&with), same(&without));
+        if profile == Debug {
+            // Only the addresses of parameters in memory are stored, which moves the numbers of all other values.
+            let [with, without] = [&with, &without].map(|text| without_numbers(text));
+            let mut rest = without.lines().peekable();
+            for line in with.lines() {
+                let is_new = matches!(line.trim(), "% = alloca ptr, align 8" | "store ptr %, ptr %, align 8");
+                if rest.next_if_eq(&line).is_none() {
+                    assert!(is_new, "{}: {line}, not {:?}", path.display(), rest.peek());
+                }
+            }
+            assert_eq!(rest.next(), None);
+            return;
+        }
         let first = with.lines().zip(without.lines()).find(|(with, without)| with != without);
         assert_eq!((first, with.len()), (None, without.len()), "{}", path.display());
     };
     std::thread::scope(|scope| {
-        files.iter().for_each(|path| drop(scope.spawn(move || compare(path))));
+        for path in &files {
+            for profile in [Debug, Release] {
+                scope.spawn(move || compare(path, profile));
+            }
+        }
     });
 }
 
@@ -331,6 +355,28 @@ fn rules_find_the_pointer() {
     assert_eq!(rules(&compiled, "Many")[0], many);
 }
 
+/// Visual Studio ignores all rules of a type if one has a name that it can't read.
+#[test]
+fn names_that_are_words_of_cpp() {
+    let source = "
+        enum Step { Do { operator: i32, operator_: i32, class: bool }, new(i32), new_(i32) }
+        enum union { None, delete(*const union) }
+        fn main() { let step = Step::new(1); let other = union::None; }";
+    let compiled = compile(source, Debug);
+    let step = rules(&compiled, "Step");
+    let want =
+        "Do {{ operator: {Do.operator_}, operator_: {Do.operator__}, class: {Do.class_} }}</DisplayString>";
+    assert!(step[0].ends_with(want), "{}", step[0]);
+    assert!(step[1].ends_with(">new({new_._0})</DisplayString>"), "{}", step[1]);
+    assert!(step[2].ends_with(">new_({new__._0})</DisplayString>"), "{}", step[2]);
+    let other = rules(&compiled, "union_");
+    assert_eq!(other[0], r#"<DisplayString Condition="delete_._0 == 0">None</DisplayString>"#);
+    let ir = debug_ir(&compiled, Debug, true);
+    for name in ["operator__", "operator_", "class_", "new__", "new_", "delete_"] {
+        assert!(ir.contains(&format!("DW_TAG_member, name: \"{name}\"")), "{name}");
+    }
+}
+
 #[test]
 fn scopes_are_nested_up_to_a_limit() {
     // LLVM goes through all the scopes around each instruction, so the time would grow with the square of the length.
@@ -339,4 +385,71 @@ fn scopes_are_nested_up_to_a_limit() {
         debug_ir(&compile(&format!("fn main() -> i32 {{ let x0 = 1;\n{lets} x2000 }}"), Debug), Debug, true);
     assert_eq!(ir.matches("!DILexicalBlock(").count(), 500);
     assert_eq!(ir.matches("!DILocalVariable(").count(), 2001);
+}
+
+#[test]
+fn the_end_of_a_function_has_all_variables() {
+    let source = "fn twice(n: i32) -> i32 { n * 2 }
+        fn main() {
+            let a = twice(1);
+            { let c = 5; }
+            let b = twice(a);
+        }";
+    let ir = debug_ir(&compile(source, Debug), Debug, true);
+    assert_eq!(positions(&ir, "main").last(), Some(&(6, vec!["b".to_string(), "a".to_string()])));
+    let head = function(&ir, "main").lines().next().unwrap();
+    assert!(head.contains(" #0 ") && ir.contains("attributes #0 = { nounwind uwtable }"), "{head}");
+}
+
+/// LLVM keeps equal descriptions only once. If two types become equal later, it frees one that is still needed.
+#[test]
+fn no_type_is_taken_for_another_one() {
+    let source = "struct unit { }
+        struct Holder { p: *const unit, q: *const (), wide: (unit, ()) }
+        fn f(holder: Holder, a: *const unit, b: *const ()) { }
+        fn main() { let both: ((), unit); f(Holder { p: 0 as *const unit, q: 0 as *const (), wide: (unit { }, ()) }, 0 as *const unit, 0 as *const ()); }";
+    debug_ir(&compile(source, Release), Release, true);
+    let ir = debug_ir(&compile(source, Debug), Debug, true);
+    for name in ["unit", "tuple<>", "tuple<unit, tuple<>>", "tuple<tuple<>, unit>"] {
+        let start = format!("!DICompositeType(tag: DW_TAG_structure_type, name: \"{name}\"");
+        assert_eq!(ir.matches(&start).count(), 1, "{name}:\n{ir}");
+    }
+}
+
+/// Neither the time nor the text may grow with the square of the source.
+#[test]
+fn rules_for_large_enums() {
+    let variants: String = (0..20_000).map(|index| format!("V{index}(i32), ")).collect();
+    let compiled = compile(&format!("enum E {{ {variants} }} fn main() {{ let e = E::V1(3); }}"), Debug);
+    let start = std::time::Instant::now();
+    assert_eq!(rules(&compiled, "E").len(), 40_002);
+    let time = start.elapsed();
+    assert!(time.as_secs() < 3, "{time:?}");
+
+    // Each one has the pointer deeper inside.
+    let chain: String = (1..600)
+        .map(|index| format!("struct S{index} {{ x: S{} }} enum O{index} {{ N, Y(S{index}) }}\n", index - 1))
+        .collect();
+    let source = format!("struct S0 {{ p: *const i32 }}\n{chain} fn main() {{ let o = O1::N; }}");
+    let compiled = compile(&source, Debug);
+    assert_eq!(
+        rules(&compiled, "O3")[0],
+        r#"<DisplayString Condition="Y._0.x.x.x.p == 0">N</DisplayString>"#
+    );
+    let length = visualizers(&compiled.input()).len();
+    assert!(length < 100_000, "{length}");
+}
+
+#[test]
+fn long_names_are_cut_off() {
+    let long = "Long".repeat(120);
+    let source = format!("enum {long} {{ A(i32), B }} fn main() {{ let e = {long}::B; let t = (e, e); }}");
+    let compiled = compile(&source, Debug);
+    let ir = debug_ir(&compiled, Debug, true);
+    // Visual Studio can read a name such as `LongLong<19>`.
+    let start = &long[..100];
+    let number = ir.split(&format!("name: \"{start}<")).nth(1).unwrap().split('>').next().unwrap();
+    assert!(number.parse::<u32>().is_ok(), "{number}");
+    assert_eq!(rules(&compiled, &format!("{start}&lt;{number}&gt;")).len(), 5);
+    assert!(!ir.contains(&long));
 }

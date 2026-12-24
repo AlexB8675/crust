@@ -66,6 +66,9 @@ pub fn link(parts: &Parts, folder: &Path, name: &OsStr) -> Result<PathBuf, LinkE
     let result = tool
         .to_command()
         .current_dir(&start)
+        // They have options for the linker, and the program shouldn't depend on where it is built.
+        .env_remove("LINK")
+        .env_remove("_LINK_")
         // `/Brepro` keeps the time out of the program, so that every build gives the same file.
         .args(["/nologo", "/Brepro", "/subsystem:console", "/defaultlib:libcmt"])
         // The program only has the name of the `.pdb`, which debuggers look for beside it.

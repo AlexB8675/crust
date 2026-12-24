@@ -11,7 +11,8 @@ enum Value {
     Null,
     Number(f64),
     Text(str),
-    Pair { first: i32, second: Color },
+    // In C++, the first name is a word with a meaning.
+    Pair { operator: i32, second: Color },
 }
 
 enum Found {
@@ -54,7 +55,7 @@ fn main() -> i32 {
     let list = &circles[..];
     let found = find(list, 2);
     let nothing = find(list, 9);
-    let pair = Value::Pair { first: 7, second: Color::Green };
+    let pair = Value::Pair { operator: 7, second: Color::Green };
     let values = [Value::Null, Value::Number(4.25), Value::Text("héllo"), pair];
     let area = circles[1].area();
     let shown = show(&values[..], "name", Shape::Round(circles[2]), (-5, true));

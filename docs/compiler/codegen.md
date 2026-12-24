@@ -146,7 +146,8 @@ the rule. If a wrong result disappears with it, an `alias` is missing in the pro
 - Functions are marked `nounwind`, since panics end the program, and `uwtable`, so that debuggers and
   Windows can walk the stack.
 - The same input gives the same object file, byte for byte.
-- Debug information changes no instruction.
+- Debug information changes no instruction in release builds. In debug builds, a function also stores the addresses of
+  its parameters that are in memory, because debuggers wouldn't find them later.
 
 ## Optimization
 
@@ -222,19 +223,26 @@ the variables of the last ones a little early.
 | any other enum | a struct with a `tag`, and one struct for each variant with fields. They all lie at the same place. |
 | an enum that uses null for a variant | the same without a `tag` |
 
+Names that are words of C++, such as `operator` or `new`, get a `_` at the end. Visual Studio couldn't read them, and
+would then ignore all display rules of the type. A name with more than 400 letters is cut off, and gets the number of
+the type instead: `Long<19>`. `()` is called `tuple<>`, which no struct can be. No two types have the same name.
+
 A struct can lead to itself through a pointer. So each type with fields starts as a placeholder, and is replaced when
-all others are known.
+all others are known. Each has an id of its own, because LLVM keeps equal descriptions only once: if two became equal
+by such a replacement, it would free one that is still needed.
 
 **Display rules** make Visual Studio show an enum as it is written, such as `Number(4.25)`, a slice as a list, and a
 `str` as text. `visualizers.rs` writes them as a `.natvis` file, which the linker stores inside the `.pdb`. Other
-debuggers show `tag` and the structs.
+debuggers show `tag` and the structs. If the pointer that tells the variants apart is more than 50 structs deep inside,
+there is no rule, because the length of all rules would grow with the square of the source.
 
 **Visual Studio** looks at the name of the compiler. Only if it starts with `clang LLVM` does it expect parameters
 where LLVM puts them, which matters for `str`, slices and larger structs. So the name is
 `clang LLVM (crust VERSION)`.
 
-In a debug build, all variables are in memory and can be seen everywhere. In a release build, some are in registers
-or gone, functions are copied into others, and equal functions become one.
+In a debug build, all variables are in memory, and can be seen from their `let` to the end of the block. The closing
+brace of a function still belongs to its last `let`, so all variables of the function can be seen there. In a release
+build, some are in registers or gone, and functions are copied into others.
 
 ## Cost
 

@@ -10,7 +10,7 @@ use crust_typeck::{FloatType, Tag, Type, TypeId, ValueKind};
 use rustc_hash::FxHashMap;
 
 use crate::llvm::{self, Encoding, Info, InfoBuilder, Session, Value, VariableKind};
-use crate::type_names::{field_name, is_plain, part_name, tag_name, type_name};
+use crate::type_names::{field_name, is_plain, part_name, tag_name, type_name, variant_name};
 use crate::{Input, Profile};
 
 /// How deep scopes are nested. Every `let` opens one, and LLVM goes through all that are around an instruction. Deeper
@@ -202,9 +202,10 @@ impl<'a> DebugInfo<'a> {
                 }
                 for (index, variant) in types.adt(adt).variants.iter().enumerate() {
                     if !variant.fields.is_empty() {
-                        let own = input.names.get(variant.name.name);
+                        let own = &variant_name(input, variant);
                         let inside = self.variant_fields(id, adt, index);
-                        let ty = self.builder.struct_type(&format!("{name}::{own}"), layout.size, &inside);
+                        let (name, unique) = (format!("{name}::{own}"), format!("{}.{index}", id.index()));
+                        let ty = self.builder.struct_type(&name, &unique, layout.size, &inside);
                         fields.push(self.builder.field(own, ty, layout.size, 0));
                     }
                 }
@@ -213,7 +214,7 @@ impl<'a> DebugInfo<'a> {
             // They have no content.
             _ => Vec::new(),
         };
-        self.builder.struct_type(&name, layout.size, &fields)
+        self.builder.struct_type(&name, &id.index().to_string(), layout.size, &fields)
     }
 
     /// The fields of one variant, or of a struct.

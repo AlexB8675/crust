@@ -8,10 +8,14 @@ use crust_resolve::AdtId;
 use crust_typeck::{Tag, Type, TypeId, Variant};
 
 use crate::Input;
-use crate::type_names::{field_name, is_plain, part_name, tag_name, type_name};
+use crate::type_names::{field_name, is_plain, part_name, tag_name, type_name, variant_name};
 
 /// How many fields of a variant are shown in one line.
 const MOST_FIELDS: usize = 4;
+
+/// How deep inside of an enum the pointer can be that tells its variants apart. If each of many structs has the last one
+/// inside, the rules would grow with the square of the source.
+const MOST_STEPS: usize = 50;
 
 const START: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <AutoVisualizer xmlns="http://schemas.microsoft.com/vstudio/debugger/natvis/2010">
@@ -46,37 +50,46 @@ pub fn visualizers(input: &Input) -> String {
 
 fn write_enum(input: &Input, id: AdtId, ty: TypeId, out: &mut String) {
     let adt = input.types.adt(id);
+    let what = match input.layouts.of(ty).tag {
+        None => String::new(),
+        Some(Tag::Number(_)) => format!("(int){}", tag_name(input, adt)),
+        Some(Tag::NullPointer { offset, empty }) => {
+            // Without rules, the debugger shows the enum as a struct.
+            let Some(pointer) = pointer(input, ty, usize::from(empty == 0), offset) else { return };
+            pointer
+        }
+    };
     *out += &format!("  <Type Name=\"{}\">\n", escaped(&type_name(input, ty)));
     let mut contents = String::new();
     for (index, variant) in adt.variants.iter().enumerate() {
         let condition = match input.layouts.of(ty).tag {
             None => String::new(),
-            Some(Tag::Number(_)) => format!(" Condition=\"(int){} == {index}\"", tag_name(input, adt)),
-            Some(Tag::NullPointer { offset, empty }) => {
-                let filled = usize::from(empty == 0);
-                let operator = if index == filled { "!=" } else { "==" };
-                format!(" Condition=\"{} {operator} 0\"", pointer(input, ty, filled, offset))
+            Some(Tag::Number(_)) => format!(" Condition=\"{what} == {index}\""),
+            Some(Tag::NullPointer { empty, .. }) => {
+                let operator = if index == empty as usize { "==" } else { "!=" };
+                format!(" Condition=\"{what} {operator} 0\"")
             }
         };
-        let shown = escaped(&display(input, variant));
+        let name = variant_name(input, variant);
+        let shown = escaped(&display(input, variant, &name));
         *out += &format!("    <DisplayString{condition}>{shown}</DisplayString>\n");
         if !variant.fields.is_empty() {
-            let name = input.names.get(variant.name.name);
             contents += &format!("      <ExpandedItem{condition}>{name}</ExpandedItem>\n");
         }
     }
     *out += &format!("    <Expand>\n{contents}    </Expand>\n  </Type>\n");
 }
 
-/// A variant as it is written in the source. The debugger puts the values of the expressions in braces there.
-fn display(input: &Input, variant: &Variant) -> String {
+/// A variant as it is written in the source. The debugger puts the values of the expressions in braces there, which
+/// start at `part`, the struct with the fields.
+fn display(input: &Input, variant: &Variant, part: &str) -> String {
     let name = input.names.get(variant.name.name);
     let named = matches!(variant.shape, Shape::Named);
     let mut fields: Vec<_> = (0..variant.fields.len().min(MOST_FIELDS))
         .map(|index| {
-            let field = field_name(input, variant, index);
-            let label = if named { format!("{field}: ") } else { String::new() };
-            format!("{label}{{{name}.{field}}}")
+            let label = variant.fields[index].name.filter(|_| named);
+            let label = label.map(|name| format!("{}: ", input.names.get(name.name)));
+            format!("{}{{{part}.{}}}", label.unwrap_or_default(), field_name(input, variant, index))
         })
         .collect();
     if variant.fields.len() > MOST_FIELDS {
@@ -89,13 +102,14 @@ fn display(input: &Input, variant: &Variant) -> String {
     }
 }
 
-/// The expression for the pointer in a variant that lies this many bytes after the start of the value.
-fn pointer(input: &Input, ty: TypeId, variant: usize, offset: u64) -> String {
+/// The expression for the pointer in a variant that lies this many bytes after the start of the value, if it isn't too
+/// deep inside.
+fn pointer(input: &Input, ty: TypeId, variant: usize, offset: u64) -> Option<String> {
     let (mut out, mut ty, mut variant, mut offset) = (String::new(), ty, variant, offset);
-    loop {
+    for _ in 0..MOST_STEPS {
         let part = |ty| part_at(input, ty, variant, offset);
         (ty, offset) = match input.types.get(ty) {
-            Type::Str | Type::Slice { .. } => return out + ".data",
+            Type::Str | Type::Slice { .. } => return Some(out + ".data"),
             Type::Array { of, .. } => {
                 let size = input.layouts.of(of).size;
                 out += &format!("[{}]", offset / size);
@@ -111,16 +125,17 @@ fn pointer(input: &Input, ty: TypeId, variant: usize, offset: u64) -> String {
                 let (adt, own) = (input.types.adt(adt), &input.types.adt(adt).variants[variant]);
                 if adt.kind == AdtKind::Enum {
                     out += if out.is_empty() { "" } else { "." };
-                    out += input.names.get(own.name.name);
+                    out += &variant_name(input, own);
                 }
                 out += &format!(".{}", field_name(input, own, index));
                 (ty, offset)
             }
-            _ => return out,
+            _ => return Some(out),
         };
         // Another enum on the way has only one variant. If it had two, its pointer could be null.
         variant = 0;
     }
+    None
 }
 
 /// The part of a struct, a tuple or a variant that has the byte at `offset`: its number, its type, and where the byte

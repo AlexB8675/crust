@@ -95,7 +95,8 @@ More about this is in the page on [projects](docs/compiler/projects.md). A large
 
 ### Debugging
 
-Visual Studio can debug every program that `crust` has built:
+Visual Studio can debug every program that `crust` has built. In the "Developer PowerShell for Visual Studio", which
+is in the start menu and knows `devenv`:
 
 ```
 crust build

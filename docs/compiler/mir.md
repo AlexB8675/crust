@@ -191,8 +191,9 @@ fn f(n: i32) -> i32 {   // the function has scope 0, with `n`
 }                       // both end
 ```
 
-The value of a `let` still belongs to the scope before it. Blocks are in the order of the source, so the code of each
-scope is in one piece. Only an optimizer moves it apart.
+The value of a `let` still belongs to the scope before it. The return at the end of a function belongs to its last
+scope, so that debuggers show all variables at the closing brace. Blocks are in the order of the source, so the code
+of each scope is in one piece. Only an optimizer moves it apart.
 
 ## Initialization and mutability
 
