@@ -12,7 +12,7 @@ It knows nothing about the language.
 | `SourceMap` | Every file's path, text and line starts. A `FileId` names a file. |
 | `Span` | A range of bytes in one file, plus the macro call that produced the code (`ExpansionId`). |
 | `Location` | A line and column as people count them: from 1, in characters. |
-| `Interner`, `Symbol` | Each name is stored once. A `Symbol` is its number. |
+| `Interner`, `Symbol` | Each name is stored once. A `Symbol` is its number. Files are lexed side by side with an interner for each, and `absorb` joins these. |
 | `Ident` | A `Symbol` and the `Span` where it was written. |
 | `IdVec<I, T>` | A vector indexed by its own id type, defined with `define_id!`. |
 

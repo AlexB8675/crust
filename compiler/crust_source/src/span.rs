@@ -32,6 +32,11 @@ impl Span {
         Self { file, start, end, expansion: ExpansionId::ROOT }
     }
 
+    /// How many bytes it covers.
+    pub fn length(self) -> usize {
+        self.end.saturating_sub(self.start) as usize
+    }
+
     /// The span from the start of `self` to the end of `end`.
     pub fn to(self, end: Span) -> Span {
         Span { end: end.end, ..self }

@@ -1,5 +1,6 @@
 //! The stages in order, from a source file to a program.
 
+use std::any::Any;
 use std::path::PathBuf;
 use std::{fs, io};
 
@@ -10,6 +11,7 @@ use crust_mir::{self as mir, BuildOptions, GlobalId};
 use crust_mono::Reachable;
 use crust_resolve::{FnId, ModuleId};
 use crust_source::{FileId, IdVec, Interner, SourceMap, Span, display_path};
+use crust_syntax::Token;
 use crust_syntax::ast::File;
 use crust_typeck::{Layouts, TypeId, Typed, Types};
 
@@ -25,6 +27,9 @@ pub struct Session {
     pub sources: SourceMap,
     pub names: Interner,
     pub diagnostics: Diagnostics,
+    /// What the stages are done with. Freeing all the small parts of a syntax tree takes half as long as making them,
+    /// and `crust` ends soon after, so it leaves that to the system.
+    unused: Vec<Box<dyn Any + Send>>,
 }
 
 /// A program without errors.
@@ -90,21 +95,36 @@ impl Session {
 
 /// Parses the file of every module that has one.
 fn parse(session: &mut Session, project: &Project) -> IdVec<ModuleId, Option<File>> {
-    let Session { sources, names, diagnostics } = session;
+    let Session { sources, names, diagnostics, .. } = session;
+    let length = |file: &Option<FileId>| file.map_or(0, |file| sources.text(file).len());
+    let lexed = diagnostics.map(project.files.iter().copied(), length, |file, out| {
+        let mut names = Interner::default();
+        let tokens = file.map(|file| crust_syntax::lex(file, sources, &mut names, out));
+        (length(&file), tokens, names)
+    });
+    // One file after the other, so that every name always gets the same symbol.
+    let mut take_in = |(length, tokens, own)| (length, tokens, names.absorb(own));
+    let lexed: Vec<(usize, Option<Vec<Token>>, _)> = lexed.into_iter().map(&mut take_in).collect();
+    let parsed = diagnostics.map(
+        lexed,
+        |(length, ..)| *length,
+        |(_, tokens, symbols), out| {
+            let mut tokens = tokens?;
+            tokens.iter_mut().for_each(|token| token.translate(&symbols));
+            Some(crust_syntax::parse(&tokens, names, out))
+        },
+    );
     let mut expansions = Expansions::default();
-    let mut parse = |file: &Option<FileId>| {
-        let tokens = crust_syntax::lex((*file)?, sources, names, diagnostics);
-        let parsed = crust_syntax::parse(&tokens, names, diagnostics);
-        Some(crust_expand::expand(parsed, &mut expansions, diagnostics))
-    };
-    project.files.iter().map(&mut parse).collect()
+    let mut expand = |file| crust_expand::expand(file, &mut expansions, diagnostics);
+    parsed.into_iter().map(|file| file.map(&mut expand)).collect()
 }
 
 fn lower(session: &mut Session, project: &Project) -> crust_hir::Program {
     let files = parse(session, project);
-    let Session { names, diagnostics, .. } = session;
+    let Session { names, diagnostics, unused, .. } = session;
     let resolutions = crust_resolve::resolve(&project.tree, &files, names, diagnostics);
     let program = crust_hir::lower(&project.tree, &files, &resolutions, names, diagnostics);
+    unused.push(Box::new(files));
     assert_valid(|| crust_hir::verify(&program));
     program
 }
@@ -114,20 +134,21 @@ fn lower(session: &mut Session, project: &Project) -> crust_hir::Program {
 /// Type checking runs even after errors in the stages before it, so that all of them are reported at once.
 pub fn check(session: &mut Session, project: &Project, profile: Profile) -> Option<Checked> {
     let hir = lower(session, project);
-    let Session { names, diagnostics, .. } = session;
+    let Session { names, diagnostics, unused, .. } = session;
     let typed = crust_typeck::check(&hir, names, diagnostics);
     if diagnostics.has_errors() {
         return None;
     }
     let options = BuildOptions { overflow_checks: profile == Profile::Debug };
     let mut program = mir::build(&hir, &typed, names, options);
-    let Typed { types, layouts, .. } = typed;
+    let Typed { types, layouts, bodies, .. } = typed;
+    unused.push(Box::new((hir, bodies)));
     assert_valid(|| mir::verify(&program, &types));
     mir::check_initialized(&program, &types, names, diagnostics);
     if diagnostics.has_errors() {
         return None;
     }
-    program.fns.iter_mut().filter_map(|function| function.body.as_mut()).for_each(mir::simplify);
+    mir::simplify(&mut program);
     assert_valid(|| mir::verify(&program, &types));
     Some(Checked { program, types, layouts })
 }

@@ -59,7 +59,8 @@ does. A type that ends up too deep is E0105, once for each function.
 
 **Overlays.** The ids of an overlay start where the shared ones end. When a function is finished, `absorb` adds
 its new types to the shared ones, in the order of the functions, and translates the ids. So the result is the
-same in whatever order the functions were checked.
+same in whatever order the functions were checked. That allows two rounds on many threads: the first finds the types
+of all functions, the second goes through the finished functions and calculates what has to be known.
 
 **Checking** walks the body once. The type needed at a place is passed down into blocks and `if`, so an
 error points at the value inside, not at the whole block.

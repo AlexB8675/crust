@@ -1,6 +1,6 @@
 //! The words and symbols a file is made of.
 
-use crust_source::{Interner, Span, Symbol};
+use crust_source::{IdVec, Interner, Span, Symbol};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Token {
@@ -8,6 +8,22 @@ pub struct Token {
     pub span: Span,
     /// Whether this is the first token on its line.
     pub starts_line: bool,
+}
+
+impl Token {
+    /// Changes the symbols of one interner to those of another, with the result of [`Interner::absorb`].
+    pub fn translate(&mut self, new: &IdVec<Symbol, Symbol>) {
+        let translate = |symbol: &mut Symbol| *symbol = new[*symbol];
+        match &mut self.kind {
+            TokenKind::Ident(name) | TokenKind::Str(name) | TokenKind::CStr(name) => translate(name),
+            TokenKind::Int { suffix, .. } => suffix.iter_mut().for_each(translate),
+            TokenKind::Float { text, suffix } => {
+                translate(text);
+                suffix.iter_mut().for_each(translate);
+            }
+            _ => {}
+        }
+    }
 }
 
 macro_rules! token_kinds {

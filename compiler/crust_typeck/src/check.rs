@@ -83,27 +83,69 @@ pub fn check(program: &Program, names: &Interner, out: &mut Diagnostics) -> Type
     let lengths = &constants.lengths;
     let signature = |function| signature(program, lengths, function, &mut types);
     let mut signatures: IdVec<_, _> = program.fns.iter().map(signature).collect();
-    let mut bodies = IdVec::new();
-    for (function, signature) in program.fns.iter().zip(signatures.iter()) {
-        let body = function.body.as_ref();
-        bodies.push(body.map(|body| {
-            let all = Globals {
-                program,
-                names,
-                types: &types,
-                signatures: Some(&signatures),
-                members: &members,
-                constants: &constants,
-            };
+    let all = Globals {
+        program,
+        names,
+        types: &types,
+        signatures: Some(&signatures),
+        members: &members,
+        constants: &constants,
+    };
+    let bodies = check_bodies(all, &signatures, out);
+    // The new types get their ids here, one function after the other, so that these are always the same.
+    let mut take_in = |(body, added)| (body, types.absorb(added));
+    let bodies = bodies.into_iter().map(|body| body.map(&mut take_in)).collect();
+    let bodies = finish_bodies(program, names, &types, &constants, bodies, out);
+    let layouts = Layouts::compute(&types, &adts);
+    find_alias(program, &types, &layouts, &mut signatures, out);
+    let Constants { consts, statics, .. } = constants;
+    let typed = Typed { types, layouts, signatures, bodies, consts, statics };
+    check_sizes(program, &typed, &values, out);
+    check_types_for_c(program, &typed, out);
+    check_overlap(program, &typed, names, out);
+    typed
+}
+
+/// Checks the body of each function on its own. The results have the ids that the function gave to its new types.
+fn check_bodies(
+    all: Globals,
+    signatures: &IdVec<FnId, Signature>,
+    out: &mut Diagnostics,
+) -> Vec<Option<(BodyTypes, Added)>> {
+    let program = all.program;
+    let functions = program.fns.iter().zip(signatures.iter());
+    out.map(
+        functions,
+        |(function, _)| function.span.length(),
+        |(function, signature), out| {
             let because = match function.ret {
                 Some(ty) => Because::Declared(program.type_span(ty)),
                 None => Because::NoReturnType(function.name.span),
             };
             let ret = Expected { ty: signature.ret, because };
-            let checker = Checker::new(all, &signature.params, ret, body, &mut suggester, out);
-            let (result, added) = checker.body();
-            let known = result.translate(&types.absorb(added));
-            let (types, constants) = (&types, &constants);
+            let mut suggester = Suggester::for_one_of(program.fns.len());
+            let body = function.body.as_ref()?;
+            Some(Checker::new(all, &signature.params, ret, body, &mut suggester, out).body())
+        },
+    )
+}
+
+/// Gives the types in each function their final ids, and reports calculations with known values that always fail.
+fn finish_bodies(
+    program: &Program,
+    names: &Interner,
+    types: &Types,
+    constants: &Constants,
+    bodies: Vec<Option<(BodyTypes, Remap)>>,
+    out: &mut Diagnostics,
+) -> IdVec<FnId, Option<BodyTypes>> {
+    let functions = program.fns.iter().zip(bodies);
+    let finished = out.map(
+        functions,
+        |(function, _)| function.span.length(),
+        |(function, checked), out| {
+            let (body, (known, remap)) = function.body.as_ref().zip(checked)?;
+            let known = known.translate(&remap);
             let mut evaluator = Evaluator {
                 program,
                 names,
@@ -116,17 +158,10 @@ pub fn check(program: &Program, names: &Interner, out: &mut Diagnostics) -> Type
                 cast: None,
             };
             evaluator.value(body.root);
-            known
-        }));
-    }
-    let layouts = Layouts::compute(&types, &adts);
-    find_alias(program, &types, &layouts, &mut signatures, out);
-    let Constants { consts, statics, .. } = constants;
-    let typed = Typed { types, layouts, signatures, bodies, consts, statics };
-    check_sizes(program, &typed, &values, out);
-    check_types_for_c(program, &typed, out);
-    check_overlap(program, &typed, names, out);
-    typed
+            Some(known)
+        },
+    );
+    finished.into_iter().collect()
 }
 
 /// Reports the types in the signatures of C functions that C doesn't have. The layout of a struct is up to Crust,

@@ -88,9 +88,15 @@ pub fn resolve(
 ) -> Resolutions {
     let (mut known, mut result) = items::collect(tree, files, names, out);
     let mut functions = Vec::new();
-    for (module, file) in files.iter_enumerated() {
-        let resolved = file.as_ref().map(|file| bodies::resolve_module(&known, module, file, out));
-        let resolved = resolved.unwrap_or_default();
+    let modules = files.iter_enumerated();
+    let modules = out.map(
+        modules,
+        |(_, file)| file.as_ref().map_or(0, File::weight),
+        |(module, file), out| {
+            file.as_ref().map(|file| bodies::resolve_module(&known, module, file, out)).unwrap_or_default()
+        },
+    );
+    for resolved in modules {
         result.names.push(resolved.names);
         functions.extend(resolved.functions);
     }

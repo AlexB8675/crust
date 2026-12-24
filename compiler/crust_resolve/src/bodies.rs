@@ -59,7 +59,7 @@ pub(crate) fn resolve_module(
         reported_calls: FxHashSet::default(),
         missing_uses: FxHashSet::default(),
         variant_owners: FxHashMap::default(),
-        suggester: Suggester::default(),
+        suggester: Suggester::for_one_of(known.tree.modules.len()),
         result: ResolvedModule::default(),
     };
     file.items.iter().for_each(|item| resolver.item(item));

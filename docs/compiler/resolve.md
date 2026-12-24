@@ -26,8 +26,9 @@ meant.
   items, fields, and functions of types, which belong to the module with their `impl` block. Variants and their fields
   are as visible as the enum. Modules are never private.
 - **`pub use`** passes a name on to other modules. It has to be `pub` itself.
-- **A library** is named like the project that it is, and `use` finds it beside the modules at the top. So that a name
-  never means two things there, no module and no item at the top can have the name of a library that is listed (E0210).
+- **A library** is named like the project that it is, and `use` finds it beside the modules at the top. So that a
+  name never means two things there, no module and no item at the top can have the name of a library that is listed
+  (E0210).
 - **`impl`** works for every type of the same project, in any of its modules (E0211).
 
 ## Data structures
@@ -87,8 +88,9 @@ remove or replace, or of neighbours to swap. A name is suggested when at most a 
 change. A variant with exactly this name comes first, with its enum in front. Locals come before functions, and the
 one defined first wins a tie. Names that are private where the unknown one is written are never suggested. If
 another module has a `pub` item with exactly this name, the help is the `use` line to add. The type checker uses the
-same search for members. The work for this is limited: after about 50 million compared letters in one file, further
-unknown names get no suggestion.
+same search for members. The work for this is limited: after about 50 million compared letters in a program, further
+unknown names get no suggestion. Every module, and in the type checker every function, has an equal part of this, so
+it doesn't matter in which order they are done.
 
 An unknown name is reported once per function, however often it is used. If it is called, it is reported
 once per file, since the most likely mistake is a single missing declaration.

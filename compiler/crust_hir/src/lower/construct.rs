@@ -121,7 +121,7 @@ impl<'p> Lowerer<'_, 'p> {
 
     /// Where a field is defined.
     fn field_span(&self, field: Field) -> Span {
-        field.name.map_or(self.types.refs[field.ty].span, |name| name.span)
+        field.name.map_or(self.adts.refs[field.ty].span, |name| name.span)
     }
 
     /// Reports a value or a pattern that needs every field of a struct, while `field` is private.

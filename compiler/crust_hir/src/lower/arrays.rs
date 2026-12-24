@@ -2,7 +2,7 @@
 
 use crust_diagnostics::{Code, Diagnostic};
 use crust_resolve::PrimitiveType;
-use crust_source::{Id, Span};
+use crust_source::Span;
 use crust_syntax::ast;
 
 use super::Lowerer;
@@ -52,7 +52,6 @@ impl<'p> TypeLowerer<'p> {
         {
             return Length::Known(value);
         }
-        self.lengths.push((self.module, len));
-        Length::Calculated(LengthId::from_index(self.lengths.len() - 1))
+        Length::Calculated(self.push_length(len))
     }
 }

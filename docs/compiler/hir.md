@@ -19,7 +19,7 @@ basic forms. It is still a tree and still close to the source, which suits type 
 | `Expr`, `ExprId` | An expression, and its index in the body. Expressions refer to each other by id. |
 | `Pattern` | What a value is compared with, and the variables it defines. Variants and fields are numbers already. |
 | `Arm` | A pattern, a condition or none, and the expression that runs. |
-| `TypeRef`, `TypeRefId` | A type written in the source, and its index in `Program::types`. Those inside a type come before it. |
+| `TypeRef`, `TypeRefId` | A type written in the source, and its index in `Program::types`. Those inside a type come before it. Functions are lowered side by side and number their types from the same start, so `merge.rs` shifts the numbers when it joins them. |
 | `Local`, `LocalId` | A variable or parameter. Parameters come first. |
 | `FloatValue` | A number with a decimal point, already rounded for `f32` and for `f64`. |
 

@@ -17,13 +17,23 @@ use crate::mir::*;
 
 /// Reports E0303 and E0307. Runs before [`simplify`](crate::simplify), which removes the marks it reads.
 pub fn check_initialized(program: &Program, types: &Types, names: &Interner, out: &mut Diagnostics) {
-    for body in program.fns.iter().filter_map(|function| function.body.as_ref()) {
-        let mut checker = Checker::new(body, types, names);
-        let mut entries = Entries::default();
-        while checker.next_group() {
-            checker.analyze(&mut entries);
-            checker.report(&entries, out);
-        }
+    out.map(
+        program.fns.iter(),
+        |function| function.span.length(),
+        |function, out| {
+            if let Some(body) = &function.body {
+                check_body(body, types, names, out);
+            }
+        },
+    );
+}
+
+fn check_body(body: &Body, types: &Types, names: &Interner, out: &mut Diagnostics) {
+    let mut checker = Checker::new(body, types, names);
+    let mut entries = Entries::default();
+    while checker.next_group() {
+        checker.analyze(&mut entries);
+        checker.report(&entries, out);
     }
 }
 

@@ -1,6 +1,6 @@
 //! Building and collecting errors and warnings.
 
-use crust_source::Span;
+use crust_source::{Span, parallel};
 
 use crate::{Code, Severity};
 
@@ -76,6 +76,25 @@ impl Diagnostics {
         self.all.push(diagnostic);
     }
 
+    /// Runs `work` on every item with [`parallel::map`]. What it reports is added in the order of the items.
+    pub fn map<T: Send, R: Send>(
+        &mut self,
+        items: impl IntoIterator<Item = T>,
+        weight: impl Fn(&T) -> usize,
+        work: impl Fn(T, &mut Diagnostics) -> R + Sync,
+    ) -> Vec<R> {
+        let done = parallel::map(items, weight, |item| {
+            let mut own = Diagnostics::default();
+            (work(item, &mut own), own)
+        });
+        let mut take_in = |(result, own): (R, Diagnostics)| {
+            self.error_count += own.error_count;
+            self.all.extend(own.all);
+            result
+        };
+        done.into_iter().map(&mut take_in).collect()
+    }
+
     /// How many errors there are so far, without the warnings.
     pub fn error_count(&self) -> usize {
         self.error_count
@@ -106,6 +125,24 @@ impl Diagnostics {
 mod tests {
     use super::*;
     use crust_source::{FileId, Id};
+
+    #[test]
+    fn many_jobs_report_in_order() {
+        let mut all = Diagnostics::default();
+        let at = Span::new(FileId::from_index(0), 0, 1);
+        all.push(Diagnostic::error(Code::E0001, at, "first"));
+        let work = |item: i32, out: &mut Diagnostics| {
+            if item % 100 == 0 {
+                out.push(Diagnostic::error(Code::E0001, at, item.to_string()));
+            }
+            item * 2
+        };
+        let doubled = all.map(0..1_000, |_| 10_000, work);
+        assert!(doubled.into_iter().eq((0..1_000).map(|item| item * 2)));
+        assert_eq!(all.error_count(), 11);
+        let messages: Vec<_> = all.into_sorted().into_iter().map(|error| error.message).collect();
+        assert_eq!(messages.join(" "), "first 0 100 200 300 400 500 600 700 800 900");
+    }
 
     #[test]
     fn diagnostics_are_sorted_by_position_then_code() {

@@ -4,6 +4,7 @@
 
 mod id_vec;
 mod interner;
+pub mod parallel;
 mod source_map;
 mod span;
 

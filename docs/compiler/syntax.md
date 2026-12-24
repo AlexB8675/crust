@@ -43,8 +43,10 @@ expressions, patterns, types, `use` lines and recovery.
 
 ## Algorithms
 
-**Lexing** is one pass over the text. Keywords and symbols are matched as whole strings, longest first.
-Words that later versions need, such as `trait`, are keywords already, so that programs don't break then.
+**Lexing** is one pass over the text. Every file is lexed with names of its own, which then get the numbers that
+they have in the whole program, so files can be lexed and parsed on many threads. Keywords and symbols are matched
+as whole strings, longest first. Words that later versions need, such as `trait`, are keywords already, so that
+programs don't break then.
 
 **Text** ends on the line where it starts, so that a forgotten quote doesn't turn the rest of the file into text. A
 `\` at the end of a line goes on in the next one, without the spaces at its start. When the closing quote is

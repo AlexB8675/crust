@@ -45,6 +45,13 @@ fn run_compiler(compile: &Compile) -> i32 {
         .and_then(|project| run_stages(&mut session, &project, compile));
     let has_errors = session.diagnostics.has_errors();
     print_error(&session.take_messages());
+    if compile.action == Action::Run {
+        // The program can run for a long time.
+        drop(session);
+    } else {
+        // The system takes back all memory at once.
+        std::mem::forget(session);
+    }
     match program {
         Err(BuildError::Tool(problem)) => fail(&problem),
         _ if has_errors => EXIT_ERRORS,
@@ -67,8 +74,8 @@ fn run_stages(
     match (compile.dump, compile.action) {
         (Some(stage), _) => print(&dump(session, project, request, stage)?),
         (None, Action::Check) => {
-            // What it finds is in the session.
-            check(session, project, request.profile);
+            // What it finds is in the session. The rest isn't worth freeing, since `crust` ends now.
+            std::mem::forget(check(session, project, request.profile));
         }
         (None, Action::Build | Action::Run) => return build(session, project, request).map(Some),
     }

@@ -58,6 +58,7 @@ pub struct Function {
     pub signature: Signature,
     /// `None` for `extern` functions.
     pub body: Option<Body>,
+    pub span: Span,
 }
 
 pub struct Body {

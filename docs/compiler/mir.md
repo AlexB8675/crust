@@ -247,7 +247,8 @@ last write has the origin `{p, elsewhere}`, but surely not `q`.
 
 Building is one walk over the HIR. Whether an expression contains an assignment is worked out for all of
 them in one pass beforehand. Simplifying and verifying visit each block a fixed number of times. All of
-this takes time proportional to the function.
+this takes time proportional to the function. No function needs another one for any of these steps, so each step runs
+through all functions on many threads.
 
 The initialization check starts where the variables are declared, and always continues with the earliest open block
 in reverse postorder. Without loops it visits each block once; a loop body is visited again only while something

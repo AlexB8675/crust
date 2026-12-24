@@ -1,12 +1,22 @@
 //! Tidies a body after the checks: fewer blocks and jumps, with the same meaning.
 
-use crust_source::{Id, IdVec};
+use crust_source::{Id, IdVec, parallel};
 
 use crate::mir::*;
 
 /// Skips blocks that only jump on, joins blocks that always run one after the other, and drops blocks that
 /// nothing reaches. Also removes the marks for the checks. Blocks keep their order and are renumbered.
-pub fn simplify(body: &mut Body) {
+pub fn simplify(program: &mut Program) {
+    let fns = std::mem::take(&mut program.fns);
+    let weight = |function: &Function| function.span.length();
+    let fns = parallel::map(fns, weight, |mut function| {
+        function.body.as_mut().map(simplify_body);
+        function
+    });
+    program.fns = fns.into_iter().collect();
+}
+
+fn simplify_body(body: &mut Body) {
     let mut blocks: Vec<Block> = std::mem::take(&mut body.blocks).into_iter().collect();
     for block in &mut blocks {
         block.statements.retain(|statement| match statement.kind {

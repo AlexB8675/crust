@@ -3,7 +3,7 @@
 use std::collections::hash_map::Entry;
 
 use crust_resolve::{AdtId, AdtItem, ModuleId, Resolution, Resolutions, adts, primitive};
-use crust_source::{IdVec, Ident, Interner, Span, Symbol};
+use crust_source::{Id, IdVec, Ident, Interner, Span, Symbol};
 use crust_syntax::ast::{Expr, FieldItem, File, NodeId, Path, TypeExpr};
 use rustc_hash::FxHashMap;
 
@@ -15,13 +15,34 @@ pub(super) struct TypeLowerer<'p> {
     pub names: &'p Interner,
     /// The module whose types are being lowered.
     pub module: ModuleId,
-    pub refs: IdVec<TypeRefId, TypeRef>,
+    /// The numbers of the first new type and the first new length.
+    first: (usize, usize),
+    pub refs: Vec<TypeRef>,
     /// The lengths of arrays that have to be calculated, in the order of their [`LengthId`]s, with the modules that
     /// they are in.
     pub lengths: Vec<(ModuleId, &'p Expr)>,
 }
 
 impl<'p> TypeLowerer<'p> {
+    pub fn new(
+        resolutions: &'p Resolutions,
+        names: &'p Interner,
+        module: ModuleId,
+        first: (usize, usize),
+    ) -> Self {
+        Self { resolutions, names, module, first, refs: Vec::new(), lengths: Vec::new() }
+    }
+
+    pub fn push(&mut self, ty: TypeRef) -> TypeRefId {
+        self.refs.push(ty);
+        TypeRefId::from_index(self.first.0 + self.refs.len() - 1)
+    }
+
+    pub fn push_length(&mut self, len: &'p Expr) -> LengthId {
+        self.lengths.push((self.module, len));
+        LengthId::from_index(self.first.1 + self.lengths.len() - 1)
+    }
+
     pub fn ty(&mut self, ty: &'p TypeExpr) -> TypeRefId {
         let kind = match ty {
             TypeExpr::Name { id, path } => return self.named(*id, path),
@@ -34,25 +55,25 @@ impl<'p> TypeLowerer<'p> {
             TypeExpr::Array { of, len, .. } => TypeRefKind::Array { of: self.ty(of), len: self.length(len) },
             TypeExpr::Error(_) => TypeRefKind::Error,
         };
-        self.refs.push(TypeRef { kind, span: ty.span() })
+        self.push(TypeRef { kind, span: ty.span() })
     }
 
     /// The type that the path at `node` refers to.
     fn named(&mut self, node: NodeId, path: &Path) -> TypeRefId {
         match self.resolution(node) {
             Some(Resolution::Adt(adt)) => self.adt(adt, path.span()),
-            Some(_) => self.refs.push(TypeRef { kind: TypeRefKind::Error, span: path.span() }),
+            Some(_) => self.push(TypeRef { kind: TypeRefKind::Error, span: path.span() }),
             None => self.primitive(path.name),
         }
     }
 
     pub fn adt(&mut self, adt: AdtId, span: Span) -> TypeRefId {
-        self.refs.push(TypeRef { kind: TypeRefKind::Adt(adt), span })
+        self.push(TypeRef { kind: TypeRefKind::Adt(adt), span })
     }
 
     pub fn primitive(&mut self, name: Ident) -> TypeRefId {
         let kind = primitive(self.names.get(name.name)).map_or(TypeRefKind::Error, TypeRefKind::Primitive);
-        self.refs.push(TypeRef { kind, span: name.span })
+        self.push(TypeRef { kind, span: name.span })
     }
 
     /// What the path at `node` in this module refers to. `None` stands for a built-in type or something in one.
@@ -66,24 +87,33 @@ pub(super) type VariantId = (AdtId, u32);
 
 /// The structs and enums of a program, while its functions are lowered.
 #[derive(Default)]
-pub(super) struct Adts {
+pub(super) struct Adts<'p> {
     pub all: IdVec<AdtId, Adt>,
     /// The index of every field that has a name.
     pub fields: FxHashMap<(VariantId, Symbol), u32>,
+    /// The types in them.
+    pub refs: IdVec<TypeRefId, TypeRef>,
+    /// The lengths in these types, with the modules that they are in.
+    pub lengths: Vec<(ModuleId, &'p Expr)>,
 }
 
-impl Adts {
+impl<'p> Adts<'p> {
     /// Lowers the structs and enums of all modules.
-    pub fn lower<'p>(files: &'p IdVec<ModuleId, Option<File>>, types: &mut TypeLowerer<'p>) -> Self {
+    pub fn lower(
+        files: &'p IdVec<ModuleId, Option<File>>,
+        resolutions: &'p Resolutions,
+        names: &'p Interner,
+    ) -> Self {
         let mut lowered = Self::default();
+        let mut types = TypeLowerer::new(resolutions, names, ModuleId::from_index(0), (0, 0));
         for (module, file) in files.iter_enumerated() {
             types.module = module;
-            file.iter().flat_map(adts).for_each(|item| lowered.adt(item, types));
+            file.iter().flat_map(adts).for_each(|item| lowered.adt(item, &mut types));
         }
-        lowered
+        Self { refs: types.refs.into_iter().collect(), lengths: types.lengths, ..lowered }
     }
 
-    fn adt<'p>(&mut self, item: AdtItem<'p>, types: &mut TypeLowerer<'p>) {
+    fn adt(&mut self, item: AdtItem<'p>, types: &mut TypeLowerer<'p>) {
         let (id, module) = (self.all.next_id(), types.module);
         let adt = match item {
             AdtItem::Struct(item) => {
@@ -104,12 +134,7 @@ impl Adts {
         self.all.push(adt);
     }
 
-    fn fields<'p>(
-        &mut self,
-        id: VariantId,
-        items: &'p [FieldItem],
-        types: &mut TypeLowerer<'p>,
-    ) -> Vec<Field> {
+    fn fields(&mut self, id: VariantId, items: &'p [FieldItem], types: &mut TypeLowerer<'p>) -> Vec<Field> {
         let mut fields = Vec::with_capacity(items.len());
         for field in items {
             let ty = types.ty(&field.ty);

@@ -9,7 +9,7 @@ use std::{fs, io};
 
 use crust_diagnostics::{Code, Diagnostic};
 use crust_resolve::{LibraryId, ModuleId, ModuleTree};
-use crust_source::{FileId, IdVec, SourceMap, Span, display_path};
+use crust_source::{FileId, IdVec, SourceMap, Span, display_path, parallel};
 use crust_syntax::name_problem;
 
 use crate::libraries::{self, LinkedLibrary, Package, Packages, TOP_FILES};
@@ -78,9 +78,10 @@ pub fn open(session: &mut Session, path: Option<&Path>) -> Result<Project, Build
     }
 
     let Packages { all, linked, manifests } = libraries::find(session, &folder).ok_or(BuildError::Program)?;
+    let modules = read_modules(&all);
     let (tree, files) = (ModuleTree::default(), IdVec::new());
     let mut loader = Loader { session, package: &all[LibraryId::PROGRAM], tree, files, paths: manifests };
-    all.iter().for_each(|package| loader.library(package));
+    all.iter().zip(modules).for_each(|(package, modules)| loader.library(package, modules));
     let Loader { mut tree, files, paths, .. } = loader;
     for (id, package) in all.iter_enumerated() {
         tree.libraries[id].uses.clone_from(&package.uses);
@@ -126,15 +127,56 @@ pub fn read(path: &Path) -> Result<String, Unreadable> {
     })
 }
 
+/// The folder in a package with everything that is compiled.
+const SOURCES: &str = "src";
+
 /// The names in a folder that stand for modules, sorted.
 type Entries = BTreeMap<OsString, Entry>;
 
 /// What a name in a folder stands for: the file `shapes.crust`, the folder `shapes`, or both.
 #[derive(Default)]
 struct Entry {
-    has_file: bool,
+    /// The text of the file, which is empty until all files are read.
+    file: Option<Result<String, Unreadable>>,
     /// What is in the folder. `None` if there is none, or no module in it.
     inside: Option<Result<Entries, String>>,
+}
+
+/// How long it takes to open a file, as the number of bytes that are parsed in this time.
+const OPENING: usize = 10_000;
+
+/// Finds the modules of all packages, and reads their files. The error says why a folder can't be read.
+fn read_modules(packages: &IdVec<LibraryId, Package>) -> Vec<Result<Entries, String>> {
+    let folders = || packages.iter().map(|package| package.folder.join(SOURCES));
+    let mut all: Vec<_> = folders().map(|folder| find_modules(&folder, &mut Vec::new())).collect();
+    let mut files = Vec::new();
+    for (entries, folder) in all.iter_mut().zip(folders()) {
+        entries.iter_mut().for_each(|entries| collect_files(entries, &folder, &mut files));
+    }
+    parallel::map(files, |_| OPENING, |(path, file)| *file = read(&path));
+    all
+}
+
+/// Collects all files in a folder and those below it, with their paths.
+fn collect_files<'a>(
+    entries: &'a mut Entries,
+    folder: &Path,
+    files: &mut Vec<(PathBuf, &'a mut Result<String, Unreadable>)>,
+) {
+    for (name, entry) in entries {
+        let inner = folder.join(name);
+        if let Some(Ok(entries)) = &mut entry.inside {
+            collect_files(entries, &inner, files);
+        }
+        files.extend(entry.file.iter_mut().map(|file| (source_file(&inner), file)));
+    }
+}
+
+/// The path of a module's file, from that of the folder with the modules inside it.
+fn source_file(folder: &Path) -> PathBuf {
+    let mut path = folder.as_os_str().to_owned();
+    path.push(".crust");
+    path.into()
 }
 
 /// Finds everything in a folder that is a module. Whether the names are right doesn't matter here.
@@ -149,18 +191,25 @@ fn find_modules(folder: &Path, parents: &mut Vec<PathBuf>) -> Result<Entries, St
     parents.push(real);
     let mut found = Entries::new();
     for entry in fs::read_dir(folder).map_err(unreadable)? {
-        let (path, name) = entry.map(|entry| (entry.path(), entry.file_name())).map_err(unreadable)?;
+        let entry = entry.map_err(unreadable)?;
+        let (path, name) = (entry.path(), entry.file_name());
         // Other programs keep things in such files and folders.
         if name.as_encoded_bytes().starts_with(b".") {
             continue;
         }
-        if path.is_dir() {
+        // The type is known from listing the folder, except for what a link leads to.
+        let is_folder = match entry.file_type() {
+            Ok(ty) if !ty.is_symlink() => ty.is_dir(),
+            _ => path.is_dir(),
+        };
+        if is_folder {
             let inside = find_modules(&path, parents);
             if !matches!(&inside, Ok(inside) if inside.is_empty()) {
                 found.entry(name).or_default().inside = Some(inside);
             }
         } else if path.extension().is_some_and(|extension| extension == "crust") {
-            found.entry(path.file_stem().unwrap_or_default().into()).or_default().has_file = true;
+            found.entry(path.file_stem().unwrap_or_default().into()).or_default().file =
+                Some(Ok(String::new()));
         }
     }
     parents.pop();
@@ -179,34 +228,32 @@ struct Loader<'a> {
 
 impl<'a> Loader<'a> {
     /// Adds a program or a library.
-    fn library(&mut self, package: &'a Package) {
+    fn library(&mut self, package: &'a Package, modules: Result<Entries, String>) {
         self.package = package;
         let main = Path::new(TOP_FILES[usize::from(package.is_library)]);
-        let (file, is_readable) = self.read(main);
+        let sources = Path::new(SOURCES);
+        let (mut entries, problem) = match modules {
+            Ok(entries) => (entries, None),
+            Err(problem) => (Entries::new(), Some(problem)),
+        };
+        let entry = main.file_stem().and_then(|name| entries.get_mut(name));
+        let text =
+            entry.and_then(|entry| entry.file.take()).unwrap_or_else(|| read(&package.folder.join(main)));
+        let (file, is_readable) = self.add(main, text);
         let library = self.tree.add_library(self.session.names.intern(&package.name.text), Some(file));
         self.files.push(is_readable.then_some(file));
-        let sources = main.parent().expect("it is in a folder");
-        match find_modules(&package.folder.join(sources), &mut Vec::new()) {
-            Ok(mut entries) => {
-                if let Some(entry) = main.file_stem().and_then(|name| entries.get_mut(name)) {
-                    entry.has_file = false;
-                }
-                self.modules(self.tree.libraries[library].root, sources, entries);
-            }
-            Err(problem) => self.report(sources, problem, None),
-        }
+        self.modules(self.tree.libraries[library].root, sources, entries);
+        problem.into_iter().for_each(|problem| self.report(sources, problem, None));
     }
 
     /// Adds the modules in a folder, and those below them.
     fn modules(&mut self, parent: ModuleId, folder: &Path, entries: Entries) {
-        for (name, Entry { has_file, inside }) in entries {
-            if !has_file && inside.is_none() {
+        for (name, Entry { file, inside }) in entries {
+            if file.is_none() && inside.is_none() {
                 continue;
             }
             let inner = folder.join(&name);
-            let mut path = inner.clone().into_os_string();
-            path.push(if has_file { ".crust" } else { "" });
-            let path = PathBuf::from(path);
+            let path = if file.is_some() { source_file(&inner) } else { inner.clone() };
             let Some(text) = name.to_str() else {
                 let shown = name.display();
                 self.report(
@@ -220,14 +267,10 @@ impl<'a> Loader<'a> {
                 self.report(&path, format!("`{text}` can't be the name of a module"), Some(problem));
             }
             // What is in a module with a wrong name is checked too.
-            let (file, is_readable) = if has_file {
-                let (file, is_readable) = self.read(&path);
-                (Some(file), is_readable)
-            } else {
-                (None, false)
-            };
+            let added = file.map(|text| self.add(&path, text));
+            let file = added.map(|(file, _)| file);
             let module = self.tree.add_module(parent, self.session.names.intern(text), file);
-            self.files.push(file.filter(|_| is_readable));
+            self.files.push(added.and_then(|(file, is_readable)| is_readable.then_some(file)));
             match inside {
                 Some(Ok(entries)) => self.modules(module, &inner, entries),
                 Some(Err(problem)) => self.report(&inner, problem, None),
@@ -235,12 +278,12 @@ impl<'a> Loader<'a> {
             }
         }
     }
-    /// Reads a file, given by its path in the package. If that isn't possible, this reports it, and adds the file
-    /// with what is in it before the problem.
-    fn read(&mut self, path: &Path) -> (FileId, bool) {
+    /// Adds a file, given by its path in the package. If it can't be read, this reports it, and the file has the text
+    /// before the problem. Returns whether it can be read.
+    fn add(&mut self, path: &Path, text: Result<String, Unreadable>) -> (FileId, bool) {
         self.paths.push(self.package.folder.join(path));
         let shown = self.package.shown.join(path);
-        match read(&self.package.folder.join(path)) {
+        match text {
             Ok(text) => (self.session.sources.add(shown, text), true),
             Err(Unreadable { problem, text }) => {
                 let file = self.session.sources.add(shown, text);

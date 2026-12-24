@@ -14,6 +14,7 @@ mod types;
 mod uses;
 
 use crust_diagnostics::Diagnostics;
+use crust_source::parallel::STACK_BYTES;
 use crust_source::{Ident, Interner, Span, Symbol};
 
 use crate::ast::{File, Item, NodeId};
@@ -24,12 +25,10 @@ use recovery::Recovery;
 /// the tree recursively. They need [`with_deep_stack`] for it.
 pub const MAX_DEPTH: u32 = 2_000;
 
-const DEEP_STACK_BYTES: usize = 256 * 1024 * 1024;
-
 /// Runs `work` on a thread with enough stack for a tree of [`MAX_DEPTH`].
 pub fn with_deep_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|scope| {
-        let thread = std::thread::Builder::new().stack_size(DEEP_STACK_BYTES).spawn_scoped(scope, work);
+        let thread = std::thread::Builder::new().stack_size(STACK_BYTES).spawn_scoped(scope, work);
         let result = thread.expect("the system can't start a thread").join();
         result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     })

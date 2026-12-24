@@ -2,12 +2,18 @@
 //!
 //! `cargo test --release -p crust_driver --test speed -- --ignored --nocapture`
 
+mod common;
+
 use std::fmt::Write;
+use std::path::Path;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use crust_codegen::Profile;
 use crust_driver::{Project, Session, check};
 use crust_syntax::with_deep_stack;
+
+use common::{folder, text, write_files};
 
 /// A correct program with this many lines, in groups of twenty that use the group before: a struct with a method, an
 /// enum, and a function with arrays, `match` and calculations.
@@ -62,7 +68,7 @@ fn check_speed() {
     // Other programs can only make a run slower, so the best one counts. The sizes take turns, so that both
     // are slowed down alike.
     let mut best = [Duration::MAX; 2];
-    for _ in 0..20 {
+    for _ in 0..12 {
         for (best, source) in best.iter_mut().zip(&sources) {
             *best = time_to_check(source).min(*best);
         }
@@ -72,6 +78,52 @@ fn check_speed() {
     println!("50,000 lines: {half:?}; 100,000 lines: {full:?}; {ratio:.2} times as long");
     assert!(full < Duration::from_secs(1));
     assert!(ratio < 2.3, "a stage is not linear");
+}
+
+/// A project with 100,000 lines in 200 files. Each module uses the one before it.
+#[test]
+#[ignore = "only a release build gives useful numbers"]
+fn many_files() {
+    let mut files = String::from("// src/main.crust\nuse m199::entry;\nfn main() -> i32 { entry(1, 2.0) }\n");
+    for index in 0..200 {
+        let (uses, call) = match index {
+            0 => (String::new(), "0".into()),
+            _ => (format!("use m{} as before;", index - 1), "before::entry(count, scale)".to_string()),
+        };
+        write!(
+            files,
+            "// src/m{index}.crust\n{uses}\n{}pub fn entry(count: i32, scale: f64) -> i32 {{ {call} + work_24(count, scale) }}\n",
+            program(500)
+        )
+        .unwrap();
+    }
+    let large = write_files(&folder("speed_large"), &files);
+    let small = write_files(&folder("speed_small"), &(program(100) + "fn main() { }"));
+    // The whole command counts, with starting it and reading the files.
+    let time = |project: &Path, threads: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_crust"));
+        command.arg("check").arg(project).env_remove("CRUST_THREADS");
+        command.envs(threads.map(|threads| ("CRUST_THREADS", threads)));
+        let start = Instant::now();
+        let output = command.output().unwrap();
+        let time = start.elapsed();
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        time
+    };
+    let mut best = [Duration::MAX; 4];
+    for _ in 0..12 {
+        let times =
+            [time(&large, Some("1")), time(&large, None), time(&small, Some("1")), time(&small, None)];
+        best = std::array::from_fn(|index| best[index].min(times[index]));
+    }
+    let [one, many, small_one, small_many] = best;
+    let ratio = one.as_secs_f64() / many.as_secs_f64();
+    println!(
+        "100,000 lines in 200 files: {one:?} with one thread, {many:?} with many, {ratio:.1} times as fast"
+    );
+    println!("100 lines: {small_one:?} with one thread, {small_many:?} with many");
+    assert!(ratio > 2.0);
+    assert!(small_many < small_one.mul_f64(1.2));
 }
 
 /// Programs with thousands of mistakes, which are searched for similar names and printed.
@@ -96,4 +148,17 @@ fn error_speed() {
         println!("{name}: {time:?}, {length} bytes of errors");
         assert!(time < Duration::from_secs(1) && length < 200_000);
     }
+
+    // The limit for the work on suggestions is for the whole program, not for each file.
+    let wrong: String =
+        (0..1_000).map(|index| format!("fn work_{index}() {{ wrok_{index}(); }}\n")).collect();
+    let files = (0..50).map(|index| format!("// src/m{index}.crust\n{wrong}"));
+    let project =
+        write_files(&folder("speed_wrong"), &files.chain(["// src/main.crust\n".into()]).collect::<String>());
+    let mut command = Command::new(env!("CARGO_BIN_EXE_crust"));
+    let start = Instant::now();
+    let output = command.arg("check").arg(project).env("CRUST_THREADS", "1").output().unwrap();
+    let time = start.elapsed();
+    println!("misspelled names in 50 files: {time:?}");
+    assert!(text(&output.stderr).contains("50000 errors") && time < Duration::from_secs(1));
 }

@@ -51,6 +51,11 @@ impl Interner {
         symbol
     }
 
+    /// Adds all names of another interner, and returns the symbol here for each symbol there.
+    pub fn absorb(&mut self, other: Interner) -> IdVec<Symbol, Symbol> {
+        other.texts.iter().map(|text| self.intern(text)).collect()
+    }
+
     pub fn get(&self, symbol: Symbol) -> &str {
         &self.texts[symbol]
     }
@@ -68,6 +73,17 @@ mod tests {
         assert_ne!(a, b);
         assert_eq!(names.get(a), "a");
         assert_eq!(names.get(b), "b");
+    }
+
+    #[test]
+    fn names_of_another_interner_can_be_taken_in() {
+        let (mut names, mut other) = (Interner::default(), Interner::default());
+        let a = names.intern("a");
+        let symbols = [other.intern("b"), other.intern("a"), Symbol::LEN];
+        let new = names.absorb(other);
+        let found = symbols.map(|symbol| new[symbol]);
+        assert_eq!(found.map(|symbol| names.get(symbol)), ["b", "a", "len"]);
+        assert_eq!((found[1], found[2]), (a, Symbol::LEN));
     }
 
     #[test]

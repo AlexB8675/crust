@@ -31,6 +31,31 @@ command.
 - **The same input gives the same output.** Nothing is ever printed or generated in the order of a hash map.
 - **Close to linear.** Each stage takes time in proportion to the program. The page of each stage says why.
 
+## Many threads
+
+Finding errors uses up to 8 threads. `crust_source::parallel::map` runs a function on many items, and returns the
+results in the order of the items. Items are given out in groups of about 2,000 lines, so small programs stay on one
+thread.
+
+| Work | Divided into |
+|---|---|
+| Reading, lexing, parsing, resolving names | Files |
+| Lowering to HIR, types, MIR and its checks | Functions |
+| `use` lines, structs, enums, constants, signatures, sizes | Not divided |
+
+What is printed and built never depends on the threads:
+
+- A job only reads what is shared. It has its own errors, its own names or types, and its own limit for the work on
+  suggestions.
+- One thread takes in the results, in the order of the files and functions. Only there do names, types and written
+  types get their final numbers.
+
+The variable `CRUST_THREADS` sets the number of threads. Then even small programs are divided, which the tests use:
+`threads.rs` compiles random projects with 1, 3 and 32 threads and compares everything.
+
+Syntax trees and HIR are kept until the end. Freeing all their small parts takes half as long as making them, while
+the system takes back the memory of a finished command at once.
+
 ## One program through all stages
 
 ```crust
@@ -149,7 +174,8 @@ start:
 ## Speed
 
 `crust check` has to handle 100,000 lines in under one second. This measures it, and also that twice the
-lines take about twice the time. Files with 20,000 mistakes have to be done in a second too:
+lines take about twice the time. Files with 20,000 mistakes have to be done in a second too, and 200 files have to be
+checked at least twice as fast as with one thread:
 
 ```
 cargo test --release -p crust_driver --test speed -- --ignored --nocapture
@@ -165,6 +191,7 @@ cargo test --release -p crust_driver --test speed -- --ignored --nocapture
 | `tests/projects/` | Projects with several files, and what `crust run` prints for each, in `expected.txt`. |
 | `compiler/crust_driver/tests/projects.rs` | These projects, and files and folders with unusual names. |
 | `compiler/crust_driver/tests/libraries.rs` | `crust.toml`, libraries and C libraries. |
+| `compiler/crust_driver/tests/threads.rs` | 200 random projects, half of them with mistakes. The number of threads must not change anything. |
 | `compiler/crust_driver/tests/commands.rs` | The `crust` command. |
 | `compiler/crust_driver/tests/robustness.rs` | 20,000 broken programs and 7,000 generated ones. None may crash the compiler. |
 | `compiler/crust_driver/tests/results.rs` | 960 random functions with numbers. They must compute the same in Crust and in Rust. |

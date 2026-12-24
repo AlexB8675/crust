@@ -11,7 +11,8 @@ mod matches;
 mod places;
 
 use crust_hir as hir;
-use crust_source::{Id, IdVec, Interner, Span};
+use crust_resolve::FnId;
+use crust_source::{Id, IdVec, Interner, Span, parallel};
 use crust_typeck::{Adjustment, BodyTypes, Builtin, Member, Type, TypeId, Typed, Types};
 
 use crate::mir::*;
@@ -27,43 +28,19 @@ pub struct BuildOptions {
 /// The result still has marks for the checks, and one block per step of control flow. Run
 /// [`check_initialized`](crate::check_initialized) on it, then [`simplify`](crate::simplify).
 pub fn build(program: &hir::Program, typed: &Typed, names: &Interner, options: BuildOptions) -> Program {
-    let mut fns = IdVec::new();
-    for (id, function) in program.fns.iter_enumerated() {
-        let signature = typed.signatures[id].clone();
-        let body = function.body.as_ref().zip(typed.bodies[id].as_ref()).map(|(body, body_types)| {
-            let mut slots = IdVec::new();
-            slots.push(SlotDecl { ty: signature.ret, name: None, mutable: false, address_taken: false });
-            for (id, local) in body.locals.iter_enumerated() {
-                slots.push(SlotDecl {
-                    ty: body_types.locals[id],
-                    name: Some(local.name),
-                    mutable: local.mutable,
-                    address_taken: false,
-                });
-            }
-            for (id, _) in body.exprs.iter_enumerated() {
-                if let Some(local) = variable_with_address(id, body, body_types, &typed.types) {
-                    slots[slot_of(local)].address_taken = true;
-                }
-            }
-            let builder = Builder {
-                body,
-                body_types,
-                types: &typed.types,
-                typed,
-                options,
-                may_write: may_write(body, body_types),
-                slots,
-                projections: Vec::new(),
-                blocks: IdVec::new(),
-                current: None,
-                loops: Vec::new(),
-            };
-            builder.function(signature.params.len(), function.span)
-        });
-        let path = program.function_path(function, names);
-        fns.push(Function { name: function.name, path, is_extern: function.is_extern, signature, body });
-    }
+    let functions = program.fns.iter_enumerated();
+    let fns = parallel::map(
+        functions,
+        |(_, function)| function.span.length(),
+        |(id, function)| Function {
+            name: function.name,
+            path: program.function_path(function, names),
+            is_extern: function.is_extern,
+            signature: typed.signatures[id].clone(),
+            body: body(id, function, typed, options),
+            span: function.span,
+        },
+    );
     let global = |(written, known): (&hir::Global, &crust_typeck::Global)| {
         let path = program.modules.full_path(written.body.module, names.get(written.name.name), names);
         let value = known.value.clone().expect("only programs without errors are built");
@@ -71,7 +48,38 @@ pub fn build(program: &hir::Program, typed: &Typed, names: &Interner, options: B
     };
     let consts = program.consts.iter().zip(typed.consts.iter()).map(global).collect();
     let statics = program.statics.iter().zip(typed.statics.iter()).map(global).collect();
-    Program { fns, consts, statics, main: program.main }
+    Program { fns: fns.into_iter().collect(), consts, statics, main: program.main }
+}
+
+/// Builds the body of a function, if it has one.
+fn body(id: FnId, function: &hir::Function, typed: &Typed, options: BuildOptions) -> Option<Body> {
+    let (body, body_types) = (function.body.as_ref()?, typed.bodies[id].as_ref()?);
+    let (types, signature) = (&typed.types, &typed.signatures[id]);
+    let mut slots = IdVec::new();
+    slots.push(SlotDecl { ty: signature.ret, name: None, mutable: false, address_taken: false });
+    for (id, local) in body.locals.iter_enumerated() {
+        let (ty, name) = (body_types.locals[id], Some(local.name));
+        slots.push(SlotDecl { ty, name, mutable: local.mutable, address_taken: false });
+    }
+    for (id, _) in body.exprs.iter_enumerated() {
+        if let Some(local) = variable_with_address(id, body, body_types, types) {
+            slots[slot_of(local)].address_taken = true;
+        }
+    }
+    let builder = Builder {
+        body,
+        body_types,
+        types,
+        typed,
+        options,
+        may_write: may_write(body, body_types),
+        slots,
+        projections: Vec::new(),
+        blocks: IdVec::new(),
+        current: None,
+        loops: Vec::new(),
+    };
+    Some(builder.function(signature.params.len(), function.span))
 }
 
 fn slot_of(local: hir::LocalId) -> Slot {

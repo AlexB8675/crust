@@ -13,7 +13,7 @@ run shows every independent mistake.
 | `Severity` | Whether it is an error or a warning, which the first letter of the code says. |
 | `Diagnostic` | One error or warning: its code, message, primary label, other labels, and an optional suggestion. |
 | `Label` | A span and a short note. The primary label marks the mistake with `^`, the others with `-`. |
-| `Diagnostics` | Everything found so far. |
+| `Diagnostics` | Everything found so far. Its `map` runs jobs on many threads. Each has errors of its own, which are taken in by the order of the jobs. |
 
 ## Invariants
 

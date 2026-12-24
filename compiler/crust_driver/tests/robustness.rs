@@ -10,7 +10,7 @@ use crust_codegen::Profile;
 use crust_driver::{BuildError, BuildRequest, Dump, Project, Session, dump};
 use crust_syntax::with_deep_stack;
 
-use common::{Random, data, sources};
+use common::{Random, data, mixed_up, sources};
 
 const TOKENS: &[&str] = &[
     "fn", "pub", "extern", "\"C\"", "let", "mut", "if", "else", "while", "break", "continue", "return",
@@ -50,31 +50,6 @@ fn broken_sample(random: &mut Random, samples: &[String]) -> String {
         }
     }
     text
-}
-
-/// A program where a few words and symbols are exchanged for others from the same program. It often has no syntax
-/// errors, but everything else can be wrong with it.
-fn mixed_up(random: &mut Random, text: &str) -> String {
-    let is_name = |c: char| c.is_alphanumeric() || c == '_';
-    let mut pieces: Vec<&str> = Vec::new();
-    let mut start = 0;
-    for (at, c) in text.char_indices().skip(1) {
-        let before = text[..at].chars().next_back().unwrap();
-        if !(is_name(before) && is_name(c)) {
-            pieces.push(&text[start..at]);
-            start = at;
-        }
-    }
-    pieces.push(&text[start..]);
-    let places: Vec<_> = (0..pieces.len()).filter(|at| !pieces[*at].trim().is_empty()).collect();
-    for _ in 0..1 + random.below(3) {
-        let [to, from] = [0, 1].map(|_| places[random.below(places.len())]);
-        // A name takes the place of a name, and a symbol that of a symbol.
-        if pieces[to].starts_with(is_name) == pieces[from].starts_with(is_name) {
-            pieces[to] = pieces[from];
-        }
-    }
-    pieces.concat()
 }
 
 /// Writes programs that are nearly always correct, so that they reach the later stages.

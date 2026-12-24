@@ -16,6 +16,13 @@ pub struct File {
     pub node_count: u32,
 }
 
+impl File {
+    /// About how many bytes of source it stands for, to divide work on it with `crust_source::parallel`.
+    pub fn weight(&self) -> usize {
+        self.node_count as usize * 8
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Item {
     Use(UseItem),

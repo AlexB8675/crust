@@ -353,3 +353,18 @@ fn some_texts_cannot_be_names() {
         assert!(name_problem(text).is_some_and(|found| found.contains(problem)), "{text}");
     }
 }
+
+#[test]
+fn tokens_can_change_to_the_symbols_of_another_interner() {
+    let text = "name 7 7u8 1.5 1.5f32 \"text\" c\"text\" 'c' fn == §";
+    let (mut sources, mut out) = (SourceMap::default(), Diagnostics::default());
+    let file = sources.add("a.crust".into(), text.into());
+    let (mut own, mut shared, mut wanted) = (Interner::default(), Interner::default(), Interner::default());
+    for name in ["other", "f32", "text"] {
+        assert_eq!(shared.intern(name), wanted.intern(name));
+    }
+    let mut tokens = lex(file, &sources, &mut own, &mut out);
+    let new = shared.absorb(own);
+    tokens.iter_mut().for_each(|token| token.translate(&new));
+    assert_eq!(tokens, lex(file, &sources, &mut wanted, &mut out));
+}

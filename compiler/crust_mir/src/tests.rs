@@ -38,7 +38,7 @@ pub(crate) fn unsimplified(source: &str, options: BuildOptions) -> Built {
 
 pub(crate) fn built(source: &str, options: BuildOptions) -> Built {
     let mut built = unsimplified(source, options);
-    simplify_all(&mut built.program);
+    simplify(&mut built.program);
     assert_eq!(verify(&built.program, &built.typed.types), Ok(()), "{source}");
     built
 }
@@ -49,10 +49,6 @@ pub(crate) fn check_errors(source: &str) -> Vec<Diagnostic> {
     let mut out = Diagnostics::default();
     check_initialized(&built.program, &built.typed.types, &built.names, &mut out);
     out.into_sorted()
-}
-
-fn simplify_all(program: &mut Program) {
-    program.fns.iter_mut().filter_map(|function| function.body.as_mut()).for_each(simplify);
 }
 
 fn mir(source: &str, options: BuildOptions) -> String {

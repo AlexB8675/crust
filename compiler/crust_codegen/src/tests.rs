@@ -50,7 +50,7 @@ fn compile(source: &str, profile: Profile) -> Compiled {
     assert!(errors.is_empty(), "{source}: {errors:?}");
     let mut program =
         crust_mir::build(&hir, &typed, &names, BuildOptions { overflow_checks: profile == Debug });
-    program.fns.iter_mut().filter_map(|function| function.body.as_mut()).for_each(crust_mir::simplify);
+    crust_mir::simplify(&mut program);
     assert_eq!(crust_mir::verify(&program, &typed.types), Ok(()));
     let reachable = crust_mono::reachable(&program, program.main.unwrap());
     Compiled { program, reachable, types: typed.types, layouts: typed.layouts, names, sources }
