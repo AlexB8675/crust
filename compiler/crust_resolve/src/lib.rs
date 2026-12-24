@@ -77,6 +77,7 @@ pub fn resolve(file: &File, names: &Interner, out: &mut Diagnostics) -> Resoluti
         variants: FxHashMap::default(),
         self_type: None,
         scopes: Scopes::default(),
+        signature: FxHashMap::default(),
         reported: FxHashSet::default(),
         reported_calls: FxHashSet::default(),
         suggester: Suggester::default(),
@@ -177,6 +178,9 @@ struct Resolver<'a> {
     /// What `Self` stands for, inside an `impl` block.
     self_type: Option<Resolution>,
     scopes: Scopes,
+    /// The parameters of the function whose signature is being resolved. They have no values there, so a name in the
+    /// length of an array only means one of them if it means nothing else, which is an error.
+    signature: FxHashMap<Symbol, NodeId>,
     /// The unknown names already reported in this function or constant.
     reported: FxHashSet<Symbol>,
     /// The unknown functions already reported in this file. They are probably missing just once.
@@ -338,15 +342,15 @@ impl Resolver<'_> {
             // It may have a `self` that can't be there, which is reported.
             self.reported.insert(Symbol::SELF_VALUE);
         }
+        let params = || function.params.iter().filter(|param| param.name.name != Symbol::UNDERSCORE);
+        self.signature.extend(params().map(|param| (param.name.name, param.id)));
+        function.params.iter().map(|param| &param.ty).chain(&function.ret).for_each(|ty| self.ty(ty));
+        self.signature.clear();
         let mut seen = FxHashMap::default();
-        for param in &function.params {
-            self.ty(&param.ty);
-            if param.name.name != Symbol::UNDERSCORE {
-                self.define_once("parameter", param.name, &mut seen);
-                self.scopes.define(param.name, param.id);
-            }
+        for param in params() {
+            self.define_once("parameter", param.name, &mut seen);
+            self.scopes.define(param.name, param.id);
         }
-        function.ret.iter().for_each(|ty| self.ty(ty));
         function.body.iter().for_each(|body| self.block(body));
         self.scopes.leave(scope);
     }
@@ -447,6 +451,9 @@ impl Resolver<'_> {
             && let Some(ty) = self.self_type
         {
             return ty;
+        }
+        if let Some(param) = self.signature.get(&ident.name) {
+            return Resolution::Local(*param);
         }
         if self.scopes.is_incomplete {
             return Resolution::Error;

@@ -62,15 +62,11 @@ impl Parser<'_> {
     /// Reads what can stand between a `*` and `what` it points to. Returns whether that can be changed.
     pub(super) fn after_star(&mut self, what: &str) -> bool {
         let mutable = !self.eat(TokenKind::Const);
-        if self.at(TokenKind::Mut) {
-            let help = "write `*T`; a pointer can change what it points to unless it is `*const T`";
-            self.unexpected_with_help(what, Some(help));
-            self.advance();
-            if self.eat(TokenKind::Const) {
-                return false;
-            }
+        if self.skip_mut(what) && self.eat(TokenKind::Const) {
+            return false;
         }
         self.skip_alias();
+        self.skip_mut(what);
         if self.at(TokenKind::Const) {
             let help = if mutable { "write `*const alias T`" } else { "write `const` once" };
             self.unexpected_with_help(what, Some(help));
@@ -78,6 +74,17 @@ impl Parser<'_> {
             return false;
         }
         mutable
+    }
+
+    /// Reports and skips a `mut`, if there is one.
+    fn skip_mut(&mut self, what: &str) -> bool {
+        let is_here = self.at(TokenKind::Mut);
+        if is_here {
+            let help = "write `*T`; a pointer can change what it points to unless it is `*const T`";
+            self.unexpected_with_help(what, Some(help));
+            self.advance();
+        }
+        is_here
     }
 
     pub(super) fn ty(&mut self) -> TypeExpr {

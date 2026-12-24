@@ -37,6 +37,9 @@ variable. It also checks that every type exists. The syntax tree stays as it is;
 2. **Walk each body** with a stack of scopes. A `let` becomes visible after its own value, so
    `let x = x;` reads the earlier `x`. The variables of a pattern are visible in the condition and the value of its
    arm, or in the block after `if let` and `while let`.
+   The parameters are only visible in the body. In the length of an array in the signature, a name means a constant,
+   whatever the parameters are called. If there is none, but a parameter has the name, lowering reports that its value
+   isn't known (E0310).
 3. **Collect the variables of each pattern.** A pattern can define a name only once (E0201), except that
    alternatives must all define the same ones (E0321). A single name defines a variable, unless it is a constant or a
    struct without fields: `Red` doesn't mean `Light::Red`. A global variable can't be a pattern (E0310), since its

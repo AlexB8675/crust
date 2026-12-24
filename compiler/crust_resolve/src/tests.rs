@@ -407,6 +407,20 @@ fn a_variable_in_two_alternatives_is_the_same_one() {
     assert_eq!(names[&body.tail.as_ref().unwrap().id], Resolution::Local(first));
 }
 
+/// A `mut` shows that a variable was meant.
+#[test]
+fn a_mutable_variable_is_not_a_variant_without_its_enum() {
+    for (arms, want) in [
+        ("Null | 2 => 1", E0320),
+        ("mut Null | 2 => 1", E0321),
+        ("(mut Null, 1) | (1, 2) => 1", E0321),
+        ("(mut a, Null) | (1, 2) => 1", E0320),
+    ] {
+        assert_eq!(codes(&format!("{V} fn f(x: i32) {{ match x {{ {arms} }} }}")), [want], "{arms}");
+    }
+    assert_eq!(codes(&format!("{V} fn f(x: i32) {{ match x {{ mut Null => Null }} }}")), []);
+}
+
 /// What a broken pattern would have defined is unknown.
 #[test]
 fn names_after_a_broken_pattern_are_quiet() {
@@ -420,6 +434,18 @@ fn names_after_a_broken_pattern_are_quiet() {
 fn a_method_is_not_a_function_or_main() {
     assert_eq!(resolved("struct P; impl P { fn main() { } }").resolutions.main, None);
     assert_eq!(codes("struct P; impl P { fn f() { f(); } }"), [E0200]);
+}
+
+/// The order of the parameters doesn't matter for what a length means.
+#[test]
+fn a_length_in_a_signature_is_not_a_parameter() {
+    for signature in ["(N: usize, a: [i32; N]) -> [i32; N]", "(a: [i32; N], N: usize) -> [i32; N]"] {
+        let resolved = resolved(&format!("const N: usize = 4; fn f{signature} {{ N; a }}"));
+        assert_eq!(resolved.errors.len(), 0, "{signature}");
+        let names = resolved.resolutions.names.values();
+        let constants = names.filter(|name| matches!(name, Resolution::Const(_))).count();
+        assert_eq!(constants, 2, "{signature}");
+    }
 }
 
 #[test]

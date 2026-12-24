@@ -190,6 +190,31 @@ fn code_after_a_broken_function_is_still_parsed() {
     assert_eq!(functions("struct X { a: i32 } fn g() { }"), ["g"]);
 }
 
+/// An `alias` only starts an item together with the `struct` after it.
+#[test]
+fn an_alias_struct_after_broken_code_keeps_its_alias() {
+    let node = "alias struct N { n: *N }";
+    for (broken, want) in [
+        ("junk junk", vec![E0100]),
+        ("fn (x) { }", vec![E0100]),
+        ("fn f()", vec![E0100]),
+        ("fn f() { let x = 1;", vec![E0102]),
+        ("fn f() { let x = 1", vec![E0102, E0101]),
+        ("fn f() { let x = (1;", vec![E0102, E0102]),
+        ("fn f() { match 1 { 1 => 2,", vec![E0102]),
+        ("struct S { a: i32", vec![E0102]),
+    ] {
+        let source = format!("{broken}\n{node} fn g() {{ }}");
+        let mut found = codes(&source);
+        found.sort_by_key(|code| std::cmp::Reverse(*code == E0102));
+        assert_eq!(found, want, "{source}");
+        assert!(parsed(&source).tree.contains("(alias struct N (n *N))\n(fn g"), "{source}");
+    }
+    let source =
+        "fn f() { let alias = 1; let b = 2; } fn g(alias: i32, b: i32) { } struct S { alias: i32, b: i32 }";
+    assert_eq!(codes(source), [E0100; 3]);
+}
+
 #[test]
 fn code_after_a_broken_statement_is_still_parsed() {
     assert_eq!(
@@ -417,7 +442,12 @@ fn references_and_mutable_pointers_get_a_hint() {
             "fn f(p: *mut i32) { }",
             "write `*T`; a pointer can change what it points to unless it is `*const T`",
         ),
+        (
+            "fn f(p: *alias mut i32) { }",
+            "write `*T`; a pointer can change what it points to unless it is `*const T`",
+        ),
         ("fn f() { g(&mut x); }", "write `&x`; it can change `x` if that is declared with `let mut`"),
+        ("fn f() { g(&&mut x); }", "write `&x`; it can change `x` if that is declared with `let mut`"),
     ] {
         assert_eq!(codes(source), [E0100], "{source}");
         assert_eq!(help(source), want, "{source}");
@@ -474,10 +504,20 @@ fn methods() {
 #[test]
 fn misplaced_and_borrowed_receivers_are_explained() {
     let borrowed = "write `*self` to change the value, or `*const self` to only read it";
+    let mutable = "write `*T`; a pointer can change what it points to unless it is `*const T`";
     for (source, want) in [
         ("impl P { fn f(&self) { } }", borrowed),
         ("impl P { fn f(&mut self, a: i32) { } }", borrowed),
         ("impl P { fn f(&alias self) { } }", borrowed),
+        ("impl P { fn f(alias &self) { } }", borrowed),
+        ("impl P { fn f(alias &mut self) { } }", borrowed),
+        ("impl P { fn f(*&self) { } }", borrowed),
+        ("impl P { fn f(&&self) { } }", borrowed),
+        ("impl P { fn f(**self) { } }", "write `self`, `*self` or `*const self`"),
+        ("impl P { fn f(alias mut self) { } }", "write `self`, `*self` or `*const self`"),
+        ("impl P { fn f(*mut self) { } }", mutable),
+        ("impl P { fn f(*alias mut self) { } }", mutable),
+        ("impl P { fn f(*const alias mut self) { } }", mutable),
         ("impl P { fn f(self: *P) { } }", "write `self`, `*self` or `*const self`, without a type"),
         ("impl P { fn f(a: i32, *self) { } }", "write it before the other parameters"),
         ("fn f(*self) { }", "put the function in an `impl` block, or give the parameter a name and a type"),
@@ -561,6 +601,11 @@ fn a_struct_literal_in_a_condition_needs_parentheses() {
             "write `(P { … })`, so that the `{` doesn't look like the start of the block"
         );
     }
+    let source = "fn f() { if a == V::P { x: 1 } { } }";
+    assert_eq!(
+        help(source),
+        "write `(V::P { … })`, so that the `{` doesn't look like the start of the block"
+    );
     assert_eq!(codes("fn f() { if a { b } while a { } if a { b.c } }"), []);
     assert_eq!(codes("fn f() { if g(P { x: 1 }) && { P { x: 1 }.y } && p[P { x: 1 }.z] { } }"), []);
 }
@@ -963,6 +1008,8 @@ fn mistakes_in_constants_are_one_error() {
 fn a_constant_in_a_function_is_kept() {
     let tree = parsed("fn f() { const N: i32 = 4; N } fn g() { const N: i32 = 5; }").tree;
     assert_eq!(tree, "(fn f () (block (tail N)))\n(fn g () (block (tail error)))\n(const N (type i32) 4)\n");
+    let source = "extern \"C\" { fn N(); } fn f() { const N: i32 = 4; }";
+    assert!(!parsed(source).tree.contains("const"), "the function has the name already");
 }
 
 #[test]

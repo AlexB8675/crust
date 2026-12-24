@@ -95,6 +95,17 @@ impl Parser<'_> {
         self.recovery.partners.get_or_init(|| match_brackets(self.tokens))[open]
     }
 
+    /// Whether an item can start here. An `alias` without a `struct` after it is probably meant as a name.
+    fn at_item(&self) -> bool {
+        starts_item(self.peek().kind)
+            || self.at(TokenKind::Alias) && self.tokens[self.position + 1].kind == TokenKind::Struct
+    }
+
+    /// Whether no statement can continue here.
+    pub(super) fn at_end_of_statements(&self) -> bool {
+        ends_statements(self.peek().kind) || self.at_item()
+    }
+
     /// Reads the `;` at the end of a statement.
     pub(super) fn end_statement(&mut self) {
         if self.eat(TokenKind::Semicolon) {
@@ -106,7 +117,7 @@ impl Parser<'_> {
             // What the lexer has reported may have stood for the `;`.
             return;
         }
-        let is_forgotten = next.starts_line || starts_statement(next.kind) || ends_statements(next.kind);
+        let is_forgotten = next.starts_line || starts_statement(next.kind) || self.at_end_of_statements();
         if self.has_error_here() || !is_forgotten {
             self.unexpected("`;`");
             self.skip_statement();
@@ -128,7 +139,7 @@ impl Parser<'_> {
                     return;
                 }
                 TokenKind::Let if next.starts_line => return,
-                kind if ends_statements(kind) => return,
+                _ if self.at_end_of_statements() => return,
                 _ => self.skip_token(),
             }
         }
@@ -136,7 +147,7 @@ impl Parser<'_> {
 
     /// Skips to the next token that can start an item.
     pub(super) fn skip_to_item(&mut self) {
-        while !starts_item(self.peek().kind) && !self.at(TokenKind::Eof) {
+        while !self.at_item() && !self.at(TokenKind::Eof) {
             self.skip_token();
         }
     }
@@ -146,7 +157,7 @@ impl Parser<'_> {
         let start = self.position;
         while !self.at(TokenKind::LeftBrace) {
             let next = self.peek();
-            if next.kind == TokenKind::Semicolon || ends_statements(next.kind) || starts_statement(next.kind)
+            if next.kind == TokenKind::Semicolon || self.at_end_of_statements() || starts_statement(next.kind)
             {
                 self.position = start;
                 return;
@@ -234,7 +245,7 @@ pub(super) fn closing(open: TokenKind) -> TokenKind {
     }
 }
 
-pub(super) fn starts_item(kind: TokenKind) -> bool {
+fn starts_item(kind: TokenKind) -> bool {
     use TokenKind::*;
     matches!(kind, Fn | Pub | Extern | Struct | Enum | Impl | Const | Static)
 }

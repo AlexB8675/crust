@@ -1,7 +1,6 @@
 //! Blocks and the statements in them.
 
 use super::Parser;
-use super::recovery::ends_statements;
 use crate::ast::{Block, Expr, ExprKind, PatternKind, Stmt};
 use crate::token::TokenKind;
 
@@ -24,7 +23,7 @@ impl Parser<'_> {
         let mut stmts = Vec::new();
         let mut tail = None;
         let mut last_is_broken = false;
-        while tail.is_none() && (self.at_constant(open) || !ends_statements(self.peek().kind)) {
+        while tail.is_none() && (self.at_constant(open) || !self.at_end_of_statements()) {
             let (start, errors_before) = (self.position, self.recovery.count);
             match self.peek().kind {
                 TokenKind::Semicolon => _ = self.advance(),

@@ -298,7 +298,7 @@ impl Parser<'_> {
             let open = self.position;
             self.advance();
             self.in_brackets(|parser| {
-                while !ends_statements(parser.peek().kind) {
+                while !parser.at_end_of_statements() {
                     parser.arm(&mut arms);
                 }
             });
@@ -360,7 +360,7 @@ impl Parser<'_> {
         let (body, needs_comma) = self.statement_expression();
         arms.push(Arm { pattern, guard, body });
         let next = self.peek();
-        if self.eat(TokenKind::Comma) || ends_statements(next.kind) || !needs_comma && !self.has_error_here()
+        if self.eat(TokenKind::Comma) || self.at_end_of_statements() || !needs_comma && !self.has_error_here()
         {
             return;
         }
@@ -379,7 +379,7 @@ impl Parser<'_> {
 
     /// Skips the rest of an arm that can't be read, with the `,` after it.
     fn skip_arm(&mut self) {
-        while !ends_statements(self.peek().kind) {
+        while !self.at_end_of_statements() {
             if self.eat(TokenKind::Comma) {
                 return;
             }

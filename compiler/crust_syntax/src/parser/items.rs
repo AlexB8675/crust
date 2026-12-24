@@ -55,6 +55,11 @@ impl Parser<'_> {
         let mut known = FxHashSet::default();
         if !self.misplaced.is_empty() {
             known.extend(items.iter().filter_map(Item::name).map(|name| name.name));
+            let foreign = items.iter().filter_map(|item| match item {
+                Item::Extern(block) => Some(&block.fns),
+                _ => None,
+            });
+            known.extend(foreign.flatten().map(|function| function.name.name));
         }
         let misplaced = std::mem::take(&mut self.misplaced).into_iter();
         items.extend(misplaced.filter(|item| item.name().is_some_and(|name| known.insert(name.name))));
@@ -357,15 +362,17 @@ impl Parser<'_> {
         if self.eat(TokenKind::Arrow) {
             return Some(self.ty());
         }
-        let ends =
-            |kind| matches!(kind, TokenKind::LeftBrace | TokenKind::Semicolon) || ends_statements(kind);
-        if ends(self.peek().kind) {
+        let ends = |parser: &Self| {
+            matches!(parser.peek().kind, TokenKind::LeftBrace | TokenKind::Semicolon)
+                || parser.at_end_of_statements()
+        };
+        if ends(self) {
             return None;
         }
         let expected = if is_extern { "`->` or `;`" } else { "`->` or `{`" };
         self.unexpected_with_help(expected, Some("write `->` before the type of the result"));
         let start = self.peek().span;
-        while !starts_type(self.peek().kind) && !ends(self.peek().kind) {
+        while !starts_type(self.peek().kind) && !ends(self) {
             self.advance();
         }
         Some(if starts_type(self.peek().kind) { self.ty() } else { TypeExpr::Error(start) })
@@ -399,15 +406,12 @@ impl Parser<'_> {
         None
     }
 
-    /// Whether a `self` is next, with whatever can stand in front of it. `&self` is one too, so that it can be
+    /// Whether a `self` is next, with whatever could be written in front of it. `&self` is one too, so that it can be
     /// explained.
     fn at_receiver(&self) -> bool {
         use TokenKind::*;
-        let mut kinds = self.tokens[self.position..].iter().map(|token| token.kind).peekable();
-        while kinds.next_if_eq(&Alias).is_some() {}
-        if kinds.next_if(|kind| matches!(kind, Star | And)).is_some() {
-            while kinds.next_if(|kind| matches!(kind, Const | Mut | Alias)).is_some() {}
-        }
+        let is_in_front = |kind: &TokenKind| matches!(kind, Star | And | AndAnd | Const | Mut | Alias);
+        let mut kinds = self.tokens[self.position..].iter().map(|token| token.kind).skip_while(is_in_front);
         // With a type after it, this is a parameter with a name that doesn't work.
         kinds.next() == Some(SelfValue) && kinds.next() != Some(Colon)
     }
@@ -415,7 +419,10 @@ impl Parser<'_> {
     /// Reads a `self` found by `at_receiver`, and reports one that can't be here.
     fn receiver(&mut self, container: Container, is_first: bool) -> Option<Receiver> {
         let start = self.peek();
-        let can_be_here = container == Container::Impl && is_first && start.kind != TokenKind::And;
+        let mut in_front =
+            self.tokens[self.position..].iter().take_while(|token| token.kind != TokenKind::SelfValue);
+        let is_borrowed = in_front.any(|token| matches!(token.kind, TokenKind::And | TokenKind::AndAnd));
+        let can_be_here = container == Container::Impl && is_first && !is_borrowed;
         let found = can_be_here.then(|| self.receiver_kind());
         while !self.eat(TokenKind::SelfValue) {
             self.advance();
@@ -442,19 +449,23 @@ impl Parser<'_> {
         None
     }
 
-    /// Reads what stands in front of a `self`, and finds the `alias` in it.
+    /// Reads what stands in front of a `self`, and finds the `alias` in it. Reports whatever else is there.
     fn receiver_kind(&mut self) -> (ReceiverKind, Option<Span>) {
+        let errors_before = self.recovery.count;
         let is_first = self.at(TokenKind::Alias);
         let mut alias = self.find_alias();
         self.skip_alias();
-        if !self.eat(TokenKind::Star) {
-            return (ReceiverKind::Value, alias);
+        let mut kind = ReceiverKind::Value;
+        if self.eat(TokenKind::Star) {
+            kind = ReceiverKind::Pointer { mutable: self.after_star("`self`") };
+            if is_first && let Some(alias) = alias.take() {
+                self.misplaced_alias(alias, "write it after the `*`, as in `*alias self`");
+            }
         }
-        let mutable = self.after_star("`self`");
-        if is_first && let Some(alias) = alias.take() {
-            self.misplaced_alias(alias, "write it after the `*`, as in `*alias self`");
+        if !self.at(TokenKind::SelfValue) && self.recovery.count == errors_before {
+            self.unexpected_with_help("`self`", Some("write `self`, `*self` or `*const self`"));
         }
-        (ReceiverKind::Pointer { mutable }, alias)
+        (kind, alias)
     }
 
     /// Reads a parameter, or returns `None` when its name is a keyword.
@@ -515,7 +526,7 @@ impl Parser<'_> {
 /// `*self` and `&self`.
 fn starts_param(kind: TokenKind) -> bool {
     use TokenKind::*;
-    matches!(kind, Underscore | Star | And) || (starts_field(kind) && !matches!(kind, Mut | Pub))
+    matches!(kind, Underscore | Star | And | AndAnd) || (starts_field(kind) && !matches!(kind, Mut | Pub))
 }
 
 /// Whether this token can start a field with a name. Keywords do here too.

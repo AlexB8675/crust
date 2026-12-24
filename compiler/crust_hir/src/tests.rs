@@ -777,6 +777,10 @@ fn f(a: *[[u8; 16]; {
         "fn f(n: usize) { [0; 2 * n + n]; }",
         "fn f(n: usize) { let n = 1; let a: [i32; n]; }",
         "fn f(n: usize) { [0; [0; n].len()]; }",
+        "fn f(n: usize, a: [i32; n]) { }",
+        "fn f(a: [i32; n], n: usize) { }",
+        "fn f(n: usize) -> [i32; n] { return; }",
+        "fn f(n: usize, a: [i32; { let m = n; 1 }]) { }",
     ] {
         assert_eq!(codes(source), [E0310], "{source}");
     }

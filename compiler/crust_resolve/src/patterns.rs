@@ -3,7 +3,7 @@
 use crust_diagnostics::{Code, Diagnostic};
 use crust_source::{Ident, Symbol};
 use crust_syntax::ast::{NodeId, Pattern, PatternKind};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{Resolution, Resolver};
 
@@ -14,6 +14,8 @@ struct Variables {
     all: Vec<(Ident, NodeId)>,
     /// The position of each name in `all`.
     known: FxHashMap<Symbol, usize>,
+    /// Those that may have been meant as variants, because some enum has one of this name.
+    like_variants: Vec<(Ident, NodeId)>,
     /// Whether something in the pattern has a syntax error, so that variables may be missing.
     is_incomplete: bool,
 }
@@ -58,7 +60,12 @@ impl Resolver<'_> {
                         self.global_as_pattern(*name);
                         self.result.names.insert(*id, Resolution::Error);
                     }
-                    _ => self.variable(*name, *id, found),
+                    _ => {
+                        if !mutable && self.variants.contains_key(&name.name) {
+                            found.like_variants.push((*name, *id));
+                        }
+                        self.variable(*name, *id, found);
+                    }
                 }
             }
             PatternKind::Pointer(inner) => self.variables(inner, found),
@@ -92,12 +99,11 @@ impl Resolver<'_> {
     fn alternatives(&mut self, alternatives: &[Pattern], found: &mut Variables) {
         let mut first = Variables::default();
         let mut missing = None;
-        let mut variants = Vec::new();
         for (index, alternative) in alternatives.iter().enumerate() {
             let mut variables = Variables::default();
             self.variables(alternative, &mut variables);
             first.is_incomplete |= variables.is_incomplete;
-            variants.extend(variables.all.iter().filter(|(name, _)| self.variants.contains_key(&name.name)));
+            first.like_variants.append(&mut variables.like_variants);
             if index > 0 && missing.is_none() {
                 let unknown = first.all.iter().find(|(name, _)| variables.find(name.name).is_none());
                 missing = unknown.map(|(name, _)| (*name, alternative.span));
@@ -110,14 +116,20 @@ impl Resolver<'_> {
                 }
             }
         }
-        if missing.is_some() && !variants.is_empty() {
-            for (name, id) in variants {
+        if missing.is_some() && !first.like_variants.is_empty() {
+            let mut reported = FxHashSet::default();
+            for (name, id) in std::mem::take(&mut first.like_variants) {
                 self.variant_as_variable(name);
                 self.result.names.insert(id, Resolution::Error);
+                reported.insert(name.name);
             }
-            first.all.retain(|(name, _)| !self.variants.contains_key(&name.name));
+            first.all.retain(|(name, _)| !reported.contains(&name.name));
             first.is_incomplete = true;
         }
+        // The later ones of the same name refer to the first one.
+        let mut like_variants = std::mem::take(&mut first.like_variants);
+        like_variants.retain(|(name, id)| first.find(name.name).is_some_and(|(_, first)| first == *id));
+        found.like_variants.append(&mut like_variants);
         if let Some((name, alternative)) = missing
             && !first.is_incomplete
         {

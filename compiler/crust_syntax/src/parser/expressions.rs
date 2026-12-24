@@ -291,7 +291,8 @@ impl Parser<'_> {
             _ => return self.call(),
         };
         let is_double = self.advance().kind == TokenKind::AndAnd;
-        if self.at(TokenKind::Mut) && matches!(self.tokens[self.position - 1].kind, TokenKind::And) {
+        let after = self.tokens[self.position - 1].kind;
+        if self.at(TokenKind::Mut) && matches!(after, TokenKind::And | TokenKind::AndAnd) {
             let help = "write `&x`; it can change `x` if that is declared with `let mut`";
             self.unexpected_with_help("an expression", Some(help));
             self.advance();
@@ -473,7 +474,8 @@ impl Parser<'_> {
         let fields = self.list(open, "a field name", is_field, Self::field_value);
         let span = self.span_from(start);
         if self.in_condition && self.recovery.count == errors_before {
-            let name = self.names.get(path.name.name);
+            let parts = path.prefix.iter().chain([&path.name]).map(|part| self.names.get(part.name));
+            let name = parts.collect::<Vec<_>>().join("::");
             let help = &format!(
                 "write `({name} {{ … }})`, so that the `{{` doesn't look like the start of the block"
             );
