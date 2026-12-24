@@ -113,6 +113,38 @@ fn calls_say_which_memory_they_use() {
     assert_eq!(calls("moved"), [(false, true), (false, true)], "{f}");
 }
 
+/// A pointer that is made from a number could be based on either parameter for LLVM, whichever the source says.
+#[test]
+fn pointers_that_become_numbers_have_scopes() {
+    let items = "fn number(p: *i64) -> usize { p as usize }";
+    for (body, is_number) in [
+        ("*a = *b;", false),
+        ("if a == b { *a = 1; }", false),
+        ("*a = a as usize as i64;", true),
+        ("*a = (b - a) as i64;", true),
+        ("*a = number(b) as i64;", true),
+    ] {
+        let text = code(items, "a: *i64, b: *i64", body, "&c.items[0].id, &c.items[1].id", Debug);
+        let f = function(&text, "f");
+        assert_eq!(f.matches("ptr noalias").count(), if is_number { 0 } else { 2 }, "{body}: {f}");
+        assert_eq!(f.contains("scope.decl"), is_number, "{body}: {f}");
+    }
+}
+
+/// Scopes are only right for one call, so they are gone before functions are copied into others.
+#[test]
+fn scopes_end_before_functions_are_copied() {
+    let items = "extern \"C\" { fn number() -> i64; }";
+    let body = "let mut i = 0; while i < number() { a.id += b.id; i += number(); }";
+    let args = "c.selected, c.selected + 1";
+    let debug = code(items, "a: *Circle, b: *alias Circle", body, args, Debug);
+    assert_contains(&debug, &["scope.decl", "!alias.scope", "noinline", "\"disable-tail-calls\"=\"true\""]);
+    let release = code(items, "a: *Circle, b: *alias Circle", body, args, Release);
+    for gone in ["scope", "!noalias", "noinline", "disable-tail-calls", "@crust.f("] {
+        assert!(!release.contains(gone), "{gone}: {release}");
+    }
+}
+
 #[test]
 fn assume_alias_removes_everything() {
     let source = format!(

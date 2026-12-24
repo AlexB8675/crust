@@ -1,0 +1,139 @@
+// stdout: 10 10 10 10 135 10 10
+// The aliasing rule is about one call. When LLVM copies functions into a loop or makes a loop of a function that calls
+// itself, pointers of different rounds can still lead to the same memory. LLVM 23 doesn't know that by itself.
+
+extern "C" {
+    // With `by` 0, this is a number that LLVM can't know.
+    fn _rotl(n: u32, by: i32) -> u32;
+    fn putchar(c: i32) -> i32;
+}
+
+fn unknown(n: u32) -> usize { _rotl(n, 0) as usize }
+
+fn print(n: i32) {
+    if n >= 10 { print(n / 10); }
+    putchar('0' as i32 + n % 10);
+}
+
+fn print_next(n: i32) {
+    putchar(' ' as i32);
+    print(n);
+}
+
+fn step(from: *const i32, to: *i32, k: usize) {
+    to[0] = 1;
+    to[k] += from[0];
+}
+
+// Each round reads what the last one has written.
+fn along_an_array() -> i32 {
+    let mut a = [0; 64];
+    let (n, k) = (unknown(10), unknown(0));
+    let mut i = 0;
+    while i < n {
+        step(&a[i], &a[i + 1], k);
+        i += 1;
+    }
+    a[n]
+}
+
+fn back_and_forth() -> i32 {
+    let (mut a, mut b) = ([0; 4], [0; 4]);
+    let (mut from, mut to) = (&a[0], &b[0]);
+    let (n, k) = (unknown(10), unknown(0));
+    let mut i = 0;
+    while i < n {
+        step(from, to, k);
+        let t = from;
+        from = to;
+        to = t;
+        i += 1;
+    }
+    *from
+}
+
+// In odd rounds both pointers can lead to the same number, but it is only read.
+fn read_or_count(p: *i32, q: *i32, odd: bool) -> i32 {
+    if odd { *p } else { *q += 1; 0 }
+}
+
+fn reads_and_writes() -> i32 {
+    let mut all = [0; 9];
+    let (at, n) = (unknown(3), unknown(8));
+    let mut sum = 0;
+    let mut i = 0;
+    while i < n {
+        let odd = i % 2 == 1;
+        sum += read_or_count(if odd { &all[3] } else { &all[0] }, &all[at], odd);
+        i += 1;
+    }
+    sum
+}
+
+// The same for a function with an `alias`.
+fn read_or_note(p: *i32, q: *i32, odd: bool, log: *alias i32) -> i32 {
+    if odd { *p } else { *q += 1; *log += 1; 0 }
+}
+
+fn reads_and_notes() -> i32 {
+    let (mut all, mut log) = ([0; 9], 0);
+    let (at, other, n) = (unknown(3), unknown(5), unknown(8));
+    let mut sum = 0;
+    let mut i = 0;
+    while i < n {
+        let odd = i % 2 == 1;
+        sum += read_or_note(if odd { &all[3] } else { &all[other] }, if odd { &all[other] } else { &all[at] }, odd, &log);
+        i += 1;
+    }
+    sum
+}
+
+struct Two { at: *i32, n: i32 }
+
+fn triple(p: *i32, s: Two, log: *alias i32, k: usize, n: i32) -> i32 {
+    p[0] = *s.at;
+    p[k] = p[k] * 3;
+    if n > 0 { triple(s.at, Two { at: p, n: 7 }, log, k, n - 1) } else { p[0] }
+}
+
+fn step_again(from: *i32, to: *i32, k: usize, n: usize, log: *alias i32) -> i32 {
+    if n == 0 { return from[0]; }
+    to[0] = 1;
+    to[k] += from[0];
+    step_again(to, from, k, n - 1, log)
+}
+
+enum From { Nothing, Some(*const i32) }
+
+fn read_if_there(from: From, to: *i32) -> i32 {
+    match from {
+        From::Some(p) => *p,
+        From::Nothing => { *to += 1; 0 }
+    }
+}
+
+fn sometimes_nothing() -> i32 {
+    let (mut all, mut spare) = ([0; 4], 0);
+    let (at, n) = (unknown(2), unknown(8));
+    let mut sum = 0;
+    let mut i = 0;
+    while i < n {
+        let read = i % 2 == 1;
+        let from = if read { From::Some(&all[2]) } else { From::Nothing };
+        sum += read_if_there(from, if read { &spare } else { &all[at] });
+        i += 1;
+    }
+    sum
+}
+
+fn main() {
+    print(along_an_array());
+    print_next(back_and_forth());
+    print_next(reads_and_writes());
+    print_next(reads_and_notes());
+    let (mut a, mut b, mut log) = (2, 5, 0);
+    print_next(triple(&a, Two { at: &b, n: 5 }, &log, unknown(0), unknown(2) as i32));
+    let (mut c, mut d) = (0, 0);
+    print_next(step_again(&c, &d, unknown(0), unknown(10), &log));
+    print_next(sometimes_nothing());
+}

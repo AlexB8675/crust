@@ -18,23 +18,25 @@ use crate::llvm::{Scope, ScopeList, Session, Value};
 pub enum Rule {
     /// Every pointer parameter has the attribute `noalias`.
     Attributes,
-    /// Some parameters have an `alias`. The attribute on another one would also be a promise about those, so every use
-    /// of memory says which parameters it is through, and which not.
+    /// Every use of memory says which parameters it is through, and which not. This is for functions where the
+    /// attribute would promise too much: some parameters have an `alias`, or one without it becomes a number, which
+    /// LLVM can mix up with an equal number that is made from another pointer.
     Scopes,
     /// There is nothing to say.
     Nothing,
 }
 
 impl Rule {
-    pub fn of(function: &Function, input: &Input, assume_alias: bool) -> Self {
-        if assume_alias || function.is_extern {
-            return Rule::Nothing;
-        }
+    /// The rule for a function of the program, whose summary must be known.
+    pub fn of(id: FnId, input: &Input, summaries: &Summaries) -> Self {
+        let function = &input.program.fns[id];
         let (exclusive, aliased) = pointers(function, input);
-        match (exclusive.is_empty(), aliased.is_empty()) {
-            (true, _) => Rule::Nothing,
-            (false, true) => Rule::Attributes,
-            (false, false) => Rule::Scopes,
+        if function.is_extern || exclusive.is_empty() {
+            Rule::Nothing
+        } else if aliased.is_empty() && exclusive.without(&summaries[id].numbers.params) == exclusive {
+            Rule::Attributes
+        } else {
+            Rule::Scopes
         }
     }
 }

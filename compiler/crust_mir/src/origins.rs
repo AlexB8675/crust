@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 
 use crust_resolve::FnId;
 use crust_source::{Id, IdVec};
-use crust_typeck::{Layouts, TypeId, Types, ValueKind};
+use crust_typeck::{Layouts, Type, TypeId, Types, ValueKind};
 use rustc_hash::FxHashMap;
 
 use crate::bit_set::BitSet;
@@ -77,11 +77,20 @@ pub struct Summary {
     /// Where the pointers come from through which the function uses memory. A function that does more than use memory
     /// counts as one that uses memory elsewhere, so that calls to it stay in order.
     pub touches: Origin,
+    /// Where the pointers come from that can become a number: by a conversion, as the difference of two pointers, or
+    /// because their bytes in memory can be read as something else.
+    pub numbers: Origin,
 }
 
 impl Summary {
-    /// Nothing is known about functions from C.
-    const FROM_C: Self = Self { escapes: BitSet::FULL, returns: BitSet::FULL, touches: Origin::ANYWHERE };
+    /// Nothing is known about functions from C. LLVM doesn't know them either, so it can't replace a number that they
+    /// make, which is the only thing that `numbers` is for.
+    const FROM_C: Self = Self {
+        escapes: BitSet::FULL,
+        returns: BitSet::FULL,
+        touches: Origin::ANYWHERE,
+        numbers: Origin { params: BitSet::EMPTY, elsewhere: false },
+    };
 }
 
 /// The summaries of some functions, and of all that they call.
@@ -187,8 +196,9 @@ pub struct Origins<'a> {
 }
 
 crust_source::define_id!(
-    /// Something that holds pointers, all of which have the same [`Origin`]: a slot with the same number, or, as the
-    /// last one, all other memory. That includes slots whose address is taken, so parameters in there have escaped.
+    /// Something that holds pointers, all of which have the same [`Origin`]: a slot with the same number, or, after
+    /// those, all other memory. That includes slots whose address is taken, so parameters in there have escaped. The
+    /// last one stands for all numbers that are made from pointers.
     struct Node
 );
 
@@ -199,7 +209,10 @@ impl<'a> Origins<'a> {
             nodes[Node::from_index(index + 1)].params.insert(param_bit(index));
         }
         nodes.push(Origin::ELSEWHERE);
+        nodes.push(Origin::default());
         let mut flow = Flow { origins: Self { body, summaries, types, layouts, nodes }, edges: Vec::new() };
+        // A pointer can come back from a number in a way that nobody sees.
+        flow.edges.push((flow.origins.numbers(), flow.origins.memory()));
         for block in body.blocks.iter() {
             block.statements.iter().for_each(|statement| flow.statement(&statement.kind));
             flow.terminator(&block.terminator.kind);
@@ -240,7 +253,8 @@ impl<'a> Origins<'a> {
             self.touched_by_terminator(&block.terminator.kind, &mut touches);
         }
         let escapes = self.nodes[self.memory()].params;
-        Summary { escapes, returns: self.nodes[Node::from(Slot::RETURN)].params, touches }
+        let returns = self.nodes[Node::from(Slot::RETURN)].params;
+        Summary { escapes, returns, touches, numbers: self.nodes[self.numbers()] }
     }
 
     fn touched_by_statement(&self, statement: &StatementKind, touches: &mut Origin) {
@@ -324,6 +338,10 @@ impl<'a> Origins<'a> {
         Node::from_index(self.body.slots.len())
     }
 
+    fn numbers(&self) -> Node {
+        Node::from_index(self.body.slots.len() + 1)
+    }
+
     /// Whether functions get and return values with this type through memory.
     fn is_in_memory(&self, ty: TypeId) -> bool {
         self.layouts.of(ty).value == ValueKind::Memory
@@ -331,6 +349,16 @@ impl<'a> Origins<'a> {
 
     fn has_pointers(&self, ty: TypeId) -> bool {
         self.layouts.of(ty).has_pointers
+    }
+
+    /// Whether there can be pointers in the memory behind a pointer. A number could lead to anything.
+    fn leads_to_pointers(&self, ty: TypeId) -> bool {
+        match self.types.get(ty) {
+            Type::Pointer { to, .. } => self.has_pointers(to),
+            Type::Slice { of, .. } => self.has_pointers(of),
+            Type::Str => false,
+            _ => true,
+        }
     }
 }
 
@@ -352,18 +380,24 @@ impl<'a> Flow<'a> {
     fn statement(&mut self, statement: &StatementKind) {
         let StatementKind::Assign { target, value } = statement else { return };
         let origins = &self.origins;
-        let (body, types, memory) = (origins.body, origins.types, origins.memory());
+        let (body, types) = (origins.body, origins.types);
+        let (memory, numbers) = (origins.memory(), origins.numbers());
         let to = origins.node_of(*target);
         match value {
             Rvalue::Cast(operand, ty) => {
-                let from = origins.has_pointers(body.type_of(operand, types));
-                match (from, origins.has_pointers(*ty)) {
-                    // It can come back from the number in a way that nobody sees.
-                    (true, false) => self.value(operand, memory),
+                let from = body.type_of(operand, types);
+                // Whoever reads through the new pointer gets the bytes of pointers as numbers.
+                let is_constant = !matches!(operand, Operand::Copy(_));
+                if !is_constant && origins.leads_to_pointers(from) && !origins.leads_to_pointers(*ty) {
+                    self.edges.push((memory, numbers));
+                }
+                match (origins.has_pointers(from), origins.has_pointers(*ty)) {
+                    (true, false) => self.value(operand, numbers),
                     (false, true) => self.edges.push((memory, to)),
                     _ => self.value(operand, to),
                 }
             }
+            Rvalue::Distance(left, right) => [left, right].iter().for_each(|side| self.value(side, numbers)),
             Rvalue::Use(value)
             | Rvalue::Repeat(value, _)
             | Rvalue::Pointer(value)
@@ -383,7 +417,6 @@ impl<'a> Flow<'a> {
             | Rvalue::Binary(..)
             | Rvalue::Overflows(..)
             | Rvalue::VariantOf(_)
-            | Rvalue::Distance(..)
             | Rvalue::Len(_)
             | Rvalue::TextEqual(..)
             | Rvalue::IsCharStart { .. } => {}
@@ -392,7 +425,11 @@ impl<'a> Flow<'a> {
 
     fn terminator(&mut self, terminator: &TerminatorKind) {
         let TerminatorKind::Call { callee, args, target, .. } = terminator else { return };
-        let (summary, memory) = (self.origins.summaries[*callee], self.origins.memory());
+        let summary = self.origins.summaries[*callee];
+        let (memory, numbers) = (self.origins.memory(), self.origins.numbers());
+        if summary.numbers.elsewhere {
+            self.edges.push((memory, numbers));
+        }
         let returns_pointers =
             self.origins.has_pointers(self.origins.body.place_type(*target, self.origins.types));
         let target = self.origins.node_of(*target);
@@ -402,6 +439,9 @@ impl<'a> Flow<'a> {
         for (index, arg) in args.iter().enumerate() {
             if summary.escapes.contains(param_bit(index)) {
                 self.value(arg, memory);
+            }
+            if summary.numbers.params.contains(param_bit(index)) {
+                self.value(arg, numbers);
             }
             if returns_pointers && summary.returns.contains(param_bit(index)) {
                 self.value(arg, target);
@@ -576,11 +616,47 @@ mod tests {
         }
     }
 
+    /// What becomes a number in the function `f`.
+    fn numbers(source: &str) -> String {
+        let built = built(&format!("{ITEMS} {source}"), RELEASE);
+        let (id, summaries) = summaries_of(&built, "f");
+        describe(&built, id, &summaries[id].numbers)
+    }
+
+    #[test]
+    fn pointers_that_become_numbers() {
+        for (function, want) in [
+            ("fn f(a: *i32, b: *i32) -> usize { *b = 1; a as usize }", "a"),
+            ("fn f(a: *i32, b: *i32, c: *i32) -> isize { a - b }", "a b"),
+            ("fn f(a: *i32, b: *i32) -> bool { a == b || a < b || a == 0 as *i32 }", ""),
+            (
+                "fn f(a: *i32, b: *i32) -> usize { same_number(b) } fn same_number(a: *i32) -> usize { a as usize }",
+                "b",
+            ),
+            // A pointer that comes out of memory can be any that has escaped.
+            ("fn f(a: *i32, b: **i32) -> usize { *b as usize }", "elsewhere"),
+            ("fn f(a: *i32, b: **i32) -> usize { *b = a; *b as usize }", "a elsewhere"),
+            (
+                "fn f(a: *i32) -> usize { HOLD = a; held() } fn held() -> usize { HOLD as usize }",
+                "a elsewhere",
+            ),
+            // The bytes of a pointer can be read as a number.
+            ("fn f(a: *i32, b: *i32) -> usize { *(&a as *usize) }", "a elsewhere"),
+            ("fn f(a: *i32, b: *i32) -> usize { let at = &a as usize; *(at as *usize) }", "a elsewhere"),
+            ("fn f(a: *i32, b: *i32) -> *N { &a as *N }", ""),
+            ("fn f(a: *i32) -> *u8 { hold(a); a as *u8 }", ""),
+            // LLVM can't see what C does with a pointer.
+            ("fn f(a: *i32) { c(a); }", ""),
+        ] {
+            assert_eq!(numbers(function), want, "{function}");
+        }
+    }
+
     /// What escapes from the function `f`, what it returns, and what it touches.
     fn summary(source: &str) -> [String; 3] {
         let built = built(&format!("{ITEMS} {source}"), RELEASE);
         let (id, summaries) = summaries_of(&built, "f");
-        let Summary { escapes, returns, touches } = summaries[id];
+        let Summary { escapes, returns, touches, .. } = summaries[id];
         let params = |params| describe(&built, id, &Origin { params, elsewhere: false });
         [params(escapes), params(returns), describe(&built, id, &touches)]
     }
@@ -594,6 +670,7 @@ mod tests {
             ("fn f(a: *i32) { HOLD = a; }", ["a", "", "elsewhere"]),
             ("fn f(a: *i32, b: *S) { b.a = a; }", ["a", "", "b"]),
             ("fn f(a: *i32) -> usize { a as usize }", ["a", "", ""]),
+            ("fn f(a: *i32, b: *i32) -> isize { a - b }", ["a b", "", ""]),
             ("fn f(a: *i32, b: *i32) -> bool { a == b }", ["", "", ""]),
             ("fn f(a: *i32) { c(a); }", ["a", "", "a elsewhere"]),
             ("fn f(a: *i32) { make(); }", ["", "", "elsewhere"]),

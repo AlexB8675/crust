@@ -222,7 +222,7 @@ itself, and memory with `elsewhere`. Then the pointers spread:
 | `x = (*p).next` | memory to `x` |
 | `(*p).next = x` | `x` to memory |
 | `&x` | `x` to memory and back, and the target gets `elsewhere` |
-| a pointer to a number, a number to a pointer | the operand to memory, memory to the target |
+| a pointer to a number, `p - q`, a number to a pointer | the operands to memory, memory to the target |
 | a call | arguments to memory if they can escape, and to the result if they can be in it. Memory always gets to the result. |
 
 A parameter that gets to memory has escaped: it can come back out of every load and every call. Until then, loaded
@@ -232,7 +232,8 @@ The memory of a place is in one of three regions: in a slot of the function itse
 slot, which has the origin of the slot (`Behind`), or behind a pointer that comes out of memory itself (`Far`).
 
 A `Summary` says the same about a whole function for its callers: which parameters escape, which can be in the result,
-and through which ones it uses memory. A function that can also panic, or calls C, counts as using memory `elsewhere`:
+through which ones it uses memory, and which can become a number. The last one includes those in memory if a pointer
+to pointers is converted to one that leads to something else, since their bytes can then be read as a number. A function that can also panic, or calls C, counts as using memory `elsewhere`:
 otherwise LLVM could move a call past other output. Nothing is known about functions from C, so they do everything.
 
 For example, in `fn f(p: *N, q: *N) { q.next = p; p.next.value = 1; }`, `p` escapes. So `p.next` can be `p`, and the
@@ -252,8 +253,8 @@ is checked in several rounds, so that the sets stay small however long the funct
 Origins spread along the edges between slots until nothing changes. A slot is looked at again only when its origin has
 grown, and copies form chains, so this takes a few passes. The summaries start empty, callees first, and a function is
 looked at again when the summary of one that it calls has grown. That also settles functions that call each other.
-Sets have room for 1,024 parameters. Those after the 1,023rd share a number, and count as ones with an `alias`. All of
-this only runs for functions that have a parameter with and one without an `alias`, and for what they call.
+Sets have room for 1,024 parameters. Those after the 1,023rd share a number, and count as ones with an `alias`.
+`--assume-alias` leaves all of this out.
 
 ## Printers
 

@@ -1,0 +1,69 @@
+// stdout: 22222
+// A pointer can be made from a number, and the number from any pointer. The aliasing rule then doesn't know which
+// parameter it is through, so nothing may be promised.
+
+extern "C" {
+    // With `by` 0, this is a number that LLVM can't know.
+    fn _rotl(n: u32, by: i32) -> u32;
+    fn putchar(c: i32) -> i32;
+}
+
+fn unknown(n: u32) -> usize { _rotl(n, 0) as usize }
+
+// The difference of two pointers is a number too.
+fn distance(p: *i32, other: *alias i32, one: isize) -> i32 {
+    let n = (p as *u8) - (1 as *u8);
+    let r = ((n + one) as usize) as *i32;
+    *p = 1;
+    *r = 2;
+    *p
+}
+
+fn number(p: *i32) -> isize { (p as *u8) - (1 as *u8) }
+
+fn distance_of_a_call(p: *i32, other: *alias i32, one: isize) -> i32 {
+    let r = ((number(p) + one) as usize) as *i32;
+    *p = 1;
+    *r = 2;
+    *p
+}
+
+fn distance_of_an_alias(p: *i32, other: *alias i32, one: isize) -> i32 {
+    let r = ((number(other) + one) as usize) as *i32;
+    *p = 1;
+    *r = 2;
+    *p
+}
+
+struct S { all: [i32; 4], next: i32 }
+
+// `end` is only compared. The pointer is made from the number of `q`, although the other number is the same.
+fn equal_numbers(end: *i32, q: *i32, k: usize, j: usize) -> i32 {
+    *q = 1;
+    let n = q as usize ^ k;
+    let m = end as usize ^ j;
+    let r = if n == m { n } else { m };
+    *(r as *i32) = 2;
+    *q
+}
+
+// The same, but the numbers are read from the memory that the pointers are in.
+fn equal_bytes(end: *i32, q: *i32, k: usize, j: usize) -> i32 {
+    *q = 1;
+    let n = *(&q as *usize) ^ k;
+    let m = *(&end as *usize) ^ j;
+    let r = if n == m { n } else { m };
+    *(r as *i32) = 2;
+    *q
+}
+
+fn main() {
+    let (mut x, mut y) = (0, 0);
+    let one = unknown(1) as isize;
+    putchar('0' as i32 + distance(&x, &y, one));
+    putchar('0' as i32 + distance_of_a_call(&x, &y, one));
+    putchar('0' as i32 + distance_of_an_alias(&x, &x + unknown(0), one));
+    let mut s = S { all: [0; 4], next: 0 };
+    putchar('0' as i32 + equal_numbers(&s.all[0] + unknown(4), &s.next, unknown(0), unknown(0)));
+    putchar('0' as i32 + equal_bytes(&s.all[0] + unknown(4), &s.next, unknown(0), unknown(0)));
+}

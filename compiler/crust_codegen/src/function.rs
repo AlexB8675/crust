@@ -41,7 +41,10 @@ pub fn define(module: &mut Module, id: FnId, body: &Body, summaries: Option<&Sum
         has_memory.then(|| allocate(session, layout))
     });
     let slots = slots.collect();
-    let scopes = summaries.map(|summaries| Scopes::declare(session, module.input, id, summaries));
+    let scopes = summaries.map(|summaries| {
+        session.keep_scopes_apart(function);
+        Scopes::declare(session, module.input, id, summaries)
+    });
     let mut generator = FunctionGenerator { module, session, function, body, slots, start, blocks, scopes };
     generator.receive();
     session.jump(generator.blocks[BlockId::ENTRY]);

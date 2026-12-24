@@ -262,6 +262,9 @@ Details **[proposed]**:
 - "Points to" means the object itself, and elements reached from the parameter by arithmetic or
   indexing. It does not extend through pointers stored inside the object: `self` covers a list's
   pointer and length, not its elements.
+- What counts is the pointer that the arithmetic starts from: `q + (p - q)` is reached from `q`, even
+  though it has the address of `p`. A pointer made from a number is reached from every pointer that
+  the number was made from.
 - "While a function runs" includes everything it calls.
 - It applies to parameters of type `*T`, `*const T`, slices, `str`, an `Option` of these, and
   pointer receivers. `*const` is no exemption: it means "I won't write through this", not "nobody
@@ -434,10 +437,10 @@ error[E0302]: `text` was moved and can't be used again
   later. **[proposed]**
 - Restrict parameters become LLVM `noalias`. In a function with any `alias` parameter, the
   compiler uses alias metadata for each pair instead, because `noalias` would also cover the
-  `alias` pointer. The scopes are declared at the start of the function, so they stay correct after
-  inlining. Slices, `str` and `dyn` pointers are passed as two separate values. Tested in LLVM IR: with only `by`
-  marked in `grow_all`, the result was correct, the length was read once and the loop still
-  vectorized. **[proposed]**
+  `alias` pointer. LLVM 23 misreads scopes once a function is inlined into a loop, so they are used
+  before that and then removed. Slices, `str` and `dyn` pointers are passed as two separate
+  values. Tested in LLVM IR: with only `by` marked in `grow_all`, the result was correct, the
+  length was read once and the loop still vectorized. **[proposed]**
 - `for` loops and slice operations read the pointer and length once. **[proposed]**
 - Panic paths are marked cold and kept out of line. **[proposed]**
 - Loop counters that provably cannot overflow are marked so for LLVM. **[proposed]**

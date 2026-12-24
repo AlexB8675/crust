@@ -17,31 +17,46 @@ pub struct Writer {
     fixed: Vec<usize>,
     /// The function only uses memory through its parameters, and prints nothing. Calls to such functions promise more.
     is_quiet: bool,
+    /// The test only has one [`Self::small_function`].
+    is_small: bool,
 }
 
 impl Writer {
     /// Writes a few functions and calls of them. They may break any rule.
     pub fn test(seed: u64) -> Test {
         let mut random = Random(seed);
-        let count = 2 + random.below(3);
+        let is_small = random.below(3) == 0;
+        let count = if is_small { 1 } else { 2 + random.below(3) };
         let signatures = (0..count).map(|_| {
+            if is_small {
+                let params = [Ty::Pointer, Ty::Pointer, Ty::Pointer, Ty::Int, Ty::Int];
+                return (params[random.below(2)..].to_vec(), Ty::Int);
+            }
             let params = (0..2 + random.below(3)).map(|_| PASSED[random.below(16) % 7]).chain([Ty::Int]);
             let rets = [Ty::Int, Ty::Int, Ty::Pointer, Ty::Object, Ty::Large];
             (params.collect(), rets[random.below(rets.len())])
         });
         let signatures = signatures.collect();
         let (vars, visible, fixed) = (Vec::new(), Vec::new(), Vec::new());
+        let (current, params, is_quiet) = (0, 0, false);
         let mut writer =
-            Self { random, signatures, current: 0, params: 0, vars, visible, fixed, is_quiet: false };
-        let functions = (0..count).map(|index| writer.function(index)).collect();
+            Self { random, signatures, current, params, vars, visible, fixed, is_quiet, is_small };
+        let mut functions = Vec::new();
+        for index in 0..count {
+            functions.push(if is_small { writer.small_function(index) } else { writer.function(index) });
+        }
         writer.enter(count, Vec::new());
         writer.is_quiet = false;
-        let calls = (0..3).map(|_| {
-            let function = count - 1 - writer.random.below(2);
+        let calls = (0..if is_small { 1 } else { 3 }).flat_map(|_| {
+            let function = count - 1 - writer.random.below(count.min(2));
+            if is_small || writer.one_in(2) {
+                return writer.rounds(function);
+            }
             let args = writer.args(function);
-            Stmt::Call { function, args, into: None, deeper: false }
+            vec![Stmt::Call { function, args, into: None, deeper: false }]
         });
-        Test { functions, calls: calls.collect() }
+        let calls = calls.collect();
+        Test { functions, calls, vars: writer.vars.len() }
     }
 
     fn enter(&mut self, index: usize, params: Vec<Ty>) {
@@ -57,11 +72,143 @@ impl Writer {
         let (params, ret) = self.signatures[index].clone();
         self.enter(index, params);
         self.is_quiet = self.one_in(2);
-        let count = 4 + self.random.below(6);
-        let body = (0..count).flat_map(|_| self.statements(2)).collect();
+        // LLVM sees more in a small function.
+        let body = if self.one_in(3) {
+            (0..1 + self.random.below(2)).flat_map(|_| self.short_statements()).collect()
+        } else {
+            (0..4 + self.random.below(6)).flat_map(|_| self.statements(2)).collect()
+        };
+        let again = self.one_in(4).then(|| self.reordered_params());
         let result = self.value(ret, 2);
         let alias = (0..self.params).map(|_| self.one_in(6)).collect();
-        Function { params: self.params, vars: std::mem::take(&mut self.vars), alias, ret, body, result }
+        let vars = std::mem::take(&mut self.vars);
+        Function { params: self.params, vars, alias, ret, body, again, result }
+    }
+
+    /// An argument for the first round. For a small function it's a different one each time, since pointers that are often
+    /// equal need an `alias`, and then nothing is promised.
+    fn given(&mut self, ty: Ty) -> Expr {
+        if self.is_small { self.simple_value(ty) } else { self.value(ty, 1) }
+    }
+
+    /// Only uses what its two or three pointers lead to. LLVM sees through all of it, so it does what it thinks it may.
+    fn small_function(&mut self, index: usize) -> Function {
+        let (params, ret) = self.signatures[index].clone();
+        self.enter(index, params);
+        let sum = self.declare(Ty::Int);
+        let mut body = vec![Stmt::Let(sum, Ty::Int, Expr::Const(0))];
+        for _ in 0..1 + self.random.below(3) {
+            let statement = match self.one_in(3) {
+                true => {
+                    let condition = Expr::Load(Place::Var(self.params - 2));
+                    let blocks = [0, 1].map(|_| (0..2).map(|_| self.small_statement(sum)).collect());
+                    Stmt::If(condition, blocks)
+                }
+                false => self.small_statement(sum),
+            };
+            body.push(statement);
+        }
+        let result = if self.one_in(2) { Expr::Load(Place::Var(sum)) } else { Expr::Load(self.behind()) };
+        let again = self.one_in(3).then(|| self.reordered_params());
+        let alias = (0..self.params).map(|_| self.one_in(4)).collect();
+        let vars = std::mem::take(&mut self.vars);
+        Function { params: self.params, vars, alias, ret, body, again, result }
+    }
+
+    fn small_statement(&mut self, sum: usize) -> Stmt {
+        let loaded = Box::new(Expr::Load(self.behind()));
+        match self.random.below(4) {
+            0 => Stmt::Set(self.behind(), Ty::Int, Expr::Const(self.random.below(100) as i32)),
+            1 => {
+                Stmt::Set(Place::Var(sum), Ty::Int, Expr::Add(Box::new(Expr::Load(Place::Var(sum))), loaded))
+            }
+            _ => {
+                let place = self.behind();
+                let other = if self.one_in(2) { Expr::Load(place.clone()) } else { Expr::Const(1) };
+                Stmt::Set(place, Ty::Int, Expr::Add(loaded, Box::new(other)))
+            }
+        }
+    }
+
+    /// The number that one of the parameters leads to.
+    fn behind(&mut self) -> Place {
+        let pointer = Box::new(Expr::Load(Place::Var(self.random.below(self.params - 2))));
+        Place::Deref(if self.one_in(2) { pointer } else { Box::new(Expr::Moved(pointer)) })
+    }
+
+    /// Arguments for a call of the function by itself: mostly its own parameters in another order.
+    fn reordered_params(&mut self) -> Vec<Expr> {
+        let types = self.signatures[self.current].0.clone();
+        let args = types[..types.len() - 1].iter().map(|ty| {
+            let same: Vec<_> = (0..types.len() - 1).filter(|param| types[*param] == *ty).collect();
+            match self.one_in(4) {
+                true => self.value(*ty, 1),
+                false => Expr::Load(Place::Var(same[self.random.below(same.len())])),
+            }
+        });
+        args.collect()
+    }
+
+    /// Calls a function several times. After each round, the pointers are exchanged or move on, so that one round uses
+    /// what the last one has changed through another parameter.
+    fn rounds(&mut self, function: usize) -> Vec<Stmt> {
+        let types = self.signatures[function].0.clone();
+        let types = &types[..types.len() - 1];
+        let mut out = Vec::new();
+        let visible = self.visible.len();
+        let vars: Vec<_> = types
+            .iter()
+            .map(|ty| {
+                let value = self.given(*ty);
+                let var = self.declare(*ty);
+                out.push(Stmt::Let(var, *ty, value));
+                var
+            })
+            .collect();
+        let counter = self.declare(Ty::Int);
+        self.fixed.push(counter);
+        let load = |var: usize| Expr::Load(Place::Var(var));
+        let args = vars.iter().map(|var| load(*var)).collect();
+        let ret = self.signatures[function].1;
+        // The results are added up, so that they can't be left out.
+        let (sum, into) = (self.declare(Ty::Int), self.declare(ret));
+        out.push(Stmt::Let(sum, Ty::Int, Expr::Const(0)));
+        let mut body = vec![Stmt::Call { function, args, into: Some(into), deeper: false }];
+        if ret == Ty::Int {
+            let both = Expr::Add(Box::new(load(sum)), Box::new(load(into)));
+            body.push(Stmt::Set(Place::Var(sum), Ty::Int, both));
+        }
+        for (index, ty) in types.iter().enumerate() {
+            let other = vars[index + 1..].iter().zip(&types[index + 1..]).find(|(_, other)| *other == ty);
+            let (var, chance) = (vars[index], self.random.below(4));
+            match (other, ty) {
+                (_, Ty::Int) => body.push(Stmt::Set(Place::Var(var), *ty, load(counter))),
+                (Some((other, _)), _) if chance > 0 => {
+                    let kept = self.declare(*ty);
+                    body.push(Stmt::Let(kept, *ty, load(var)));
+                    body.push(Stmt::Set(Place::Var(var), *ty, load(*other)));
+                    body.push(Stmt::Set(Place::Var(*other), *ty, load(kept)));
+                }
+                (_, Ty::Object) if chance > 0 => {
+                    let next = Place::Field(Box::new(load(var)), NEXT);
+                    body.push(Stmt::Set(Place::Var(var), *ty, Expr::Load(next)));
+                }
+                (_, Ty::Slice) if chance > 0 => {
+                    body.push(Stmt::Set(Place::Var(var), *ty, Expr::Rest(Box::new(load(var)), 1)));
+                }
+                (_, Ty::Pointer) if chance > 0 => {
+                    let values = Box::new([self.given(*ty), self.given(*ty)]);
+                    let choice = Expr::Choose(Box::new(load(counter)), values);
+                    body.push(Stmt::Set(Place::Var(var), *ty, choice));
+                }
+                _ => {}
+            }
+        }
+        self.visible.truncate(visible);
+        out.push(Stmt::Repeat { counter, count: 2 + self.random.below(5) as i32, is_known: false, body });
+        let place = self.int_place(1);
+        out.push(if self.is_quiet { Stmt::Set(place, Ty::Int, load(sum)) } else { Stmt::Put(load(sum)) });
+        out
     }
 
     fn one_in(&mut self, chance: usize) -> bool {
@@ -95,7 +242,15 @@ impl Writer {
         block
     }
 
+    fn short_statements(&mut self) -> Vec<Stmt> {
+        self.two_ways().unwrap_or_else(|| self.statements(1))
+    }
+
     fn statements(&mut self, depth: usize) -> Vec<Stmt> {
+        if self.current > 0 && depth > 0 && self.one_in(16) {
+            let function = self.random.below(self.current);
+            return self.rounds(function);
+        }
         if self.one_in(4)
             && let Some(statements) = self.two_ways()
         {
@@ -150,7 +305,9 @@ impl Writer {
     /// The same pointer, or one that a function made of it, after it has been somewhere else.
     fn detour(&mut self, pointer: Expr, out: &mut Vec<Stmt>) -> Expr {
         let load = |var: usize| Box::new(Expr::Load(Place::Var(var)));
-        match self.random.below(8) {
+        match self.random.below(10) {
+            8.. if !self.is_quiet => Expr::Moved(Box::new(pointer)),
+            0 if self.one_in(2) => Expr::ThroughDistance(Box::new(pointer)),
             0 => Expr::ThroughNumber(Box::new(pointer)),
             1 if !self.is_quiet => {
                 out.push(Stmt::Set(Place::Hold, Ty::Pointer, pointer));
@@ -247,7 +404,8 @@ impl Writer {
                 self.fixed.push(counter);
                 let body = self.block(depth);
                 self.visible.truncate(visible);
-                Stmt::Repeat(counter, 2 + self.random.below(5) as i32, body)
+                let is_known = self.is_quiet || self.one_in(2);
+                Stmt::Repeat { counter, count: 2 + self.random.below(5) as i32, is_known, body }
             }
             20 => {
                 let value = self.value(Ty::Maybe, 1);
@@ -321,6 +479,8 @@ impl Writer {
             Ty::Pointer => match choice {
                 0..3 => Expr::Load(Place::Field(self.pointer(Ty::Object, less), P)),
                 3 if !self.is_quiet => Expr::Load(Place::Hold),
+                10 if !self.is_quiet => Expr::Moved(self.pointer(ty, less)),
+                4 if self.one_in(2) => Expr::ThroughDistance(self.pointer(ty, less)),
                 4 => Expr::ThroughNumber(self.pointer(ty, less)),
                 5 => self.choose(ty, less),
                 6 => Expr::Load(Place::Deref(self.pointer(Ty::Double, less))),
@@ -363,6 +523,7 @@ impl Writer {
         let (number, object) = (self.random.below(NUMBERS), self.random.below(OBJECTS));
         match ty {
             Ty::Int => Expr::Const(number as i32),
+            Ty::Pointer if self.one_in(2) => Expr::AddressOf(Place::Known(number)),
             Ty::Pointer => Expr::AddressOf(Place::Number(number)),
             Ty::Object => Expr::AddressOf(Place::Object(object)),
             Ty::Slice => Expr::SomeNumbers(number / 2, number / 2 + 2 + object),

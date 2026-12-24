@@ -32,11 +32,27 @@ static START: Once = Once::new();
 
 /// Options for all of LLVM, after the name of a program that it expects first.
 ///
-/// They switch off a pass that is wrong in LLVM 23: if a function calls itself with the same pointer, the pass keeps
-/// what was in the memory at the start, although the function may have changed it. `docs/compiler/codegen.md` has an
-/// example. The pass would also lose what calls say about the aliasing rule. The second option keeps LLVM from
-/// printing the name of every other pass.
-const LLVM_OPTIONS: [&CStr; 3] = [c"crust", c"-opt-disable=argpromotion", c"-opt-bisect-verbose=false"];
+/// They switch off two things that are wrong in LLVM 23. `docs/compiler/codegen.md` has an example for each.
+/// - If a function calls itself with the same pointer, `argpromotion` keeps what was in the memory at the start, although
+///   the function may have changed it. The second option keeps LLVM from printing the name of every other pass.
+/// - When LLVM copies a function into a loop, it keeps what `noalias` says about one call. Then it takes that for a
+///   promise about all rounds of the loop.
+const LLVM_OPTIONS: [&CStr; 4] = [
+    c"crust",
+    c"-opt-disable=argpromotion",
+    c"-opt-bisect-verbose=false",
+    c"-enable-noalias-to-md-conversion=false",
+];
+
+/// Functions whose instructions have scopes have this attribute, until the scopes are removed. LLVM then doesn't turn
+/// calls into loops.
+const HAS_SCOPES: &CStr = c"disable-tail-calls";
+
+/// Says that scopes start here.
+const DECLARE_SCOPE: &str = "llvm.experimental.noalias.scope.decl";
+
+/// The kinds of notes that [`Session::set_scopes`] leaves on an instruction.
+const SCOPE_NOTES: [&str; 2] = ["alias.scope", "noalias"];
 
 const NO_NAME: *const c_char = c"".as_ptr();
 
@@ -170,6 +186,12 @@ fn create_machine(options: &Options) -> Result<LLVMTargetMachineRef, CodegenErro
         return Err(CodegenError::Llvm("LLVM can't generate code for this computer".into()));
     }
     Ok(machine)
+}
+
+/// The items of one of LLVM's lists, from the first one and a function that returns the next one, or null at the end.
+fn list<T>(first: *mut T, next: impl Fn(*mut T) -> *mut T) -> impl Iterator<Item = *mut T> {
+    let valid = |item: *mut T| (!item.is_null()).then_some(item);
+    std::iter::successors(valid(first), move |item| valid(next(*item)))
 }
 
 /// The number of an attribute.
@@ -620,7 +642,7 @@ impl Session {
         let list = self.scope_list(&[scope]).0;
         // SAFETY: the context is alive, and the list belongs to it.
         let list = Value(unsafe { LLVMMetadataAsValue(self.context, list) });
-        self.call(self.intrinsic("llvm.experimental.noalias.scope.decl", &[]), &[list]);
+        self.call(self.intrinsic(DECLARE_SCOPE, &[]), &[list]);
     }
 
     pub fn scope_list(&self, scopes: &[Scope]) -> ScopeList {
@@ -629,12 +651,75 @@ impl Session {
 
     /// Says that an instruction only uses memory of the first scopes, and none of the second ones.
     pub fn set_scopes(&self, instruction: Value, uses: Option<ScopeList>, avoids: Option<ScopeList>) {
-        for (name, list) in [("alias.scope", uses), ("noalias", avoids)] {
+        for (name, list) in SCOPE_NOTES.into_iter().zip([uses, avoids]) {
             let Some(ScopeList(list)) = list else { continue };
-            // SAFETY: the instruction and the list belong to this session, and LLVM only reads the name.
+            // SAFETY: the instruction and the list belong to this session.
             unsafe {
-                let kind = LLVMGetMDKindIDInContext(self.context, name.as_ptr().cast(), name.len() as u32);
-                LLVMSetMetadata(instruction.0, kind, LLVMMetadataAsValue(self.context, list));
+                LLVMSetMetadata(instruction.0, self.note_kind(name), LLVMMetadataAsValue(self.context, list));
+            }
+        }
+    }
+
+    fn note_kind(&self, name: &str) -> u32 {
+        // SAFETY: the context is alive, and LLVM only reads the name.
+        unsafe { LLVMGetMDKindIDInContext(self.context, name.as_ptr().cast(), name.len() as u32) }
+    }
+
+    /// Must be called for every function with scopes. They are only right for one call of the function, so until
+    /// [`Self::optimize`] has removed them, it must not be copied into another one or become a loop.
+    pub fn keep_scopes_apart(&self, function: Function) {
+        self.add_attribute(function, AttributePlace::Function, "noinline", 0);
+        let (name, value) = (HAS_SCOPES.to_bytes(), "true");
+        // SAFETY: the context is alive, and LLVM copies both texts.
+        let attribute = unsafe {
+            LLVMCreateStringAttribute(
+                self.context,
+                name.as_ptr().cast(),
+                name.len() as u32,
+                value.as_ptr().cast(),
+                value.len() as u32,
+            )
+        };
+        self.attach(function, AttributePlace::Function, attribute);
+    }
+
+    /// The functions that [`Self::keep_scopes_apart`] was called for, and copies of them.
+    fn functions_with_scopes(&self) -> Vec<LLVMValueRef> {
+        // SAFETY: the module is alive, and nothing changes while the list is made.
+        unsafe {
+            let functions = list(LLVMGetFirstFunction(self.module), |function| LLVMGetNextFunction(function));
+            let (name, len) = (HAS_SCOPES.as_ptr(), HAS_SCOPES.count_bytes() as u32);
+            let has_scopes = |function: &LLVMValueRef| {
+                !LLVMGetStringAttributeAtIndex(*function, LLVMAttributeFunctionIndex, name, len).is_null()
+            };
+            functions.filter(has_scopes).collect()
+        }
+    }
+
+    /// Removes the scopes, and what [`Self::keep_scopes_apart`] did.
+    fn remove_scopes(&self) {
+        let kinds = SCOPE_NOTES.map(|name| self.note_kind(name));
+        let declares = self.intrinsic(DECLARE_SCOPE, &[]).value;
+        for function in self.functions_with_scopes() {
+            // SAFETY: the function belongs to this session. Its declarations of scopes have no result that anything
+            // could use, and are only removed once the list of instructions is complete.
+            unsafe {
+                let blocks = list(LLVMGetFirstBasicBlock(function), |block| LLVMGetNextBasicBlock(block));
+                let instructions = blocks.flat_map(|block| {
+                    list(LLVMGetFirstInstruction(block), |instruction| LLVMGetNextInstruction(instruction))
+                });
+                for instruction in instructions.collect::<Vec<_>>() {
+                    let is_builtin = !LLVMIsAIntrinsicInst(instruction).is_null();
+                    if is_builtin && LLVMGetCalledValue(instruction) == declares {
+                        LLVMInstructionEraseFromParent(instruction);
+                    } else {
+                        kinds.iter().for_each(|kind| LLVMSetMetadata(instruction, *kind, ptr::null_mut()));
+                    }
+                }
+                let place = LLVMAttributeFunctionIndex;
+                LLVMRemoveEnumAttributeAtIndex(function, place, attribute_kind("noinline"));
+                let (name, len) = (HAS_SCOPES.as_ptr(), HAS_SCOPES.count_bytes() as u32);
+                LLVMRemoveStringAttributeAtIndex(function, place, name, len);
             }
         }
     }
@@ -676,10 +761,18 @@ impl Session {
     }
 
     pub fn optimize(&self, profile: Profile) -> Result<(), CodegenError> {
-        let passes = match profile {
-            Profile::Debug => c"default<O0>",
-            Profile::Release => c"default<O3>",
-        };
+        if profile == Profile::Debug {
+            return self.run(c"default<O0>");
+        }
+        if !self.functions_with_scopes().is_empty() {
+            // This one is made to come before another one. It leaves out what makes code larger, such as vectorization.
+            self.run(c"thinlto-pre-link<O3>")?;
+            self.remove_scopes();
+        }
+        self.run(c"default<O3>")
+    }
+
+    fn run(&self, passes: &CStr) -> Result<(), CodegenError> {
         // SAFETY: the module and the machine are alive, and the options are freed after their last use.
         // `LLVMGetErrorMessage` frees the error.
         unsafe {

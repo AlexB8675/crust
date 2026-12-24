@@ -89,20 +89,21 @@ pub fn emit_ir(input: &Input, options: &Options) -> Result<String, CodegenError>
 
 fn generate(input: &Input, options: &Options) -> Result<Session, CodegenError> {
     let session = Session::new(options)?;
-    let rule = |id: &FnId| Rule::of(&input.program.fns[*id], input, options.assume_alias);
+    // Without the rule, it doesn't matter where pointers come from.
+    let needed = if options.assume_alias { &[] } else { input.functions };
+    let summaries = Summaries::compute(input.program, input.types, input.layouts, needed);
+    let rule = |id: FnId| if options.assume_alias { Rule::Nothing } else { Rule::of(id, input, &summaries) };
     let mut functions: IdVec<FnId, _> = input.program.fns.iter().map(|_| None).collect();
     for id in input.functions {
         let function = &input.program.fns[*id];
-        functions[*id] = Some(calls::declare(&session, input, function, rule(id)));
+        functions[*id] = Some(calls::declare(&session, input, function, rule(*id)));
     }
-    let needs_scopes = |id: &&FnId| rule(id) == Rule::Scopes;
-    let with_scopes: Vec<_> = input.functions.iter().filter(needs_scopes).copied().collect();
-    let summaries = Summaries::compute(input.program, input.types, input.layouts, &with_scopes);
     let globals = constants::define(&session, input);
     let mut module = Module { session: &session, input, functions, globals, runtime: Runtime::default() };
     for id in input.functions {
         if let Some(body) = &input.program.fns[*id].body {
-            function::define(&mut module, *id, body, needs_scopes(&id).then_some(&summaries));
+            let summaries = (rule(*id) == Rule::Scopes).then_some(&summaries);
+            function::define(&mut module, *id, body, summaries);
         }
     }
     module.runtime.define(&session);

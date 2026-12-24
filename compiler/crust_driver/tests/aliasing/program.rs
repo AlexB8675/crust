@@ -133,8 +133,12 @@ pub enum Expr {
     Load(Place),
     Add(Box<Expr>, Box<Expr>),
     AddressOf(Place),
+    /// The same pointer, but the compiler doesn't know that.
+    Moved(Box<Expr>),
     /// To a number and back.
     ThroughNumber(Box<Expr>),
+    /// The same with a number that is the difference of two pointers.
+    ThroughDistance(Box<Expr>),
     /// The first value if the condition is even.
     Choose(Box<Expr>, Box<[Expr; 2]>),
     /// `&s[from..]`
@@ -160,6 +164,8 @@ pub enum Place {
     /// `s[i]`, where the number is taken modulo 2.
     Item(Box<Expr>, Box<Expr>),
     Number(usize),
+    /// The same as `Number`, but the compiler knows the address.
+    Known(usize),
     Object(usize),
     Hold,
     Link,
@@ -171,8 +177,13 @@ pub enum Stmt {
     Set(Place, Ty, Expr),
     /// With a condition that is true for even numbers.
     If(Expr, [Vec<Stmt>; 2]),
-    /// The variable counts up to a number.
-    Repeat(usize, i32, Vec<Stmt>),
+    /// The variable counts up to a number. If the compiler knows it, it often copies the block instead.
+    Repeat {
+        counter: usize,
+        count: i32,
+        is_known: bool,
+        body: Vec<Stmt>,
+    },
     Match(Expr, usize, Vec<Stmt>),
     Call {
         function: usize,
@@ -192,6 +203,8 @@ pub struct Function {
     pub alias: Vec<bool>,
     pub ret: Ty,
     pub body: Vec<Stmt>,
+    /// The arguments for calling itself at the end, which LLVM turns into a loop.
+    pub again: Option<Vec<Expr>>,
     pub result: Expr,
 }
 
@@ -199,6 +212,8 @@ pub struct Test {
     pub functions: Vec<Function>,
     /// Calls from outside, of the last functions.
     pub calls: Vec<Stmt>,
+    /// How many variables there are for them.
+    pub vars: usize,
 }
 
 impl Expr {
@@ -208,7 +223,11 @@ impl Expr {
             Expr::Load(place) => place.source(),
             Expr::Add(left, right) => format!("(({} + {}) & 1023)", left.source(), right.source()),
             Expr::AddressOf(place) => format!("&{}", place.source()),
+            Expr::Moved(pointer) => format!("({} + Z)", pointer.base()),
             Expr::ThroughNumber(pointer) => format!("({} as usize as *i32)", pointer.base()),
+            Expr::ThroughDistance(pointer) => {
+                format!("(((({} as *u8) - (1 as *u8)) as usize + 1) as *i32)", pointer.base())
+            }
             Expr::Choose(condition, values) => {
                 let [even, odd] = values.each_ref().map(Expr::source);
                 format!("(if ({}) & 1 == 0 {{ {even} }} else {{ {odd} }})", condition.source())
@@ -249,11 +268,19 @@ impl Place {
             Place::Element(object, at) => format!("{}.all[{}]", object.base(), index(at)),
             Place::Item(slice, at) => format!("{}[{}]", slice.base(), index(at)),
             Place::Number(at) => format!("NUMBERS[Z + {at}]"),
+            Place::Known(at) => format!("NUMBERS[{at}]"),
             Place::Object(at) => format!("OBJECTS[Z + {at}]"),
             Place::Hold => "HOLD".into(),
             Place::Link => "LINK".into(),
         }
     }
+}
+
+/// The compiler refuses calls with arguments that are obviously the same, so they get names first.
+fn call(test: usize, function: usize, args: &[Expr], limit: &str) -> String {
+    let values = args.iter().enumerate().map(|(index, arg)| format!("let a{index} = {}; ", arg.source()));
+    let names: String = (0..args.len()).map(|index| format!("a{index}, ")).collect();
+    format!("{}f{test}_{function}({names}{limit})", values.collect::<String>())
 }
 
 fn write_block(block: &[Stmt], test: usize, depth: &str, out: &mut String) {
@@ -271,8 +298,10 @@ fn write_block(block: &[Stmt], test: usize, depth: &str, out: &mut String) {
                 write_block(odd, test, &inner, out);
                 writeln!(out, "{depth}}}")
             }
-            Stmt::Repeat(counter, count, body) => {
-                writeln!(out, "let mut v{counter} = 0;\n{depth}while v{counter} < {count} {{").unwrap();
+            Stmt::Repeat { counter, count, is_known, body } => {
+                let unknown = if *is_known { "" } else { " + Z as i32" };
+                writeln!(out, "let mut v{counter} = 0;\n{depth}while v{counter} < {count}{unknown} {{")
+                    .unwrap();
                 write_block(body, test, &inner, out);
                 writeln!(out, "{inner}v{counter} += 1;\n{depth}}}")
             }
@@ -282,13 +311,7 @@ fn write_block(block: &[Stmt], test: usize, depth: &str, out: &mut String) {
                 writeln!(out, "{depth}}}")
             }
             Stmt::Call { function, args, into, deeper } => {
-                // The compiler refuses calls with arguments that are obviously the same.
-                let values =
-                    args.iter().enumerate().map(|(index, arg)| format!("let a{index} = {}; ", arg.source()));
-                let names: String = (0..args.len()).map(|index| format!("a{index}, ")).collect();
-                let limit = if depth.is_empty() { "3" } else { "n" };
-                let limit = if *deeper { "n - 1" } else { limit };
-                let call = format!("{}f{test}_{function}({names}{limit})", values.collect::<String>());
+                let call = call(test, *function, args, if *deeper { "n - 1" } else { "n" });
                 match into {
                     Some(var) => writeln!(out, "let mut v{var} = {{ {call} }};"),
                     None if *deeper => writeln!(out, "if n > 0 {{ {call}; }}"),
@@ -309,11 +332,14 @@ impl Test {
             let ret = function.ret.written(false);
             writeln!(out, "fn f{index}_{number}({params}n: i32) -> {ret} {{").unwrap();
             write_block(&function.body, index, "    ", out);
+            if let Some(args) = &function.again {
+                let call = call(index, number, args, "n - 1");
+                writeln!(out, "    if n > 0 {{ return {{ {call} }}; }}").unwrap();
+            }
             writeln!(out, "    {}\n}}", function.result.source()).unwrap();
         }
-        writeln!(out, "fn test{index}() {{\n    start();").unwrap();
-        let mut calls = String::new();
-        write_block(&self.calls, index, "", &mut calls);
-        writeln!(out, "{calls}    finish();\n}}\n").unwrap();
+        writeln!(out, "fn test{index}() {{\n    start();\n    let n = 3;").unwrap();
+        write_block(&self.calls, index, "    ", out);
+        writeln!(out, "    finish();\n}}\n").unwrap();
     }
 }

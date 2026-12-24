@@ -84,7 +84,7 @@ impl<'a> Machine<'a> {
         let cells = cells.into_iter().map(Some).collect();
         let mut machine =
             Self { test, cells, calls: Vec::new(), call_count: 0, steps: 0, output: String::new() };
-        machine.block(&test.calls, &mut Vars::new(), 3)?;
+        machine.block(&test.calls, &mut vec![usize::MAX; test.vars], 3)?;
         machine.finish()?;
         Ok(machine.output)
     }
@@ -206,7 +206,9 @@ impl<'a> Machine<'a> {
             }
             Expr::Add(left, right) => Value::Int((self.int(left, vars)? + self.int(right, vars)?) & 1023),
             Expr::AddressOf(place) => Value::Pointer(self.place(place, vars)?),
-            Expr::ThroughNumber(pointer) => self.value(pointer, ty, vars)?,
+            Expr::Moved(pointer) | Expr::ThroughNumber(pointer) | Expr::ThroughDistance(pointer) => {
+                self.value(pointer, ty, vars)?
+            }
             Expr::Choose(condition, values) => {
                 let which = self.int(condition, vars)? & 1;
                 self.value(&values[which as usize], ty, vars)?
@@ -254,7 +256,7 @@ impl<'a> Machine<'a> {
                 }
                 Ok(Pointer { cell: slice.cell + at, len: 1, ..slice })
             }
-            Place::Number(at) => known(*at),
+            Place::Number(at) | Place::Known(at) => known(*at),
             Place::Object(at) => known(object_cell(*at)),
             Place::Hold => known(HOLD_CELL),
             Place::Link => known(LINK_CELL),
@@ -294,7 +296,7 @@ impl<'a> Machine<'a> {
                 let which = self.int(condition, vars)? & 1;
                 self.block(&blocks[which as usize], vars, limit)?;
             }
-            Stmt::Repeat(counter, count, body) => {
+            Stmt::Repeat { counter, count, body, .. } => {
                 vars[*counter] = self.declare(Value::Int(0));
                 for round in 0..*count {
                     self.cells[vars[*counter]] = Some(Value::Int(round));
@@ -310,16 +312,19 @@ impl<'a> Machine<'a> {
             },
             Stmt::Call { deeper: true, .. } if limit <= 0 => {}
             Stmt::Call { function, args, into, deeper } => {
-                let types = &self.test.functions[*function].vars;
-                let args: Result<Vec<_>, _> =
-                    args.iter().zip(types).map(|(arg, ty)| self.value(arg, *ty, vars)).collect();
-                let result = self.call(*function, args?, if *deeper { limit - 1 } else { limit })?;
+                let args = self.args(*function, args, vars)?;
+                let result = self.call(*function, args, if *deeper { limit - 1 } else { limit })?;
                 if let Some(var) = into {
                     vars[*var] = self.declare(result);
                 }
             }
         }
         Ok(())
+    }
+
+    fn args(&mut self, function: usize, args: &[Expr], vars: &Vars) -> Result<Vec<Value>, Stop> {
+        let types = &self.test.functions[function].vars;
+        args.iter().zip(types).map(|(arg, ty)| self.value(arg, *ty, vars)).collect()
     }
 
     fn call(&mut self, function: usize, args: Vec<Value>, limit: i32) -> Result<Value, Stop> {
@@ -338,7 +343,13 @@ impl<'a> Machine<'a> {
         for stmt in &called.body {
             self.statement(stmt, &mut vars, limit)?;
         }
-        let result = self.value(&called.result, called.ret, &vars)?;
+        let result = match &called.again {
+            Some(args) if limit > 0 => {
+                let args = self.args(function, args, &vars)?;
+                self.call(function, args, limit - 1)?
+            }
+            _ => self.value(&called.result, called.ret, &vars)?,
+        };
         self.cells[first..].fill(None);
         self.calls.pop();
         Ok(result)

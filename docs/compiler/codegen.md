@@ -105,9 +105,10 @@ because it may dangle while nobody uses it, and that memory doesn't change becau
 **Aliasing.** The aliasing rule lets LLVM keep values in registers, move them out of loops and vectorize. It is told
 in one of two ways, depending on the parameters that are pointers, slices, text, or an enum that is a pointer or null:
 
-- If none has an `alias`, each one gets the attribute `noalias`.
-- If some have one, the attribute on another one would also be a promise about these. So every parameter without an
-  `alias` gets a *scope* instead, and every load, store, copy and call says what is known from its `Origin` (see
+- If none has an `alias` or can become a number, each one gets the attribute `noalias`.
+- Otherwise the attribute would promise too much: on a parameter without an `alias`, it is also a promise about the
+  others, and LLVM may replace a number by an equal one that was made from another pointer. So every parameter without
+  an `alias` gets a *scope* instead, and every load, store, copy and call says what is known from its `Origin` (see
   [MIR](mir.md#origins)): `!alias.scope` lists the parameters that it surely goes through one of, and `!noalias` those
   that it surely doesn't go through. LLVM concludes that two uses of memory don't overlap if all scopes of one are
   excluded by the other.
@@ -119,9 +120,10 @@ in one of two ways, depending on the parameters that are pointers, slices, text,
 | can be a parameter with `alias` | | |
 | a copy between two places | both lists, if both places have one | what both places exclude |
 
-The scopes are declared at the start of the function with `llvm.experimental.noalias.scope.decl`. When LLVM inlines
-a function, or unrolls a loop with an inlined one, every copy gets new scopes, because its parameters are other
-ones. For that, each scope has to be a node of its own, which is why it refers to itself:
+The scopes are declared at the start of the function with `llvm.experimental.noalias.scope.decl`. They are about one
+call of it, which LLVM forgets when the function becomes a part of a loop (see [Optimization](#optimization)). So
+functions with scopes are optimized by themselves first, and then the scopes are removed. Each scope is a node of its
+own, which is why it refers to itself:
 
 ```llvm
 !1 = distinct !{!1, !2, !"crust.Canvas::grow_all: self"}
@@ -146,12 +148,15 @@ sees every call, as with link-time optimization in C.
 
 | | Debug | Release |
 |---|---|---|
-| Passes | `default<O0>` | `default<O3>`, with inlining and vectorization |
+| Passes | `default<O0>` | `default<O3>`, with inlining and vectorization, after `thinlto-pre-link<O3>` if there are scopes |
 | Machine code | fast to generate | fast to run |
 
-One pass is switched off, `argpromotion`. It passes what a pointer leads to instead of the pointer, and in LLVM 23.1
-it is wrong for functions that call themselves with the same pointer: they get the value from the start again,
-although the memory has changed since then. This C program shows it. It returns 160, but 20 with `clang -O3`:
+The aliasing rule tells LLVM more than most languages do, and so runs into mistakes of LLVM 23.1. Two things are
+switched off for that. Both also go wrong in C.
+
+**`argpromotion`** passes what a pointer leads to instead of the pointer. If a function calls itself with the same
+pointer, it gets the value from the start again, although the memory has changed since then. This returns 160, but 20
+with `clang -O3`:
 
 ```c
 static int numbers[2] = {10, 10};
@@ -159,8 +164,26 @@ static void twice(int *a, int **b, int n) { **b = (*a + *a) & 1023; if (n > 0) t
 int main(int argc, char **argv) { int *p = &numbers[argc - 1]; twice(p, &p, 3); return numbers[0]; }
 ```
 
-The pass also loses the scopes of the calls it changes. Without it, loops with small methods such as `self.len()` get
-faster.
+**`noalias` after inlining.** When LLVM copies a function into another one, it turns `noalias` into scopes. In a loop,
+it then takes them for a promise about all rounds, although pointers of different rounds may lead to the same memory.
+This returns 10, but 2 with `clang -O2`:
+
+```c
+static void step(const int *restrict from, int *restrict to, long long k) { to[0] = 1; to[k] += from[0]; }
+int main(int argc, char **argv) {
+    int a[4] = {0}, b[4] = {0}, *from = a, *to = b, *old;
+    for (int i = 0; i < argc + 9; i++) { step(from, to, argc - 1); old = from; from = to; to = old; }
+    return *from;
+}
+```
+
+So LLVM must not make scopes (`-enable-noalias-to-md-conversion=false`), and functions with scopes of our own are
+neither inlined nor turned into loops until the scopes are gone. Little is lost: a function is optimized with all that
+is known about it before it is copied anywhere. After that, vectorized loops check at the start whether their memory
+overlaps.
+
+One weakness remains, as in C: if a pointer is made from a number, and that number is equal to the address of a local
+variable that the program compares it with, LLVM can mix up the two.
 
 `--cpu` takes `x86-64`, `x86-64-v2`, `x86-64-v3`, `x86-64-v4` or `native`. The default is `x86-64-v3`, which
 has AVX2. Other names are refused here, because LLVM would end the compiler.
