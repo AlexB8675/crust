@@ -2,7 +2,7 @@
 //!
 //! See `docs/compiler/projects.md`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
@@ -62,7 +62,7 @@ pub fn open(session: &mut Session, path: Option<&Path>) -> Result<Project, Build
         None => nearest_project().ok_or_else(|| {
             tool("there is no `crust.toml` here or in a folder above; name a file or the folder of a project")
         })?,
-        Some(path) if path.file_name().is_some_and(|name| name == manifest::FILE_NAME) => {
+        Some(path) if path.file_name().is_some_and(|name| name.eq_ignore_ascii_case(manifest::FILE_NAME)) => {
             path.parent().unwrap_or(Path::new("")).into()
         }
         Some(path) if path.is_dir() => path.into(),
@@ -74,7 +74,11 @@ pub fn open(session: &mut Session, path: Option<&Path>) -> Result<Project, Build
         }
     };
     if !folder.join(manifest::FILE_NAME).is_file() {
-        return Err(tool(format!("there is no `crust.toml` in `{}`", display_path(&folder))));
+        let shown = match display_path(&folder) {
+            shown if shown.is_empty() => "the current folder".into(),
+            shown => format!("`{shown}`"),
+        };
+        return Err(tool(format!("there is no `crust.toml` in {shown}")));
     }
 
     let Packages { all, linked, manifests } = libraries::find(session, &folder).ok_or(BuildError::Program)?;
@@ -102,6 +106,31 @@ fn nearest_project() -> Option<PathBuf> {
 /// Follows links and `..`. An empty path stands for the current folder.
 pub fn real_path(path: &Path) -> io::Result<PathBuf> {
     fs::canonicalize(if path.as_os_str().is_empty() { Path::new(".") } else { path })
+}
+
+/// The path as other programs need it. A real path starts with `\\?\` on Windows, which few of them know.
+pub fn usual_path(path: &Path) -> PathBuf {
+    let text = path.as_os_str().to_str().unwrap_or_default();
+    match (text.strip_prefix(r"\\?\UNC\"), text.strip_prefix(r"\\?\")) {
+        (Some(rest), _) => format!(r"\\{rest}").into(),
+        (None, Some(rest)) => rest.into(),
+        (None, None) => path.into(),
+    }
+}
+
+/// Finds a file by its path in a folder. Returns the path as the system has it, where the case of letters can be
+/// different.
+pub fn find_name(folder: &Path, file: &str) -> Option<String> {
+    let mut found = String::new();
+    for wanted in file.split('/') {
+        let entries = fs::read_dir(folder.join(&found)).ok()?.flatten();
+        let names = entries.filter_map(|entry| entry.file_name().into_string().ok());
+        let similar: Vec<String> = names.filter(|name| name.eq_ignore_ascii_case(wanted)).collect();
+        let name = similar.iter().find(|name| *name == wanted).or(similar.first())?;
+        let separator = if found.is_empty() { "" } else { "/" };
+        found = found + separator + name;
+    }
+    Some(found)
 }
 
 /// Why a source file can't be used.
@@ -148,7 +177,7 @@ const OPENING: usize = 10_000;
 /// Finds the modules of all packages, and reads their files. The error says why a folder can't be read.
 fn read_modules(packages: &IdVec<LibraryId, Package>) -> Vec<Result<Entries, String>> {
     let folders = || packages.iter().map(|package| package.folder.join(SOURCES));
-    let mut all: Vec<_> = folders().map(|folder| find_modules(&folder, &mut Vec::new())).collect();
+    let mut all: Vec<_> = folders().map(|folder| Search::modules(&folder)).collect();
     let mut files = Vec::new();
     for (entries, folder) in all.iter_mut().zip(folders()) {
         entries.iter_mut().for_each(|entries| collect_files(entries, &folder, &mut files));
@@ -168,7 +197,8 @@ fn collect_files<'a>(
         if let Some(Ok(entries)) = &mut entry.inside {
             collect_files(entries, &inner, files);
         }
-        files.extend(entry.file.iter_mut().map(|file| (source_file(&inner), file)));
+        let file = entry.file.iter_mut().filter(|file| file.is_ok());
+        files.extend(file.map(|file| (source_file(&inner), file)));
     }
 }
 
@@ -179,41 +209,74 @@ fn source_file(folder: &Path) -> PathBuf {
     path.into()
 }
 
-/// Finds everything in a folder that is a module. Whether the names are right doesn't matter here.
-///
-/// `parents` are the real paths of the folders on the way here.
-fn find_modules(folder: &Path, parents: &mut Vec<PathBuf>) -> Result<Entries, String> {
-    let unreadable = |error: io::Error| format!("can't read this folder: {error}");
-    let real = real_path(folder).map_err(unreadable)?;
-    if parents.iter().any(|parent| parent.starts_with(&real)) {
-        return Err("this link leads back to a folder that it is in".into());
+/// A search for modules in the `src` folder of one package.
+struct Search {
+    /// The real path of this folder.
+    top: PathBuf,
+    /// The real paths of all folders so far.
+    seen: BTreeSet<PathBuf>,
+}
+
+impl Search {
+    /// Finds everything in a folder that is a module. Whether the names are right doesn't matter here.
+    fn modules(folder: &Path) -> Result<Entries, String> {
+        let top = real_path(folder).map_err(unreadable_folder)?;
+        Self { top: top.clone(), seen: BTreeSet::new() }.folder(top)
     }
-    parents.push(real);
-    let mut found = Entries::new();
-    for entry in fs::read_dir(folder).map_err(unreadable)? {
-        let entry = entry.map_err(unreadable)?;
-        let (path, name) = (entry.path(), entry.file_name());
-        // Other programs keep things in such files and folders.
-        if name.as_encoded_bytes().starts_with(b".") {
-            continue;
+
+    /// `folder` is a real path.
+    fn folder(&mut self, folder: PathBuf) -> Result<Entries, String> {
+        // Links could lead in circles otherwise, or give more modules than anybody can count.
+        if !self.seen.insert(folder.clone()) {
+            return Err(ALREADY_THERE.into());
         }
-        // The type is known from listing the folder, except for what a link leads to.
-        let is_folder = match entry.file_type() {
-            Ok(ty) if !ty.is_symlink() => ty.is_dir(),
-            _ => path.is_dir(),
-        };
-        if is_folder {
-            let inside = find_modules(&path, parents);
-            if !matches!(&inside, Ok(inside) if inside.is_empty()) {
-                found.entry(name).or_default().inside = Some(inside);
+        let mut found = Entries::new();
+        for entry in fs::read_dir(&folder).map_err(unreadable_folder)? {
+            let entry = entry.map_err(unreadable_folder)?;
+            let (path, name) = (entry.path(), entry.file_name());
+            // Other programs keep things in such files and folders.
+            if name.as_encoded_bytes().starts_with(b".") {
+                continue;
             }
-        } else if path.extension().is_some_and(|extension| extension == "crust") {
-            found.entry(path.file_stem().unwrap_or_default().into()).or_default().file =
-                Some(Ok(String::new()));
+            // The type is known from listing the folder, except for what a link leads to.
+            let ty = entry.file_type().ok().filter(|ty| !ty.is_symlink());
+            if ty.map_or_else(|| path.is_dir(), |ty| ty.is_dir()) {
+                let inside = if ty.is_some() { self.folder(path) } else { self.link(&path) };
+                if !matches!(&inside, Ok(inside) if inside.is_empty()) {
+                    found.entry(name).or_default().inside = Some(inside);
+                }
+                continue;
+            }
+            let extension = path.extension().unwrap_or_default();
+            if extension.eq_ignore_ascii_case("crust") {
+                let file = if extension == "crust" {
+                    Ok(String::new())
+                } else {
+                    let problem =
+                        format!("the end of `{}` must be `.crust`, in small letters", name.display());
+                    Err(Unreadable { problem, text: String::new() })
+                };
+                found.entry(path.file_stem().unwrap_or_default().into()).or_default().file = Some(file);
+            }
         }
+        Ok(found)
     }
-    parents.pop();
-    Ok(found)
+
+    /// Finds the modules in the folder that a link leads to.
+    fn link(&mut self, path: &Path) -> Result<Entries, String> {
+        let folder = real_path(path).map_err(unreadable_folder)?;
+        // The mistake is the link, even if it is found before the folder.
+        if folder.starts_with(&self.top) || self.top.starts_with(&folder) {
+            return Err(ALREADY_THERE.into());
+        }
+        self.folder(folder)
+    }
+}
+
+const ALREADY_THERE: &str = "what is in this folder is already a part of the project";
+
+fn unreadable_folder(error: io::Error) -> String {
+    format!("can't read this folder: {error}")
 }
 
 /// Reads the files of a program and its libraries, and builds the tree of their modules.

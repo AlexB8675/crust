@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use common::{crust, folder, text, write_files};
+use common::{crust, folder, junction, text, write_files};
 
 /// Runs `crust` in a folder. Returns the exit code, the output and the errors.
 fn run_in(folder: &Path, args: &[&str]) -> (Option<i32>, String, String) {
@@ -223,7 +223,92 @@ fn links_c_libraries() {
     let (code, _, errors) = run_in(&project, &["build"]);
     assert_eq!(code, Some(1), "{errors}");
     assert!(errors.starts_with("error[E0210]") && errors.contains("--> crust.toml:2:23"), "{errors}");
-    assert!(errors.contains("LNK1181"), "{errors}");
+    assert!(errors.contains("the linker can't find it") && errors.ends_with("\n1 error\n"), "{errors}");
+}
+
+/// Each case has a list of C libraries, the place of the wrong one, and a part of the error.
+#[test]
+fn the_wrong_c_library_is_shown() {
+    let project = write_files(
+        &folder("libraries_c_wrong"),
+        "// crust.toml\n// src/main.crust\nfn main() { }\n// größe/bad.lib/crust.toml\n// extra/x.crust\n",
+    );
+    fs::write(project.join("extra/bad.lib"), "this is no library").unwrap();
+    fs::write(project.join("größe/schlecht.lib"), "this is no library").unwrap();
+    for (link, column, part) in [
+        ("\"user32.lib\", \"my_user32.lib\"", 23, "can't find it"),
+        ("\"user32\"", 9, "write `user32.lib`"),
+        ("\"program.obj\"", 9, "can't find it"),
+        ("\"user32.lib\", \"extra/bad.lib\"", 23, "can't read it"),
+        ("\"user32.lib\", \"größe/schlecht.lib\"", 23, "can't read it"),
+        ("\"größe.lib\"", 9, "can't find it"),
+        ("\"a\\nb.lib\"", 9, "can't be the name of a library"),
+    ] {
+        fs::write(project.join("crust.toml"), format!("name = \"app\"\nlink = [{link}]")).unwrap();
+        let (code, _, errors) = run_in(&project, &["build"]);
+        assert_eq!(code, Some(1), "{link}: {errors}");
+        assert!(errors.starts_with("error[E0210]") && errors.contains(part), "{link}: {errors}");
+        assert!(errors.contains(&format!("--> crust.toml:2:{column}\n")), "{link}: {errors}");
+        assert!(errors.ends_with("\n1 error\n") && !errors.contains('\u{fffd}'), "{link}: {errors}");
+    }
+}
+
+#[test]
+fn a_failed_build_changes_nothing() {
+    let files = "// crust.toml\nname = \"app\"\nlink = [\"extra/helper.lib\"]\n// src/main.crust\nfn main() -> i32 { 5 }\n";
+    let project = write_files(&folder("libraries_c_kept"), files);
+    let library = project.join("extra/helper.lib");
+    c_library(&library);
+    let before = fs::read(&library).unwrap();
+    let (code, _, errors) = run_in(&project, &["build", "-o", "extra/helper.lib"]);
+    assert_eq!(code, Some(2), "{errors}");
+    assert!(errors.contains("would replace"), "{errors}");
+    assert!(fs::read(&library).unwrap() == before);
+
+    assert_eq!(run_in(&project, &["run"]).0, Some(5));
+    fs::write(project.join("crust.toml"), "name = \"app\"\nlink = [\"no_such.lib\"]").unwrap();
+    assert_eq!(run_in(&project, &["build"]).0, Some(1));
+    let status = std::process::Command::new(project.join("build/debug/app.exe")).status();
+    assert_eq!(status.unwrap().code(), Some(5), "the last program that could be built is still there");
+}
+
+/// The command line can't have more than 32,767 letters.
+#[test]
+fn hundreds_of_c_libraries() {
+    let project = write_files(
+        &folder("libraries_c_many"),
+        "// src/main.crust\nextern \"C\" { fn helper(a: i32) -> i32; }\nfn main() -> i32 { helper(1) }\n",
+    );
+    let library = project.join("extra files/helper.lib");
+    c_library(&library);
+    let names: Vec<String> =
+        (0..300).map(|index| format!("extra files/helper_{index}{}.lib", "x".repeat(50))).collect();
+    names.iter().for_each(|name| _ = fs::copy(&library, project.join(name)).unwrap());
+    let link: String = names.iter().map(|name| format!("\"{name}\", ")).collect();
+    fs::write(project.join("crust.toml"), format!("name = \"app\"\nlink = [{link}]")).unwrap();
+    assert_eq!(run_in(&project, &["run"]), (Some(2), String::new(), String::new()));
+}
+
+/// The paths in a `crust.toml` start where the file really is.
+#[test]
+fn projects_behind_links() {
+    let files = "// real/app/crust.toml\nname = \"app\"\nlibraries = [\"../../other/json\"]\n\
+        // real/app/src/main.crust\nuse json;\nfn main() -> i32 { json::six() }\n\
+        // real/json/crust.toml\nname = \"json\"\nlibraries = [\"../text\"]\n\
+        // real/json/src/lib.crust\nuse text;\npub fn six() -> i32 { text::six() }\n\
+        // real/text/crust.toml\nname = \"text\"\n// real/text/src/lib.crust\npub fn six() -> i32 { 6 }\n\
+        // other/x.crust\n// elsewhere/x.crust\n";
+    let folder = write_files(&folder("libraries_links"), files);
+    junction(&folder.join("other/json"), &folder.join("real/json"));
+    junction(&folder.join("other/app"), &folder.join("real/app"));
+    junction(&folder.join("elsewhere/deep"), &folder.join("real/app"));
+    for (current, path) in
+        [("real/app", "."), ("other/app", "."), ("elsewhere/deep", "."), ("", "elsewhere/deep")]
+    {
+        let result = run_in(&folder.join(current), &["run", path]);
+        assert_eq!(result, (Some(6), String::new(), String::new()), "{current} {path}");
+    }
+    assert_eq!(run_in(&folder.join("elsewhere/deep/src"), &["run"]).0, Some(6));
 }
 
 /// Makes a C library that has the function `helper`.

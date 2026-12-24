@@ -14,7 +14,7 @@ use crate::project;
 
 /// A program or a library whose `crust.toml` has been read.
 pub struct Package {
-    /// Where its files can be read.
+    /// The real path of its folder, without links.
     pub folder: PathBuf,
     /// The same folder in messages: relative to that of the program.
     pub shown: PathBuf,
@@ -52,7 +52,7 @@ pub fn find(session: &mut Session, folder: &Path) -> Option<Packages> {
     let start = project::real_path(folder).unwrap_or_default();
     let (known, names) = (BTreeMap::new(), BTreeMap::new());
     let mut finder = Finder { session, start: &start, packages, known, names, open: Vec::new() };
-    finder.package(folder.into(), start.clone(), None);
+    finder.package(start.clone(), None);
     let Finder { packages, session, .. } = finder;
     (!session.diagnostics.has_errors()).then_some(packages)
 }
@@ -73,19 +73,19 @@ struct Finder<'a> {
 impl Finder<'_> {
     /// Reads the `crust.toml` in a folder, which exists, and then those of its libraries. `listed` is where another one
     /// lists it.
-    fn package(&mut self, folder: PathBuf, real: PathBuf, listed: Option<&Entry>) -> Option<LibraryId> {
+    fn package(&mut self, folder: PathBuf, listed: Option<&Entry>) -> Option<LibraryId> {
         let path = folder.join(manifest::FILE_NAME);
         self.packages.manifests.push(path.clone());
         let mut shown = PathBuf::new();
         let show = |name: Option<&str>| {
-            shown = relative(self.start, &real).unwrap_or_else(|| {
-                let last = real.file_name().map(PathBuf::from).unwrap_or_default();
+            shown = relative(self.start, &folder).unwrap_or_else(|| {
+                let last = folder.file_name().map(PathBuf::from).unwrap_or_default();
                 name.map_or(last, PathBuf::from)
             });
             shown.join(manifest::FILE_NAME)
         };
         let Session { sources, diagnostics, .. } = &mut *self.session;
-        self.known.insert(real.clone(), None);
+        self.known.insert(folder.clone(), None);
         let manifest = manifest::add(project::read(&path), show, sources, diagnostics)?;
         let name = manifest.name;
         if let Some(first) = self.names.insert(name.text.clone(), name.span) {
@@ -93,14 +93,13 @@ impl Finder<'_> {
             let error = Diagnostic::error(Code::E0210, name.span, message).label("the second one");
             self.session.diagnostics.push(error.also(first, "the first one"));
         }
-        let [is_program, is_library] = TOP_FILES.map(|file| folder.join(file).exists());
-        self.check_top_files(&name, listed, is_program, is_library);
+        let is_library = self.check_top_files(&folder, &name, listed);
 
         let package = Package { folder: folder.clone(), shown, name, uses: Vec::new(), is_library };
         let id = self.packages.all.push(package);
         manifest.link.iter().for_each(|entry| self.linked(&folder, entry));
         for entry in manifest.libraries {
-            self.open.push((real.clone(), entry.clone()));
+            self.open.push((folder.clone(), entry.clone()));
             if let Some(library) = self.library(&folder, &entry)
                 && !self.packages.all[id].uses.iter().any(|(known, _)| *known == library)
             {
@@ -108,12 +107,23 @@ impl Finder<'_> {
             }
             self.open.pop();
         }
-        self.known.insert(real, Some(id));
+        self.known.insert(folder, Some(id));
         Some(id)
     }
 
-    /// Checks that a project is a program or a library, and that it is a library if another one lists it.
-    fn check_top_files(&mut self, name: &Entry, listed: Option<&Entry>, is_program: bool, is_library: bool) {
+    /// Checks that a project is a program or a library, and that it is a library if another one lists it. Returns
+    /// whether it is one.
+    fn check_top_files(&mut self, folder: &Path, name: &Entry, listed: Option<&Entry>) -> bool {
+        let found = TOP_FILES.map(|file| project::find_name(folder, file));
+        let [is_program, is_library] = [0, 1].map(|kind| found[kind].as_deref() == Some(TOP_FILES[kind]));
+        // Windows would open this file, but other systems don't.
+        let other = found.iter().zip(TOP_FILES).find_map(|(found, file)| Some((found.as_ref()?, file)));
+        if let (false, false, Some((other, file))) = (is_program, is_library, other) {
+            let message = format!("`{other}` must be called `{file}`");
+            let error = Diagnostic::error(Code::E0210, name.span, message);
+            self.session.diagnostics.push(error.help("upper and lower case count in the names of files"));
+            return false;
+        }
         let (at, problem) = match listed {
             _ if is_program && is_library => (
                 name.span,
@@ -123,17 +133,17 @@ impl Finder<'_> {
             None if !is_library && !is_program => {
                 (name.span, "has neither `src/main.crust` nor `src/lib.crust`")
             }
-            _ => return,
+            _ => return is_library,
         };
         let message = format!("the project `{}` {problem}", name.text);
         self.session.diagnostics.push(Diagnostic::error(Code::E0210, at, message));
+        is_library
     }
 
     /// Finds a library that is listed in the `crust.toml` in `folder`.
     fn library(&mut self, folder: &Path, entry: &Entry) -> Option<LibraryId> {
         let path = folder.join(&entry.text);
-        let real = project::real_path(&path).ok().filter(|path| path.is_dir());
-        let Some(real) = real else {
+        let Some(real) = project::real_path(&path).ok().filter(|path| path.is_dir()) else {
             return self.report(entry, format!("there is no folder `{}`", entry.text));
         };
         if let Some(start) = self.open.iter().position(|(open, _)| *open == real) {
@@ -142,25 +152,28 @@ impl Finder<'_> {
         if let Some(known) = self.known.get(&real) {
             return *known;
         }
-        if !path.join(manifest::FILE_NAME).exists() {
+        if !real.join(manifest::FILE_NAME).exists() {
             return self.report(entry, format!("there is no `crust.toml` in `{}`", entry.text));
         }
-        self.package(path, real, Some(entry))
+        self.package(real, Some(entry))
     }
 
     /// Adds a C library.
     fn linked(&mut self, folder: &Path, entry: &Entry) {
         let text = &entry.text;
-        let argument = if text.contains(['/', '\\']) {
+        let is_name = !text.contains(|c: char| c.is_control() || c == '"');
+        let argument = if is_name && text.contains(['/', '\\']) {
             let path = folder.join(text);
             if !path.is_file() {
                 self.report(entry, format!("there is no file `{text}`"));
                 return;
             }
+            let path = project::usual_path(&path);
             std::path::absolute(&path).unwrap_or(path).into_os_string()
-        } else if text.is_empty() || text.starts_with(['-', '@']) {
-            // The linker would read it as an option.
-            self.report(entry, format!("`{text}` can't be the name of a library"));
+        } else if !is_name || text.is_empty() || text.starts_with(['-', '@']) {
+            // The linker would read some of these as options.
+            let shown = text.replace(char::is_control, " ");
+            self.report(entry, format!("`{shown}` can't be the name of a library"));
             return;
         } else {
             text.into()

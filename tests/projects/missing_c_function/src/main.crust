@@ -1,0 +1,12 @@
+use screen::width;
+
+extern "C" {
+    fn put_char(character: i32) -> i32;
+    // Nothing calls it, so nobody misses it.
+    fn not_used();
+}
+
+fn main() {
+    put_char('A' as i32);
+    put_char(width());
+}

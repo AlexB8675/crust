@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use common::{crust, folder, text, write_files};
+use common::{crust, folder, junction, output_folder, text, write_files};
 
 /// Runs `crust` with a path as its last argument. Returns the exit code, the output and the errors.
 fn run(args: &[&str], path: &Path) -> (Option<i32>, String, String) {
@@ -132,12 +132,7 @@ fn a_link_that_leads_back() {
         &folder("projects_link"),
         "// src/main.crust\nuse a::b::f;\nfn main() -> i32 { f() }\n// src/a/b.crust\npub fn f() -> i32 { 4 }\n",
     );
-    // Unlike other links, a junction needs no special rights.
-    let link = |from: &str, to: &str| {
-        let [from, to] = [from, to].map(|path| project.join(path).to_str().unwrap().replace('/', "\\"));
-        let made = Command::new("cmd").args(["/c", "mklink", "/J", &from, &to]).output().unwrap();
-        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
-    };
+    let link = |from: &str, to: &str| junction(&project.join(from), &project.join(to));
     fs::create_dir(project.join("other")).unwrap();
     fs::write(project.join("other/c.crust"), "").unwrap();
     link("src/outside", "other");
@@ -150,12 +145,68 @@ fn a_link_that_leads_back() {
     assert!(errors.ends_with("\n1 error\n"), "{errors}");
 }
 
+/// Otherwise links to folders with more links could give any number of modules.
+#[test]
+fn every_folder_is_part_of_a_project_once() {
+    let files = "// src/main.crust\nfn main() { }\n// outside/first/f.crust\n// outside/second/s.crust\n";
+    let project = write_files(&folder("projects_links"), files);
+    let link = |from: &str, to: &str| junction(&project.join(from), &project.join(to));
+    link("src/a", "outside/first");
+    link("outside/first/x", "outside/second");
+    assert_eq!(run(&["check"], &project), (Some(0), String::new(), String::new()));
+    link("outside/first/y", "outside/second");
+    link("src/b", "outside/first");
+    let (code, _, errors) = run(&["check"], &project);
+    assert_eq!(code, Some(1));
+    for place in ["src/a/y", "src/b"] {
+        assert!(errors.contains(&format!("--> {place}\n")), "{errors}");
+    }
+    assert!(errors.contains("already") && errors.ends_with("\n2 errors\n"), "{errors}");
+    // The link is the mistake, and not the folder, whichever is found first.
+    fs::remove_dir(project.join("src/b")).unwrap();
+    fs::remove_dir(project.join("outside/first/y")).unwrap();
+    fs::create_dir(project.join("src/z")).unwrap();
+    fs::write(project.join("src/z/z.crust"), "").unwrap();
+    link("src/b", "src/z");
+    let (_, _, errors) = run(&["check"], &project);
+    assert!(errors.contains("--> src/b\n") && errors.ends_with("\n1 error\n"), "{errors}");
+}
+
 #[test]
 fn folders_without_a_project() {
     let empty = folder("projects_empty");
     let (code, _, errors) = run(&["check"], &empty);
     assert_eq!(code, Some(2));
     assert!(errors.starts_with("error: there is no `crust.toml` in `"), "{errors}");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_crust"));
+    let output = command.current_dir(&empty).args(["check", "crust.toml"]).output().unwrap();
+    assert_eq!(text(&output.stderr), "error: there is no `crust.toml` in the current folder\n");
+}
+
+/// Windows finds a file whatever its case, but other systems don't.
+#[test]
+fn the_case_of_names_counts() {
+    for (name, wrong, right) in [
+        ("main", "src/Main.crust", "src/main.crust"),
+        ("lib", "src/LIB.crust", "src/lib.crust"),
+        ("src", "Src/main.crust", "src/main.crust"),
+    ] {
+        let errors = errors(
+            &format!("case_{name}"),
+            &format!("// {wrong}\nfn main() {{ }}\n// crust.toml\nname = \"a\"\n"),
+        );
+        assert!(errors.contains("error[E0210]") && errors.ends_with("\n1 error\n"), "{errors}");
+        assert!(errors.contains(&format!("`{wrong}` must be called `{right}`")), "{errors}");
+    }
+    let errors = errors("case_ending", "// src/main.crust\nfn main() { }\n");
+    assert_eq!(errors, "");
+    let project = output_folder().join("projects_case_ending");
+    fs::write(project.join("src/other.CRUST"), "").unwrap();
+    let (code, _, errors) = run(&["check"], &project);
+    assert_eq!(code, Some(1));
+    assert!(errors.contains("error[E0209]") && errors.contains("`.crust`"), "{errors}");
+    fs::remove_file(project.join("src/other.CRUST")).unwrap();
+    assert_eq!(run(&["check"], &project.join("CRUST.TOML")).0, Some(0));
 }
 
 #[test]

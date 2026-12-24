@@ -93,7 +93,10 @@ fn compile(action: Action, mut args: impl Iterator<Item = OsString>) -> Result<C
         if given.is_some() && matches!(name, "--release" | "--assume-alias" | "--help") {
             return Err(format!("`{name}` takes no value"));
         }
-        let value = |what| given.or_else(|| args.next()).ok_or(format!("`{name}` needs {what}"));
+        let value = |what| {
+            let value = given.or_else(|| args.next()).filter(|value| !value.is_empty());
+            value.ok_or(format!("`{name}` needs {what}"))
+        };
         match name {
             "--release" => request.profile = Profile::Release,
             "--assume-alias" => request.assume_alias = true,
@@ -175,6 +178,7 @@ mod tests {
             ("build a.crust b.crust", "only one program can be given, but `b.crust` is another"),
             ("build a.crust --cpu", "`--cpu` needs the name of a processor"),
             ("build a.crust -o", "`-o` needs a path"),
+            ("build a.crust --cpu=", "`--cpu` needs the name of a processor"),
             ("check a.crust --dump=all", "unknown stage `all`; use ast, hir, mir, mir-graph or llvm-ir"),
             ("build a.crust --release=false", "`--release` takes no value"),
             ("run a.crust --assume-alias=no", "`--assume-alias` takes no value"),

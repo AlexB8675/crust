@@ -1,0 +1,22 @@
+exit code: 1
+
+output:
+
+errors:
+error[E0212]: the C function `put_char` doesn't exist
+ --> src/main.crust:4:8
+  |
+4 |     fn put_char(character: i32) -> i32;
+  |        ^^^^^^^^ no library has it
+  |
+  = help: check its name, or add its library to `link` in the `crust.toml`
+
+error[E0212]: the C function `GetSystemMetric` doesn't exist
+ --> src/screen.crust:3:8
+  |
+3 |     fn GetSystemMetric(index: i32) -> i32;
+  |        ^^^^^^^^^^^^^^^ no library has it
+  |
+  = help: check its name, or add its library to `link` in the `crust.toml`
+
+2 errors

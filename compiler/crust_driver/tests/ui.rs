@@ -57,8 +57,9 @@ fn every_code_is_tested() {
     assert!(missing.is_empty(), "nothing in tests/ui or tests/projects gives {missing:?}");
 }
 
-/// The codes of the errors in a program, which is written to `folder` first.
-fn codes(folder: &Path, source: &str) -> Vec<Code> {
+/// The codes of the errors in a program, which is written to `folder` first. Only a few need the linker, which takes
+/// longer than everything else.
+fn codes(folder: &Path, source: &str, is_linked: bool) -> Vec<Code> {
     let mut session = Session::default();
     let project = crust_driver::open(&mut session, Some(&common::write_files(folder, source)));
     let cpu = "x86-64".into();
@@ -67,7 +68,11 @@ fn codes(folder: &Path, source: &str) -> Vec<Code> {
     // Generating code finds the errors about `main` too, without needing the linker.
     let stage = crust_driver::Dump::LlvmIr;
     let _ = crust_syntax::with_deep_stack(|| {
-        project.and_then(|project| crust_driver::dump(&mut session, &project, &request, stage))
+        let project = project?;
+        if is_linked {
+            return crust_driver::build(&mut session, &project, &request).map(|_| ());
+        }
+        crust_driver::dump(&mut session, &project, &request, stage).map(|_| ())
     });
     std::mem::take(&mut session.diagnostics).into_sorted().iter().map(|error| error.code).collect()
 }
@@ -83,8 +88,9 @@ fn examples_on_the_error_pages_are_right() {
         assert_eq!(examples.len(), 2, "{name} needs a wrong example and a right one");
         // One page only hints at its example, which would be too long.
         let wrong = examples[0].replace("1 // ... and thousands more", &("1 + ".repeat(5_000) + "1"));
-        let wrong = codes(&folder.join(name).join("wrong"), &wrong);
-        let right = codes(&folder.join(name).join("right"), examples[1]);
+        let is_linked = *code == Code::E0212;
+        let wrong = codes(&folder.join(name).join("wrong"), &wrong, is_linked);
+        let right = codes(&folder.join(name).join("right"), examples[1], is_linked);
         // An example about something else may leave out `main`.
         let relevant = |found: Vec<Code>| -> Vec<Code> {
             found.into_iter().filter(|found| found == code || *found != Code::E0205).collect()

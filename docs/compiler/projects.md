@@ -27,7 +27,8 @@ module and no libraries. Without either, it is the project that the current fold
 | `libraries` | The folders of the libraries that can be used. |
 | `link` | C libraries. One with a `/` or a `\` is a file, the others are found by the linker. |
 
-All paths start at the folder of the `crust.toml` they are in. Mistakes in it, and in how projects fit together, are
+All paths start at the folder of the `crust.toml` they are in, where it really is, even if a link led there. Mistakes
+in it, and in how projects fit together, are
 E0210.
 
 - **A project is a program or a library**, which has `src/lib.crust` instead of `src/main.crust`. A library can only
@@ -47,14 +48,16 @@ E0210.
 - Files with other endings, folders without modules, and names that start with a `.` are left alone.
 - The name of a module must be a name in Crust. Upper and lower case count, also on Windows, where the file would be
   found either way: otherwise a program would stop working when somebody builds it on Linux.
-- Links to files and folders are followed. One that leads back to a folder it is in would never end, so it is an
-  error.
+- Links to files and folders are followed. But every folder is a part of a project only once: a link to another
+  folder in `src`, or a second link to the same one, is an error. Otherwise a few links could lead in a circle, or
+  give more modules than any computer can hold.
 
 All of these errors are E0209.
 
 ## Files
 
 `manifest.rs` reads a `crust.toml`, `libraries.rs` follows the lists of libraries, and `project.rs` finds the modules.
+At the end, `link.rs` starts the linker and explains its errors.
 
 ## Data structures
 
@@ -76,7 +79,9 @@ All of these errors are E0209.
   don't depend on the folder that `crust` was started in, and the panics of the finished program show them too.
   There is no relative path to another drive, so there it is `json/src/lib.crust`, with the name of the library.
 - Libraries are told apart by the real paths of their folders, after links and `..`. One that is reached in two ways
-  is loaded once.
+  is loaded once. Everything in a package is found from this real path.
+- A build never leaves a broken program behind, and never replaces a file that it needs. If it fails, the last program
+  that could be built is still there. Several builds of the same project can run at once.
 - If there is a mistake in a `crust.toml`, no module is read, since it isn't known what they can use.
 - A file that can't be read, or isn't UTF-8, is in the tree with the text before the problem, so that the error has a
   place. It isn't parsed. What it defines isn't known, so nothing complains about names from it, and all other files
@@ -87,12 +92,17 @@ All of these errors are E0209.
 
 - **Libraries** are found depth first. The way to the current one is kept in a list, and a library that is already
   on it closes a circle, which the error shows step by step.
-- **Modules:** `find_modules` walks through `src` once and drops folders without modules. `Loader` then reads the
-  files and builds the tree in the order of the names. The way to each folder keeps the real paths of all folders on
-  it, and a folder whose real path contains one of them leads back.
-- **Linking** gets each C library once, in the order of the projects that list them. The linker is started in the
-  temporary folder with the object file, because it also looks for libraries where it is started. If it can't find
-  one, the error shows the line in the `crust.toml`.
+- **Modules:** `Search` walks through `src` once and drops folders without modules. It keeps the real paths of all
+  folders so far, and reports one that comes up again. `Loader` then reads the files and builds the tree in the order
+  of the names.
+- **Linking** gets each C library once, in the order of the projects that list them. The linker gets its arguments
+  in a file, because a command line has too little room for hundreds of libraries. It is started in an empty folder,
+  since it also looks for libraries where it is started. The finished program is copied beside its place and then
+  takes the name of the old one in a single step.
+- **Errors of the linker** are found by their numbers, because the text depends on the language of Visual Studio, and
+  its letters on the code page of the system. If they are about a listed library, the error shows the line in the
+  `crust.toml` (E0210). If a C function doesn't exist, it shows the declaration (E0212). Everything else is printed as
+  it is.
 
 ## Example
 

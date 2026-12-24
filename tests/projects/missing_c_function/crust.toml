@@ -1,0 +1,2 @@
+name = "missing_c_function"
+link = ["user32.lib"]

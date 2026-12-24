@@ -1,7 +1,7 @@
 //! The stages in order, from a source file to a program.
 
 use std::any::Any;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use crust_codegen::{Input, Options, Profile, emit_ir, emit_object};
@@ -15,7 +15,7 @@ use crust_syntax::Token;
 use crust_syntax::ast::File;
 use crust_typeck::{Layouts, TypeId, Typed, Types};
 
-use crate::link::{LinkError, link};
+use crate::link::{LinkError, Parts, link};
 use crate::project::Project;
 
 /// How many errors and warnings are printed. Nobody reads more at once, and a broken file can have thousands.
@@ -212,15 +212,37 @@ pub fn build(
     generate(session, project, &checked, request, |input, options| emit_object(input, options, &object))?;
 
     let output = output_path(project, request)?;
-    match link(&object, &output, &project.linked) {
-        Ok(()) => Ok(output),
-        Err(LinkError::Library { listed, name, problem }) => {
-            let error = Diagnostic::error(Code::E0210, listed, format!("can't link with `{name}`"));
-            session.diagnostics.push(error.label(problem));
+    let functions = checked.program.fns.iter().filter(|function| function.is_extern);
+    let functions = functions.map(|function| (session.names.get(function.name.name), function.name.span));
+    let parts = Parts { object: &object, libraries: &project.linked, functions: functions.collect() };
+    match link(&parts, &temporary.0, output.file_name().unwrap_or_default()) {
+        Ok(program) => {
+            replace(&program, &output).map_err(|error| {
+                let output = display_path(&output);
+                tool(format!("can't replace `{output}`, it may still be running: {error}"))
+            })?;
+            Ok(output)
+        }
+        Err(LinkError::Program(errors)) => {
+            errors.into_iter().for_each(|error| session.diagnostics.push(error));
             Err(BuildError::Program)
         }
         Err(LinkError::Other(problem)) => Err(tool(problem)),
     }
+}
+
+/// Puts a finished file in its place, all at once. If something fails, the old one stays, and somebody who starts the
+/// program meanwhile gets a whole one.
+fn replace(new: &Path, output: &Path) -> io::Result<()> {
+    // Moving the file from another folder isn't enough. It would keep the rights of that folder, and it can't leave its
+    // drive.
+    let mut beside = output.as_os_str().to_owned();
+    beside.push(format!(".{}", std::process::id()));
+    let result = fs::copy(new, &beside).and_then(|_| fs::rename(&beside, output));
+    if result.is_err() {
+        _ = fs::remove_file(&beside);
+    }
+    result
 }
 
 /// An error that isn't in the program.
@@ -306,9 +328,18 @@ fn output_path(project: &Project, request: &BuildRequest) -> Result<PathBuf, Bui
         output.set_extension("exe");
     }
     if let Ok(found) = fs::canonicalize(&output) {
-        let is_found = |path: &PathBuf| fs::canonicalize(path).is_ok_and(|path| path == found);
-        if project.paths.iter().any(is_found) {
-            return Err(tool(format!("`{}` would replace the source file", display_path(&output))));
+        let is_found = |path: &Path| fs::canonicalize(path).is_ok_and(|path| path == found);
+        let shown = display_path(&output);
+        if found.is_dir() {
+            return Err(tool(format!("can't write the program, since `{shown}` is a folder")));
+        }
+        if project.paths.iter().any(|path| is_found(path)) {
+            return Err(tool(format!("`{shown}` would replace the source file")));
+        }
+        // Others are only names, which the linker finds elsewhere.
+        let mut files = project.linked.iter().map(|library| Path::new(&library.argument));
+        if files.any(|path| path.is_absolute() && is_found(path)) {
+            return Err(tool(format!("`{shown}` would replace a library that the program needs")));
         }
     }
     if let Some(folder) = output.parent() {

@@ -6,7 +6,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-use common::{crust, folder, text};
+use common::{crust, folder, side_by_side, text};
 
 const SUM: &str = include_str!("../../../tests/run/sum.crust");
 
@@ -130,7 +130,36 @@ fn missing_c_function() {
         "a.crust",
         "extern \"C\" { fn no_such_function(); }\nfn main() { no_such_function(); }",
     );
-    assert_fails(&["build", path(&file)], 2, &["linking failed", "no_such_function"]);
+    assert_fails(
+        &["build", path(&file)],
+        1,
+        &["error[E0212]", "`no_such_function`", "a.crust:1:17", "1 error"],
+    );
+}
+
+#[test]
+fn a_program_can_be_built_many_times_at_once() {
+    let file = source("at_once", "sum.crust", SUM);
+    let results = side_by_side(8, |_| crust(["build", path(&file)]));
+    for result in results {
+        assert_eq!(result.status.code(), Some(0), "{}", text(&result.stderr));
+    }
+    let folder = file.with_file_name("build").join("debug");
+    let files: Vec<_> = fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(files, ["sum.exe"], "nothing else is left there");
+    assert_eq!(Command::new(folder.join("sum.exe")).status().unwrap().code(), Some(42));
+}
+
+#[test]
+fn where_a_program_can_go() {
+    let file = source("targets", "sum.crust", SUM);
+    let folder = file.parent().unwrap();
+    // Windows has a limit of 260 letters for the paths of most programs, and the linker is one of them.
+    let long = folder.join("a".repeat(150)).join("b".repeat(150)).join("sum.exe");
+    assert_eq!(crust(["build", path(&file), "-o", path(&long)]).status.code(), Some(0));
+    assert!(fs::metadata(&long).unwrap().len() > 1_000);
+    fs::create_dir_all(folder.join("build/debug/sum.exe")).unwrap();
+    assert_fails(&["build", path(&file)], 2, &["sum.exe` is a folder"]);
 }
 
 #[test]

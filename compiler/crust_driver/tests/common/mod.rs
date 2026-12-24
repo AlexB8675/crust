@@ -72,6 +72,13 @@ pub fn write_files(folder: &Path, text: &str) -> PathBuf {
     if is_single { folder.join("example.crust") } else { folder.into() }
 }
 
+/// Makes a link to a folder. Unlike other links, a junction needs no special rights.
+pub fn junction(from: &Path, to: &Path) {
+    let [from, to] = [from, to].map(|path| path.to_str().unwrap().replace('/', "\\"));
+    let made = Command::new("cmd").args(["/c", "mklink", "/J", &from, &to]).output().unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+}
+
 pub fn text(bytes: &[u8]) -> String {
     String::from_utf8(bytes.to_vec()).unwrap().replace("\r\n", "\n")
 }
