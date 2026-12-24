@@ -33,70 +33,99 @@ command.
 ## One program through all stages
 
 ```crust
-fn max(a: i32, b: i32) -> i32 {
-    if a > b { a } else { b }
-}
+struct Size { width: i32, height: i32 }
 
-fn main() -> i32 { max(40, 2) }
-```
+enum Shape { Square(i32), Rectangle(Size) }
 
-`crust check max.crust --release --dump=ast` prints the syntax tree:
-
-```
-(fn max ((a i32) (b i32)) i32 (block (tail (if (> a b) (block (tail a)) (block (tail b))))))
-(fn main () i32 (block (tail (call max 40 2))))
-```
-
-`--dump=hir` shows names replaced by the variables and functions they stand for:
-
-```
-fn max(a: i32, b: i32) -> i32 {
-    if a > b {
-        a
-    } else {
-        b
+fn area(shape: *const Shape) -> i32 {
+    match *shape {
+        Shape::Square(side) => side * side,
+        Shape::Rectangle(size) => size.width * size.height,
     }
 }
 
 fn main() -> i32 {
-    max(40, 2)
+    let shape = Shape::Rectangle(Size { width: 6, height: 7 });
+    area(&shape)
 }
 ```
 
-`--dump=mir` shows the steps. The comparison and the jumps are now separate:
+`crust check area.crust --release --dump=ast` prints the syntax tree:
 
 ```
-fn max(_1: i32, _2: i32) -> i32 {
-    let _0: i32;  // return value
-    let _1: i32;  // a
-    let _2: i32;  // b
-    let _3: bool;
+(struct Size (width i32) (height i32))
+(enum Shape (Square (i32)) (Rectangle (Size)))
+(fn area ((shape *const Shape)) i32 (block (tail (match (deref shape) (arm (Shape::Square side) (* side side)) (arm (Shape::Rectangle size) (* (field size width) (field size height)))))))
+(fn main () i32 (block (let shape (call Shape::Rectangle (struct Size (width 6) (height 7)))) (tail (call area (address shape)))))
+```
+
+`--dump=hir` shows names replaced by the variables, types and functions they stand for:
+
+```
+struct Size { width: i32, height: i32 }
+enum Shape { Square(i32), Rectangle(Size) }
+
+fn area(shape: *const Shape) -> i32 {
+    match *shape {
+        Shape::Square(side) => side * side,
+        Shape::Rectangle(size) => size.width * size.height,
+    }
+}
+
+fn main() -> i32 {
+    let shape = Shape::Rectangle(Size { width: 6, height: 7 });
+    area(&shape)
+}
+```
+
+`--dump=mir` shows the steps. `match` has become a jump by the number of the variant, and every use of memory says
+how it gets there:
+
+```
+fn area(_1: *const Shape) -> i32 {
+    let _0: i32;           // return value
+    let _1: *const Shape;  // shape
+    let _2: i32;           // side
+    let _3: Size;          // size
+    let _4: u32;
 
     bb0: {
-        _3 = _1 > _2;
-        if _3 -> bb1 else bb2;
+        _4 = variant((*_1));
+        switch _4 { 0 -> bb3, 1 -> bb4, else bb1 };
     }
 
     bb1: {
-        _0 = _1;
-        goto -> bb3;
+        unreachable;
     }
 
     bb2: {
-        _0 = _2;
-        goto -> bb3;
+        return;
     }
 
     bb3: {
-        return;
+        _2 = ((*_1) as Square).0;
+        _0 = _2 * _2;
+        goto -> bb2;
+    }
+
+    bb4: {
+        _3 = ((*_1) as Rectangle).0;
+        _0 = _3.0 * _3.1;
+        goto -> bb2;
     }
 }
 
 fn main() -> i32 {
-    let _0: i32;  // return value
+    let _0: i32;    // return value
+    let _1: Shape;  // shape
+    let _2: *const Shape;
 
     bb0: {
-        _0 = max(40_i32, 2_i32) -> bb1;
+        (_1 as Rectangle).0.0 = 6_i32;
+        (_1 as Rectangle).0.1 = 7_i32;
+        variant(_1) = Rectangle;
+        _2 = &_1;
+        _0 = area(_2) -> bb1;
     }
 
     bb1: {
@@ -105,12 +134,12 @@ fn main() -> i32 {
 }
 ```
 
-`--dump=llvm-ir` shows the end result. LLVM has moved `max` into `main` and worked it out:
+`--dump=llvm-ir` shows the end result. LLVM has moved `area` into `main` and worked it out:
 
 ```llvm
 define noundef i32 @main() local_unnamed_addr #0 {
 start:
-  ret i32 40
+  ret i32 42
 }
 ```
 
@@ -133,10 +162,16 @@ cargo test --release -p crust_driver --test speed -- --ignored --nocapture
 | `tests/ui` | Programs with mistakes, and the exact text of their errors in `.stderr` files. |
 | `tests/run` | Programs that are run in both builds. Comments at the top say what must happen. |
 | `compiler/crust_driver/tests/commands.rs` | The `crust` command. |
-| `compiler/crust_driver/tests/robustness.rs` | 20,000 broken programs and 3,000 generated ones. None may crash the compiler. |
-| `compiler/crust_driver/tests/results.rs` | 960 random functions that are correct in Crust and in Rust. They must compute the same in both. |
+| `compiler/crust_driver/tests/robustness.rs` | 20,000 broken programs and 7,000 generated ones. None may crash the compiler. |
+| `compiler/crust_driver/tests/results.rs` | 960 random functions with numbers. They must compute the same in Crust and in Rust. |
+| `compiler/crust_driver/tests/data.rs` | The same for 720 functions with structs, enums, arrays, slices, pointers and `match`. |
+| `compiler/crust_driver/tests/constants.rs` | 2,000 random constants. The compiler must calculate the same as a program does. |
+| `compiler/crust_driver/tests/aliasing` | 1,000 random functions whose pointers overlap wherever `alias` allows it. No change may get lost. |
+| `compiler/crust_driver/tests/undefined.rs` | The examples on the pages about [undefined behaviour](../undefined/README.md). |
 
-The examples on the pages in `docs/compiler` and `docs/errors` are tested too.
+`tests/common` holds what these share. With the variable `CRUST_SEEDS`, `data.rs` and `aliasing` test more programs
+than usual: `CRUST_SEEDS=100`, for example. The examples on the pages in `docs/compiler` and `docs/errors` are
+tested too.
 
 Run them for the optimized compiler as well, with `cargo test --release`. It calls LLVM through C functions, and a
 mistake with a pointer there often shows only after optimization.

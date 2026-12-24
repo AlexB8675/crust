@@ -1,0 +1,57 @@
+//! Checks the examples on the pages about undefined behaviour in `docs/undefined`: the first one on each page has the
+//! mistake, which the compiler can't see, and the second one is right.
+
+mod common;
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use common::{build, folder, side_by_side};
+
+/// The names and texts of all pages, in order.
+fn pages() -> Vec<(String, String)> {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/undefined");
+    let files = fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path());
+    let name = |path: &Path| path.file_stem().unwrap().to_str().unwrap().to_string();
+    let mut pages: Vec<_> = files.map(|path| (name(&path), fs::read_to_string(&path).unwrap())).collect();
+    pages.sort();
+    pages
+}
+
+#[test]
+fn examples_on_the_pages_about_undefined_behaviour() {
+    let folder = folder("undefined");
+    let pages = pages();
+    assert_eq!(pages.len(), 10, "the list, and a page for each kind");
+    let problems = side_by_side(pages.len(), |index| {
+        let (name, page) = &pages[index];
+        if name == "README" {
+            let missing = pages.iter().filter(|(other, _)| !page.contains(&format!("({other}.md)")));
+            let missing = missing.filter(|(other, _)| other != name);
+            return missing.map(|(other, _)| format!("the list has no {other}")).collect();
+        }
+        let parts: Vec<_> = page.split("```").collect();
+        let is_example = |part: &&&str| part.starts_with("crust\n");
+        let examples: Vec<_> = parts.iter().filter(is_example).map(|part| &part["crust\n".len()..]).collect();
+        let [wrong, right] = examples[..] else { return vec![format!("{name} needs two examples")] };
+        // The text before the second example says what it returns.
+        let before =
+            parts[parts.iter().rposition(|part| part.starts_with("crust\n")).unwrap() - 1].replace('\n', " ");
+        let returns = before.rsplit_once("This returns ").expect(name).1;
+        let returns: String = returns.chars().take_while(char::is_ascii_digit).collect();
+
+        let mut problems = Vec::new();
+        for release in [false, true] {
+            build(&folder, &format!("{name}-wrong"), wrong, release);
+            let exe = build(&folder, name, right, release);
+            let code = Command::new(exe).status().unwrap().code();
+            if code != returns.parse().ok() {
+                problems.push(format!("{name}, release: {release}: returns {code:?}, not {returns}"));
+            }
+        }
+        problems
+    });
+    let problems = problems.concat();
+    assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+}

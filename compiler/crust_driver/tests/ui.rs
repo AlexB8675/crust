@@ -91,11 +91,22 @@ fn examples_on_the_error_pages_are_right() {
 }
 
 #[test]
+fn the_program_in_the_readme_runs() {
+    let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md");
+    let page = fs::read_to_string(page).unwrap();
+    let source = page.split_once("```crust\n").unwrap().1.split("```").next().unwrap();
+    let file = common::folder("readme").join("hmm.crust");
+    fs::write(&file, source).unwrap();
+    let output = common::crust(["run", file.to_str().unwrap()]);
+    assert_eq!((text(&output.stdout).as_str(), text(&output.stderr).as_str()), ("hmmmmm!", ""));
+}
+
+#[test]
 fn the_overview_shows_real_output() {
     let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/compiler/overview.md");
     let page = fs::read_to_string(page).unwrap();
     let source = page.split_once("```crust\n").unwrap().1.split("```").next().unwrap();
-    let file = common::folder("overview").join("max.crust");
+    let file = common::folder("overview").join("area.crust");
     fs::write(&file, source).unwrap();
     for stage in ["ast", "hir", "mir", "llvm-ir"] {
         let output = common::crust(["check", "--release", "--dump", stage, file.to_str().unwrap()]);

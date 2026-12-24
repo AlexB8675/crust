@@ -7,9 +7,8 @@ mod common;
 
 use std::fmt::Write;
 use std::path::Path;
-use std::process::Command;
 
-use common::{Random, crust, folder, text};
+use common::{Random, compare_with_rust, folder, side_by_side};
 
 const INTS: [&str; 8] = ["i32", "i8", "u8", "i16", "u16", "u32", "i64", "u64"];
 const FLOATS: [&str; 2] = ["f64", "f32"];
@@ -224,66 +223,20 @@ impl Writer {
 }
 
 /// Compiles one file of functions with both compilers. Returns how the results differ, if they do.
-fn compare(folder: &Path, seed: u64, release: bool) -> Option<String> {
+fn compare(folder: &Path, seed: u64, release: bool) -> Vec<String> {
     // A panic ends a debug program, so it only gets a few functions. Release programs run to the end.
     let count = if release { 160 } else { 20 };
     let functions: String =
         (0..count).map(|index| Writer::function(Random(seed * 1_000 + index), index as usize)).collect();
     let calls: String = (0..count).map(|index| format!("    test_{index}();\n")).collect();
     let same: String = INTS.iter().map(|ty| format!("fn same_{ty}(n: {ty}) -> {ty} {{ n }}\n")).collect();
-    let shared = format!("{HELPERS}{same}{functions}fn main() {{\n{calls}}}\n");
-    let declaration = "extern \"C\" { fn putchar(c: i32) -> i32; }";
-
-    let name = format!("{seed}{}", if release { "r" } else { "d" });
-    let path = |extension: &str| folder.join(format!("{name}{extension}")).to_str().unwrap().to_string();
-    std::fs::write(path(".crust"), format!("{declaration}\nfn put(c: i32) {{ putchar(c); }}\n{shared}"))
-        .unwrap();
-    let rust_put = "fn put(c: i32) { unsafe { putchar(c); } }";
-    std::fs::write(path(".rs"), format!("{declaration}\n{rust_put}\n{shared}")).unwrap();
-
-    let checks = if release { "overflow-checks=off" } else { "overflow-checks=on" };
-    let mut rustc = Command::new("rustc");
-    rustc.args(["--edition=2021", "--cap-lints=allow", "-C", checks, "-o", &path("-rust.exe"), &path(".rs")]);
-    let built = rustc.output().expect("`rustc` starts");
-    assert!(built.status.success(), "seed {name}, Rust: {}", text(&built.stderr));
-    let wanted = Command::new(path("-rust.exe")).output().unwrap();
-
-    let (source, exe) = (path(".crust"), path(".exe"));
-    let build = if release { "--release" } else { "--cpu=x86-64-v3" };
-    let found = crust(["run", &source, build, "-o", &exe]);
-    let same = found.status.code() == wanted.status.code() && found.stdout == wanted.stdout;
-    if same {
-        return None;
-    }
-    let (wanted_out, found_out) = (text(&wanted.stdout), text(&found.stdout));
-    let line = wanted_out.lines().zip(found_out.lines()).position(|(a, b)| a != b);
-    Some(format!(
-        "seed {name}: Rust {:?}, Crust {:?}, first different line {line:?}\n{}{}",
-        wanted.status.code(),
-        found.status.code(),
-        text(&wanted.stderr),
-        text(&found.stderr),
-    ))
+    let program = format!("{HELPERS}{same}{functions}fn run() {{\n{calls}}}\n");
+    compare_with_rust(folder, &seed.to_string(), &program, &program, &[release])
 }
 
 #[test]
 fn random_programs_compute_the_same_as_in_rust() {
     let folder = folder("results");
-    let seeds = std::sync::atomic::AtomicU64::new(0);
-    let work = || {
-        let mut problems = Vec::new();
-        loop {
-            let seed = seeds.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if seed >= 20 {
-                return problems;
-            }
-            problems.extend(compare(&folder, seed, seed.is_multiple_of(5)));
-        }
-    };
-    let threads = std::thread::available_parallelism().map_or(4, |count| count.get().min(8));
-    let problems: Vec<String> = std::thread::scope(|scope| {
-        let running: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
-        running.into_iter().flat_map(|thread| thread.join().unwrap()).collect()
-    });
+    let problems = side_by_side(20, |seed| compare(&folder, seed as u64, seed % 5 == 0)).concat();
     assert!(problems.is_empty(), "{} differ:\n{}", problems.len(), problems.join("\n"));
 }

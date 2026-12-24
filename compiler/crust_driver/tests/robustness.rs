@@ -10,15 +10,16 @@ use crust_codegen::Profile;
 use crust_driver::{BuildError, BuildRequest, Dump, Session, dump};
 use crust_syntax::with_deep_stack;
 
-use common::Random;
+use common::{Random, data, sources};
 
-const SUM: &str = include_str!("../../../tests/run/sum.crust");
 const TOKENS: &[&str] = &[
     "fn", "pub", "extern", "\"C\"", "let", "mut", "if", "else", "while", "break", "continue", "return",
     "true", "false", "as", "i32", "u8", "f64", "bool", "main", "a", "b", "0", "1", "300", "1.5", "2u8", "0x",
     "(", ")", "{", "}", "[", "]", ",", ";", ":", "->", "=", "+=", "<<=", "+", "-", "*", "/", "%", "&", "|",
     "^", "!", "~", "<<", ">>", "==", "!=", "<", "<=", "&&", "||", "\"", "/*", "*/", "//", "$", "ö", "\n",
-    ".", "#",
+    ".", "#", "struct", "enum", "impl", "match", "static", "const", "alias", "self", "Self", "*self",
+    "*const", "let", "::", "=>", "..", "..=", "_", "'a'", "'", "str", "&a", "*a", "[a]", "a[1..]", "[0; 2]",
+    "usize",
 ];
 
 fn random_text(random: &mut Random) -> String {
@@ -32,12 +33,12 @@ fn random_tokens(random: &mut Random) -> String {
     (0..length).map(|_| random.pick(TOKENS).to_string() + random.pick(&["", " ", " "])).collect()
 }
 
-/// The sample program with a few pieces removed, added or cut off.
-fn broken_sample(random: &mut Random) -> String {
-    let mut text = SUM.to_string();
+/// A correct program with a few pieces removed, added or cut off.
+fn broken_sample(random: &mut Random, samples: &[String]) -> String {
+    let mut text = samples[random.below(samples.len())].clone();
     for _ in 0..=random.below(5) {
-        let from = random.below(text.len() + 1);
-        let to = (from + random.below(12)).min(text.len());
+        let from = text.floor_char_boundary(random.below(text.len() + 1));
+        let to = text.floor_char_boundary(from + random.below(12)).max(from);
         match random.below(8) {
             0 => text.truncate(from),
             1..=3 => text.replace_range(from..to, ""),
@@ -47,10 +48,33 @@ fn broken_sample(random: &mut Random) -> String {
             }
             _ => text.insert_str(from, random.pick(TOKENS)),
         }
-        // The sample is ASCII, but one of the tokens isn't.
-        text = text.replace('ö', "$");
     }
     text
+}
+
+/// A program where a few words and symbols are exchanged for others from the same program. It often has no syntax
+/// errors, but everything else can be wrong with it.
+fn mixed_up(random: &mut Random, text: &str) -> String {
+    let is_name = |c: char| c.is_alphanumeric() || c == '_';
+    let mut pieces: Vec<&str> = Vec::new();
+    let mut start = 0;
+    for (at, c) in text.char_indices().skip(1) {
+        let before = text[..at].chars().next_back().unwrap();
+        if !(is_name(before) && is_name(c)) {
+            pieces.push(&text[start..at]);
+            start = at;
+        }
+    }
+    pieces.push(&text[start..]);
+    let places: Vec<_> = (0..pieces.len()).filter(|at| !pieces[*at].trim().is_empty()).collect();
+    for _ in 0..1 + random.below(3) {
+        let [to, from] = [0, 1].map(|_| places[random.below(places.len())]);
+        // A name takes the place of a name, and a symbol that of a symbol.
+        if pieces[to].starts_with(is_name) == pieces[from].starts_with(is_name) {
+            pieces[to] = pieces[from];
+        }
+    }
+    pieces.concat()
 }
 
 /// Writes programs that are nearly always correct, so that they reach the later stages.
@@ -188,11 +212,28 @@ fn compile_many(count: u64, profile: Profile, generate: impl Fn(&mut Random, u64
 
 #[test]
 fn random_input_never_panics() {
-    compile_many(20_000, Profile::Debug, |random, seed| match seed % 3 {
+    let samples: Vec<_> = sources("run").iter().map(|path| std::fs::read_to_string(path).unwrap()).collect();
+    compile_many(20_000, Profile::Debug, |random, seed| match seed % 4 {
         0 => random_text(random),
         1 => random_tokens(random),
-        _ => broken_sample(random),
+        2 => broken_sample(random, &samples),
+        _ => {
+            let sample = random.below(samples.len());
+            mixed_up(random, &samples[sample])
+        }
     });
+}
+
+#[test]
+fn random_data_never_panics() {
+    for profile in [Profile::Debug, Profile::Release] {
+        let correct = compile_many(2_000, profile, |random, seed| {
+            let [program, _] = data::program(Random(seed), 2);
+            let program = format!("fn put(c: i32) {{ }}\n{program}\nfn main() {{ run(); }}\n");
+            if seed % 4 == 0 { program } else { mixed_up(random, &program) }
+        });
+        assert!((500..1_500).contains(&correct), "{correct} programs have no errors");
+    }
 }
 
 #[test]

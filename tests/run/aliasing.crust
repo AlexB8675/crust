@@ -20,7 +20,8 @@ struct Button {
     is_on: bool,
 }
 
-static mut PRESSED: *Button = 0 as *Button;
+static mut NO_BUTTON: Button = Button { clicks: 0, is_on: false };
+static mut PRESSED: *Button = &NO_BUTTON;
 
 fn callback() {
     PRESSED.clicks += 10;
@@ -58,12 +59,14 @@ fn connect(a: *Node, b: *alias Node) -> i32 {
     a.value + b.value
 }
 
+static mut NO_NODE: Node = Node { value: 0, next: &NO_NODE, before: &NO_NODE };
+
 fn connections() {
-    let null = 0 as *Node;
-    let mut n = Node { value: 0, next: null, before: null };
+    let none = &NO_NODE;
+    let mut n = Node { value: 0, next: none, before: none };
     check(connect(&n, &n) == 4, 10);
     check(n.next == &n && n.before == &n && n.next.before.value == 2, 11);
-    let mut m = Node { value: 0, next: null, before: null };
+    let mut m = Node { value: 0, next: none, before: none };
     check(connect(&n, &m) == 3 && n.next == &m && m.before == &n, 12);
 }
 
@@ -343,8 +346,10 @@ fn optional(p: *i32, m: alias Maybe) -> i32 {
     *p
 }
 
+static mut NO_ITEM: Item = Item { value: 0, next: &NO_ITEM };
+
 fn types() {
-    let mut item = Item { value: 0, next: 0 as *Item };
+    let mut item = Item { value: 0, next: &NO_ITEM };
     check(link(&item, &item) == 2 && item.next == &item, 90);
     let mut x = 0;
     check(optional(&x, Maybe::Some(&x)) == 2 && optional(&x, Maybe::None) == 1, 91);

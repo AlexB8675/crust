@@ -2,6 +2,8 @@
 
 #![allow(dead_code)]
 
+pub mod data;
+
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -91,4 +93,53 @@ pub fn build(folder: &Path, name: &str, source: &str, release: bool) -> PathBuf 
     let built = crust(args);
     assert!(built.status.success(), "{}", text(&built.stderr));
     exe
+}
+
+/// Compiles the same program in both languages and runs it, in Crust once for each profile (`true` stands for release).
+/// Neither text has a `main` or the function `put`, which prints a character: they start with `run`.
+/// Returns how the results differ.
+pub fn compare_with_rust(
+    folder: &Path,
+    name: &str,
+    in_crust: &str,
+    in_rust: &str,
+    releases: &[bool],
+) -> Vec<String> {
+    let declaration = "extern \"C\" { fn putchar(c: i32) -> i32; }";
+    let in_crust =
+        format!("{declaration}\nfn put(c: i32) {{ putchar(c); }}\n{in_crust}fn main() {{ run(); }}\n");
+    let in_rust = format!(
+        "{declaration}\nfn put(c: i32) {{ unsafe {{ putchar(c); }} }}\n{in_rust}#[allow(unused_unsafe)]\n\
+         fn main() {{ unsafe {{ run(); }} }}\n"
+    );
+    // Calculations that overflow end a debug program, and wrap in a release program.
+    let wanted = |release: bool| {
+        let checks = if release { "overflow-checks=off" } else { "overflow-checks=on" };
+        let (path, exe) =
+            (folder.join(format!("{name}.rs")), folder.join(format!("{name}-rust{release}.exe")));
+        fs::write(&path, &in_rust).unwrap();
+        let mut rustc = Command::new("rustc");
+        rustc.args(["--edition=2021", "--cap-lints=allow", "-C", checks, "-o"]).args([&exe, &path]);
+        let built = rustc.output().expect("`rustc` starts");
+        assert!(built.status.success(), "{name}, Rust: {}", text(&built.stderr));
+        Command::new(&exe).output().unwrap()
+    };
+    let compare = |release: &bool| {
+        let wanted = wanted(*release);
+        let exe = build(folder, name, &in_crust, *release);
+        let found = Command::new(&exe).output().unwrap();
+        if found.status.code() == wanted.status.code() && found.stdout == wanted.stdout {
+            return None;
+        }
+        let (wanted_out, found_out) = (text(&wanted.stdout), text(&found.stdout));
+        let line = wanted_out.lines().zip(found_out.lines()).position(|(a, b)| a != b);
+        Some(format!(
+            "{name}, release: {release}: Rust {:?}, Crust {:?}, first different line {line:?}\n{}{}",
+            wanted.status.code(),
+            found.status.code(),
+            text(&wanted.stderr),
+            text(&found.stderr),
+        ))
+    };
+    releases.iter().filter_map(compare).collect()
 }

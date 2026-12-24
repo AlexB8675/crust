@@ -9,20 +9,31 @@ use crust_codegen::Profile;
 use crust_driver::{Session, check};
 use crust_syntax::with_deep_stack;
 
-/// A correct program with this many lines, in functions of ten lines that call each other.
+/// A correct program with this many lines, in groups of twenty that use the group before: a struct with a method, an
+/// enum, and a function with arrays, `match` and calculations.
 fn program(lines: usize) -> String {
     let mut source = String::from("fn work_0(count: i32, scale: f64) -> i32 { count }\n");
-    for index in 1..lines / 10 {
+    for index in 1..lines / 20 {
         let previous = index - 1;
         write!(
             source,
-            "fn work_{index}(count: i32, scale: f64) -> i32 {{
+            "struct Point_{index} {{ x: i32, y: i32, scale: f64, all: [i32; 4] }}
+enum Shape_{index} {{ Empty, Circle(f64), Points {{ first: Point_{index}, count: i32 }} }}
+impl Point_{index} {{
+    fn sum(*const self, by: i32) -> i32 {{ self.x * by + self.y + self.all[(by & 3) as usize] }}
+}}
+fn work_{index}(count: i32, scale: f64) -> i32 {{
     let mut total = count * 3 + {index};
-    let limit: i32;
-    if scale > 1.5 && total != 0 {{ limit = 10; }} else {{ limit = (scale * 2.0) as i32; }}
+    let mut point = Point_{index} {{ x: count, y: total, scale, all: [1, 2, count, 4] }};
+    let shape = if scale > 1.5 {{ Shape_{index}::Circle(scale) }} else {{ Shape_{index}::Points {{ first: point, count }} }};
     let mut i = 0;
-    while i < limit {{
-        total += work_{previous}(i, scale / 2.0) % 7; i += 1;
+    while i < 10 && total != 0 {{
+        point.all[(i & 3) as usize] += work_{previous}(i, scale / 2.0) % 7; i += 1;
+    }}
+    match shape {{
+        Shape_{index}::Circle(radius) if radius > 2.0 => total += radius as i32,
+        Shape_{index}::Points {{ first, count: 1..=9 }} => total += first.sum(2),
+        _ => total -= point.sum(i),
     }}
     total
 }}

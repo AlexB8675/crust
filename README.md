@@ -3,23 +3,45 @@
 Crust is a low-level language between C and Rust. It has Rust's syntax and modern features, and C's freedom:
 there is no borrow checker and there are no lifetimes. Programs are compiled to fast machine code with LLVM.
 
-This is an early version. It has functions, numbers, `bool`, `if`, `while`, and calls to C. The full language
-is described in the [design](docs/superpowers/specs/2026-12-22-crust-design.md).
+This is an early version. It has functions, structs, enums, `match`, methods, arrays, slices, text, pointers,
+constants, global variables, and calls to C. Modules, generics, destructors and a standard library are still
+missing. The full language is described in the [design](docs/superpowers/specs/2026-12-22-crust-design.md).
 
 ```crust
 extern "C" {
     fn putchar(c: i32) -> i32;
 }
 
-fn main() -> i32 {
-    let mut letter = 97;
-    while letter <= 122 {
-        putchar(letter);
-        letter += 1;
+enum Step { Letter(char), Repeat { letter: char, times: i32 } }
+
+impl Step {
+    fn print(*const self) {
+        match *self {
+            Step::Letter(letter) => { putchar(letter as i32); }
+            Step::Repeat { letter, times } => {
+                let mut left = times;
+                while left > 0 {
+                    putchar(letter as i32);
+                    left -= 1;
+                }
+            }
+        }
     }
-    0
+}
+
+fn main() {
+    let steps = [Step::Letter('h'), Step::Repeat { letter: 'm', times: 5 }, Step::Letter('!')];
+    let mut i = 0;
+    while i < steps.len() {
+        steps[i].print();
+        i += 1;
+    }
 }
 ```
+
+Pointers are as free as in C, with one rule: a function can rely on its pointers leading to different memory, unless
+they are marked with `alias`. This and the few other ways to go wrong are explained in [Undefined
+behaviour](docs/undefined/README.md).
 
 ## Requirements
 
@@ -31,10 +53,10 @@ fn main() -> i32 {
 
 ## Using it
 
-Save the program above as `alphabet.crust`, and run it from this folder:
+Save the program above as `hmm.crust`, and run it from this folder:
 
 ```
-cargo run --release -p crust_driver -- run alphabet.crust
+cargo run --release -p crust_driver -- run hmm.crust
 ```
 
 This builds `crust` itself as `target/release/crust.exe`, which has these commands:
