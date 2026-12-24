@@ -2,6 +2,7 @@
 //!
 //! See `docs/compiler/codegen.md`.
 
+mod aliasing;
 mod calls;
 mod constants;
 mod function;
@@ -14,11 +15,12 @@ mod tests;
 use std::fmt;
 use std::path::Path;
 
-use crust_mir::{self as mir, GlobalId};
+use crust_mir::{self as mir, BlockId, GlobalId, Summaries, TerminatorKind};
 use crust_resolve::FnId;
 use crust_source::{IdVec, Interner, SourceMap};
 use crust_typeck::{Layouts, TypeId, Types};
 
+use aliasing::Rule;
 use constants::Globals;
 use llvm::Session;
 pub use llvm::llvm_version;
@@ -38,6 +40,8 @@ pub enum Profile {
 pub struct Options {
     pub profile: Profile,
     pub cpu: String,
+    /// Whether every pointer parameter counts as one with an `alias`.
+    pub assume_alias: bool,
 }
 
 /// A program that has passed every check.
@@ -85,15 +89,24 @@ pub fn emit_ir(input: &Input, options: &Options) -> Result<String, CodegenError>
 
 fn generate(input: &Input, options: &Options) -> Result<Session, CodegenError> {
     let session = Session::new(options)?;
+    let rule = |id: &FnId| Rule::of(&input.program.fns[*id], input, options.assume_alias);
     let mut functions: IdVec<FnId, _> = input.program.fns.iter().map(|_| None).collect();
     for id in input.functions {
-        functions[*id] = Some(calls::declare(&session, input, &input.program.fns[*id]));
+        let function = &input.program.fns[*id];
+        let declared = calls::declare(&session, input, function, rule(id));
+        if options.profile == Profile::Release && is_tiny(function) {
+            session.always_inline(declared);
+        }
+        functions[*id] = Some(declared);
     }
+    let needs_scopes = |id: &&FnId| rule(id) == Rule::Scopes;
+    let with_scopes: Vec<_> = input.functions.iter().filter(needs_scopes).copied().collect();
+    let summaries = Summaries::compute(input.program, input.types, input.layouts, &with_scopes);
     let globals = constants::define(&session, input);
     let mut module = Module { session: &session, input, functions, globals, runtime: Runtime::default() };
     for id in input.functions {
         if let Some(body) = &input.program.fns[*id].body {
-            function::define(&mut module, *id, body);
+            function::define(&mut module, *id, body, needs_scopes(&id).then_some(&summaries));
         }
     }
     module.runtime.define(&session);
@@ -103,6 +116,16 @@ fn generate(input: &Input, options: &Options) -> Result<Session, CodegenError> {
     session.verify()?;
     session.optimize(options.profile)?;
     Ok(session)
+}
+
+/// Whether a function does so little that calling it can only be slower than doing the same in its place.
+///
+/// LLVM would find that out itself, but not before it has changed how such a function gets its arguments. That loses
+/// what a call says about the aliasing rule.
+fn is_tiny(function: &mir::Function) -> bool {
+    const MAX_STATEMENTS: usize = 10;
+    let Some(start) = function.body.as_ref().map(|body| &body.blocks[BlockId::ENTRY]) else { return false };
+    matches!(start.terminator.kind, TerminatorKind::Return) && start.statements.len() <= MAX_STATEMENTS
 }
 
 /// What the functions of a program share while they are generated.

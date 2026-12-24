@@ -9,11 +9,74 @@ use crust_source::{Ident, Span, Symbol};
 /// Whether this token can start a type.
 pub(super) fn starts_type(kind: TokenKind) -> bool {
     use TokenKind::*;
-    // `&` doesn't, but it gets a better error than a missing type.
-    matches!(kind, Ident(_) | SelfType | LeftParen | LeftBracket | Star | And | AndAnd)
+    // `&` and `alias` don't, but they get a better error than a missing type.
+    matches!(kind, Ident(_) | SelfType | LeftParen | LeftBracket | Star | And | AndAnd | Alias)
 }
 
 impl Parser<'_> {
+    /// Reads the type of a parameter, and finds the `alias` in it.
+    pub(super) fn param_type(&mut self) -> (TypeExpr, Option<Span>) {
+        let is_first = self.at(TokenKind::Alias);
+        let alias = self.find_alias();
+        let ty = self.ty();
+        if let Some(alias) = alias
+            && is_first
+            && matches!(ty, TypeExpr::Pointer { .. } | TypeExpr::Slice { .. })
+        {
+            self.misplaced_alias(alias, "write it after the `*`, as in `*alias T`");
+            return (ty, None);
+        }
+        (ty, alias)
+    }
+
+    /// Finds the `alias` that belongs to the parameter whose type starts here: the one behind the first `*`, or the one
+    /// in front of a type without a `*`. It isn't reported when it is read.
+    pub(super) fn find_alias(&mut self) -> Option<Span> {
+        let mut at = self.position;
+        if matches!(self.peek().kind, TokenKind::Star | TokenKind::And) {
+            at += 1;
+            at += usize::from(matches!(self.tokens[at].kind, TokenKind::Const | TokenKind::Mut));
+        }
+        let found = self.tokens[at];
+        self.param_alias = (found.kind == TokenKind::Alias).then_some(at);
+        self.param_alias.map(|_| found.span)
+    }
+
+    /// Skips an `alias`, if there is one. Reports it unless it belongs to the parameter being read.
+    pub(super) fn skip_alias(&mut self) {
+        let mut is_reported = false;
+        while self.at(TokenKind::Alias) {
+            if self.param_alias != Some(self.position) && !std::mem::replace(&mut is_reported, true) {
+                let help = "only the type of a parameter can have it, as in `p: *alias T`";
+                self.misplaced_alias(self.peek().span, help);
+            }
+            self.advance();
+        }
+    }
+
+    /// Reports an `alias` without a meaning. What is around it isn't broken.
+    pub(super) fn misplaced_alias(&mut self, at: Span, help: &str) {
+        self.out.push(Diagnostic::error(Code::E0106, at, "`alias` has no meaning here").help(help));
+    }
+
+    /// Reads what can stand between a `*` and `what` it points to. Returns whether that can be changed.
+    pub(super) fn after_star(&mut self, what: &str) -> bool {
+        let mutable = !self.eat(TokenKind::Const);
+        if self.at(TokenKind::Mut) {
+            let help = "write `*T`; a pointer can change what it points to unless it is `*const T`";
+            self.unexpected_with_help(what, Some(help));
+            self.advance();
+        }
+        self.skip_alias();
+        if self.at(TokenKind::Const) {
+            let help = if mutable { "write `*const alias T`" } else { "write `const` once" };
+            self.unexpected_with_help(what, Some(help));
+            self.advance();
+            return false;
+        }
+        mutable
+    }
+
     pub(super) fn ty(&mut self) -> TypeExpr {
         if self.depth >= MAX_DEPTH {
             return self.type_too_deep();
@@ -26,6 +89,7 @@ impl Parser<'_> {
 
     /// Reads a type. Those inside it go through `ty`, which counts how deep they are.
     fn type_inside(&mut self) -> TypeExpr {
+        self.skip_alias();
         let start = self.position;
         let token = self.advance();
         match token.kind {
@@ -43,12 +107,7 @@ impl Parser<'_> {
                 }
             }
             TokenKind::Star => {
-                let mutable = !self.eat(TokenKind::Const);
-                if self.at(TokenKind::Mut) {
-                    let help = "write `*T`; a pointer can change what it points to unless it is `*const T`";
-                    self.unexpected_with_help("a type", Some(help));
-                    self.advance();
-                }
+                let mutable = self.after_star("a type");
                 self.pointer_to(mutable, token.span)
             }
             TokenKind::LeftBracket => {
@@ -66,6 +125,7 @@ impl Parser<'_> {
                 // The rest of the program is checked as if a pointer had been written.
                 self.advance();
                 let mutable = self.eat(TokenKind::Mut);
+                self.skip_alias();
                 let pointer = self.pointer_to(mutable, token.span);
                 let span = pointer.span();
                 match kind {
@@ -134,7 +194,12 @@ impl Parser<'_> {
         self.error_here(diagnostic);
         while matches!(
             self.peek().kind,
-            TokenKind::Star | TokenKind::Const | TokenKind::And | TokenKind::AndAnd | TokenKind::Mut
+            TokenKind::Star
+                | TokenKind::Const
+                | TokenKind::And
+                | TokenKind::AndAnd
+                | TokenKind::Mut
+                | TokenKind::Alias
         ) {
             self.advance();
         }

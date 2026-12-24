@@ -74,7 +74,7 @@ impl Adts {
                 AdtItem::Struct(item) => {
                     let fields = lowered.fields((id, 0), &item.fields, types);
                     let variants = vec![Variant { name: item.name, shape: item.shape, fields }];
-                    Adt { kind: AdtKind::Struct, name: item.name, variants }
+                    Adt { kind: AdtKind::Struct, is_alias: item.is_alias, name: item.name, variants }
                 }
                 AdtItem::Enum(item) => {
                     let mut variants = Vec::with_capacity(item.variants.len());
@@ -84,7 +84,7 @@ impl Adts {
                         let fields = lowered.fields((id, index), &variant.fields, types);
                         variants.push(Variant { name: variant.name, shape: variant.shape, fields });
                     }
-                    Adt { kind: AdtKind::Enum, name: item.name, variants }
+                    Adt { kind: AdtKind::Enum, is_alias: false, name: item.name, variants }
                 }
             };
             lowered.all.push(adt);

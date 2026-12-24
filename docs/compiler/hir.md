@@ -14,6 +14,7 @@ basic forms. It is still a tree and still close to the source, which suits type 
 | `Length`, `LengthId` | The length of an array: a number that is written out, or the number of a `Body` in `Program::lengths` that calculates it. |
 | `Adt`, `Variant`, `Field` | A struct or an enum. A struct has one variant, which has the fields. |
 | `Function` | Name, the type it belongs to, parameters, return type and body. `extern` functions have no body. `self` is an ordinary first parameter. |
+| `Param` | Name and type of a parameter, and where its `alias` is, if it has one. |
 | `Body` | The variables and expressions of one function or one constant value, each in its own array. |
 | `Expr`, `ExprId` | An expression, and its index in the body. Expressions refer to each other by id. |
 | `Pattern` | What a value is compared with, and the variables it defines. Variants and fields are numbers already. |
@@ -39,7 +40,7 @@ Statements are expressions too: a `let` is `ExprKind::Let` with a pattern, and a
 | `P { x }` | `P { x: x }` |
 | `V::Number(1.5)`, `V::Null` | `Construct`, with the number of the variant too |
 | `Self` | the type of the `impl` block |
-| `*const self` | a parameter called `self` with the type `*const Self` |
+| `*const self`, `*alias self` | a parameter called `self` with the type `*const Self`, or `*Self` and an `alias` |
 | `&a[1..3]` | `Slice`, with the array and both ends. A missing end stays missing. |
 | `[0; 1000]`, `[0; N * 2]` | `Repeat`, with its `Length` |
 

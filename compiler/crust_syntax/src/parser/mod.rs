@@ -46,6 +46,7 @@ pub fn parse(tokens: &[Token], names: &Interner, out: &mut Diagnostics) -> File 
         height: 0,
         in_condition: false,
         misplaced: Vec::new(),
+        param_alias: None,
         recovery: Recovery::default(),
     };
     let items = parser.items();
@@ -67,6 +68,8 @@ struct Parser<'a> {
     in_condition: bool,
     /// The constants that were found inside functions, which has been reported.
     misplaced: Vec<Item>,
+    /// The index of the `alias` that belongs to the parameter being read.
+    param_alias: Option<usize>,
     recovery: Recovery,
 }
 

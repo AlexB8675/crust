@@ -47,7 +47,7 @@ pub fn verify(program: &Program) -> Result<(), String> {
         if function.has_receiver && function.params.is_empty() {
             return Err(in_function("has no parameter for `self`".into()));
         }
-        let params = function.params.iter().map(|(_, ty)| ty);
+        let params = function.params.iter().map(|param| &param.ty);
         for ty in params.chain(&function.ret) {
             type_exists(program, *ty).map_err(in_function)?;
         }

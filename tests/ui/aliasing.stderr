@@ -1,0 +1,91 @@
+error[E0317]: two arguments of `swap` lead to the same memory
+  --> aliasing.crust:29:14
+   |
+29 |     swap(&x, &x);
+   |          -- first passed here
+   |              ^^ passed again here
+   |
+   = help: if this is meant, write `b: *alias i32`
+
+error[E0317]: two arguments of `swap` lead to the same memory
+  --> aliasing.crust:30:18
+   |
+30 |     swap(&COUNT, &COUNT);
+   |          ------ first passed here
+   |                  ^^^^^^ passed again here
+   |
+   = help: if this is meant, write `b: *alias i32`
+
+error[E0317]: two arguments of `swap` lead to the same memory
+  --> aliasing.crust:31:21
+   |
+31 |     swap(&v.all[1], &v.all[1]);
+   |          --------- first passed here
+   |                     ^^^^^^^^^ passed again here
+   |
+   = help: if this is meant, write `b: *alias i32`
+
+error[E0317]: two arguments of `add` lead to the same memory
+  --> aliasing.crust:32:12
+   |
+32 |     add(p, p);
+   |         - first passed here
+   |            ^ passed again here
+   |
+   = help: if this is meant, write `by: *const alias V`
+
+error[E0317]: two arguments of `copy` lead to the same memory
+  --> aliasing.crust:33:18
+   |
+33 |     copy(&v.all, &v.all[..]);
+   |          ------ first passed here
+   |                  ^^^^^^^^^^ passed again here
+   |
+   = help: if this is meant, write `from: *const alias [i32]`
+
+error[E0317]: two arguments of `V::absorb` lead to the same memory
+  --> aliasing.crust:34:14
+   |
+34 |     v.absorb(&v);
+   |     - first passed here
+   |              ^^ passed again here
+   |
+   = help: if this is meant, write `other: *const alias V`
+
+error[E0317]: two arguments of `V::grow` lead to overlapping memory
+  --> aliasing.crust:36:12
+   |
+36 |     v.grow(&v.x);
+   |     - first passed here
+   |            ^^^^ this is a part of it
+   |
+   = help: if this is meant, write `by: *const alias i32`
+
+error[E0317]: two arguments of `V::grow` lead to overlapping memory
+  --> aliasing.crust:37:12
+   |
+37 |     p.grow(&p.all[2]);
+   |     - first passed here
+   |            ^^^^^^^^^ this is a part of it
+   |
+   = help: if this is meant, write `by: *const alias i32`
+
+warning[W0002]: an argument of `V::grow` may lead into another one
+  --> aliasing.crust:40:12
+   |
+40 |     v.grow(v.at);
+   |     - it may lead back into this
+   |            ^^^^ this pointer comes out of the other argument
+   |
+   = help: if it can, write `by: *const alias i32`
+
+warning[W0002]: an argument of `V::absorb` may lead into another one
+  --> aliasing.crust:41:14
+   |
+41 |     p.absorb(p.next);
+   |     - it may lead back into this
+   |              ^^^^^^ this pointer comes out of the other argument
+   |
+   = help: if it can, write `other: *const alias V`
+
+8 errors, 2 warnings

@@ -129,6 +129,7 @@ impl Verifier<'_> {
         ensure(params == signature.params.len() && self.body.slots.len() > params, || {
             format!("has {params} parameter slots for {} parameters", signature.params.len())
         })?;
+        ensure(signature.alias.len() == params, || "doesn't say which parameters have an `alias`".into())?;
         let expected = std::iter::once(&signature.ret).chain(&signature.params);
         for ((slot, decl), ty) in self.body.slots.iter_enumerated().zip(expected) {
             ensure(decl.ty == *ty, || format!("_{} doesn't have the type in the signature", slot.index()))?;

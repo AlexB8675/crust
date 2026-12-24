@@ -24,7 +24,8 @@ expressions, patterns, types and recovery.
 | `ast::Pattern` | What a `let`, an arm of a `match` or an `if let` compares a value with, and the variables it defines. |
 | `ast::Arm` | One line of a `match`: a pattern, maybe an `if` with a condition, and an expression. |
 | `ast::Path` | A name, with the type in front if there is one, as in `Point::new`. |
-| `ast::Receiver` | The `self`, `*self` or `*const self` at the start of a method's parameters. |
+| `ast::Receiver` | The `self`, `*self` or `*const self` at the start of a method's parameters, and its `alias` if it has one. |
+| `ast::Param` | A name and a type. An `alias` in the type is stored here instead, since it says something about the parameter. |
 | `NodeId` | A number for every expression, pattern and parameter, unique in its file. Name resolution uses it as a key. |
 
 ## Invariants

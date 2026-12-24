@@ -46,6 +46,8 @@ pub enum Dump {
 pub struct BuildRequest {
     pub profile: Profile,
     pub cpu: String,
+    /// Whether the aliasing rule is switched off.
+    pub assume_alias: bool,
     /// `None` puts the program in a `build` folder beside the source file.
     pub output: Option<PathBuf>,
 }
@@ -198,7 +200,8 @@ fn generate<T>(
     let (names, sources) = (&session.names, &session.sources);
     let (functions, globals) = (&functions, &globals);
     let input = Input { program, functions, globals, types, layouts, names, sources };
-    emit(&input, &Options { profile: request.profile, cpu: request.cpu.clone() }).map_err(tool)
+    let BuildRequest { profile, assume_alias, .. } = *request;
+    emit(&input, &Options { profile, cpu: request.cpu.clone(), assume_alias }).map_err(tool)
 }
 
 /// Only programs need a `main`, so this isn't part of `check`.

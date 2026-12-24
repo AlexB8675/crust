@@ -4,7 +4,8 @@
 
 use crust_hir::{BinaryOp, UnaryOp};
 use crust_mir::{
-    BlockId, Body, Operand, PanicMessage, Rvalue, Slot, Statement, StatementKind, Terminator, TerminatorKind,
+    BlockId, Body, Operand, PanicMessage, Rvalue, Slot, Statement, StatementKind, Summaries, Terminator,
+    TerminatorKind,
 };
 use crust_resolve::FnId;
 use crust_source::{Id, IdVec, Span};
@@ -12,13 +13,15 @@ use crust_typeck::{Layout, Type, TypeId, ValueKind};
 use llvm_sys::{LLVMIntPredicate, LLVMOpcode, LLVMRealPredicate};
 
 use crate::Module;
+use crate::aliasing::Scopes;
 use crate::constants::c_text;
 use crate::llvm::{Block, Function, Session, Value};
 use crate::memory::{Loaded, allocate, scalar_type};
 use crate::runtime::RuntimeFunction;
 
-/// Writes the body of a function that has been declared.
-pub fn define(module: &mut Module, id: FnId, body: &Body) {
+/// Writes the body of a function that has been declared. If it needs scopes for the aliasing rule, `summaries` has all
+/// functions that it calls.
+pub fn define(module: &mut Module, id: FnId, body: &Body, summaries: Option<&Summaries>) {
     let (session, function) = (module.session, module.function(id));
     let start = session.block(function, "start");
     let names = (0..body.blocks.len()).map(|index| format!("bb{index}"));
@@ -38,7 +41,8 @@ pub fn define(module: &mut Module, id: FnId, body: &Body) {
         has_memory.then(|| allocate(session, layout))
     });
     let slots = slots.collect();
-    let mut generator = FunctionGenerator { module, session, function, body, slots, start, blocks };
+    let scopes = summaries.map(|summaries| Scopes::declare(session, module.input, id, summaries));
+    let mut generator = FunctionGenerator { module, session, function, body, slots, start, blocks, scopes };
     generator.receive();
     session.jump(generator.blocks[BlockId::ENTRY]);
 
@@ -78,6 +82,8 @@ pub struct FunctionGenerator<'a, 'm> {
     /// The first block, which reserves the memory.
     pub start: Block,
     blocks: IdVec<BlockId, Block>,
+    /// For functions where some parameters have an `alias`, and others don't.
+    pub scopes: Option<Scopes<'a>>,
 }
 
 impl FunctionGenerator<'_, '_> {

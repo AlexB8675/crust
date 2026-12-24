@@ -21,6 +21,8 @@ Commands:
 Options for build, run and check:
   --release       Optimize the program, and let integers wrap instead of panic
   --cpu NAME      Build for x86-64, x86-64-v2, x86-64-v3 (default), x86-64-v4 or native
+  --assume-alias  Switch the aliasing rule off, as if every parameter had an `alias`.
+                  If that makes a wrong result disappear, an `alias` is missing
   --dump STAGE    Print what the compiler made of the program, and stop:
                   ast, hir, mir, mir-graph or llvm-ir
   -o PATH         Where to put the program (default: build/debug or build/release,
@@ -75,7 +77,8 @@ fn explain(code: Option<OsString>) -> Result<Command, String> {
 fn compile(action: Action, mut args: impl Iterator<Item = OsString>) -> Result<Command, String> {
     let mut file = None;
     let mut dump = None;
-    let mut request = BuildRequest { profile: Profile::Debug, cpu: DEFAULT_CPU.into(), output: None };
+    let mut request =
+        BuildRequest { profile: Profile::Debug, cpu: DEFAULT_CPU.into(), assume_alias: false, output: None };
     while let Some(arg) = args.next() {
         // A path may contain anything, but options are plain text: `--name`, `--name value` or `--name=value`.
         let text = arg.to_str().unwrap_or_default();
@@ -86,6 +89,7 @@ fn compile(action: Action, mut args: impl Iterator<Item = OsString>) -> Result<C
         let value = |what| given.or_else(|| args.next()).ok_or(format!("`{name}` needs {what}"));
         match name {
             "--release" => request.profile = Profile::Release,
+            "--assume-alias" => request.assume_alias = true,
             "--cpu" => request.cpu = value("the name of a processor")?.display().to_string(),
             "--dump" => dump = Some(stage(&value("a stage")?)?),
             "-o" => request.output = Some(value("a path")?.into()),
@@ -145,7 +149,8 @@ mod tests {
         let compile = compiled("run a=b.crust");
         assert_eq!((compile.action, compile.file), (Action::Run, "a=b.crust".into()));
         assert_eq!((compile.request.profile, compile.request.output), (Profile::Debug, None));
-        assert_eq!(compile.request.cpu, "x86-64-v3");
+        assert_eq!((compile.request.cpu.as_str(), compile.request.assume_alias), ("x86-64-v3", false));
+        assert!(compiled("run a.crust --assume-alias").request.assume_alias);
         assert_eq!(compiled("check --dump mir-graph a.crust").dump, Some(Dump::MirGraph));
     }
 

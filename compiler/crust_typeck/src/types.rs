@@ -60,6 +60,8 @@ pub enum Type {
 #[derive(Clone, Debug)]
 pub struct Adt {
     pub kind: AdtKind,
+    /// Whether it is an `alias struct`.
+    pub is_alias: bool,
     pub name: Ident,
     /// A struct has exactly one.
     pub variants: Vec<Variant>,

@@ -86,6 +86,15 @@ impl Diagnostics {
         self.error_count > 0
     }
 
+    /// Whether there is an error for a part of `span`.
+    pub fn has_error_in(&self, span: Span) -> bool {
+        self.all.iter().any(|found| {
+            let at = found.primary.span;
+            let is_inside = at.file == span.file && span.start <= at.start && at.end <= span.end;
+            is_inside && found.code.severity() == Severity::Error
+        })
+    }
+
     /// Everything in source order, whichever stage found it.
     pub fn into_sorted(mut self) -> Vec<Diagnostic> {
         self.all.sort_by_key(|d| (d.primary.span.file, d.primary.span.start, d.code));
@@ -109,6 +118,7 @@ mod tests {
         all.push(Diagnostic::error(Code::E0200, at(4), "b"));
         all.push(Diagnostic::error(Code::E0100, at(4), "a"));
         assert_eq!((all.has_errors(), all.error_count()), (true, 3));
+        assert!(all.has_error_in(at(9)) && !all.has_error_in(at(12)) && !all.has_error_in(at(8)));
         let order: Vec<_> = all.into_sorted().into_iter().map(|d| d.message).collect();
         assert_eq!(order, ["a", "b", "c", "d"]);
     }

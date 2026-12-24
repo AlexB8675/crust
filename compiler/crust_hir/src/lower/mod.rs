@@ -99,11 +99,13 @@ impl<'p> Lowerer<'_, 'p> {
         let mut params = Vec::with_capacity(function.params.len() + 1);
         if let Some(receiver) = function.receiver {
             let name = Ident { name: Symbol::SELF_VALUE, span: receiver.span };
-            params.push((name, self.receiver_type(receiver, owner)));
+            let ty = self.receiver_type(receiver, owner);
+            params.push(Param { name, ty, alias: receiver.alias });
             self.local(receiver.id, Local { name, mutable: false });
         }
         for param in &function.params {
-            params.push((param.name, self.types.ty(&param.ty)));
+            let ty = self.types.ty(&param.ty);
+            params.push(Param { name: param.name, ty, alias: param.alias });
             self.local(param.id, Local { name: param.name, mutable: false });
         }
         let ret = function.ret.as_ref().map(|ty| self.types.ty(ty));

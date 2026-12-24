@@ -13,6 +13,7 @@ use std::sync::Once;
 
 use llvm_sys::analysis::*;
 use llvm_sys::core::*;
+use llvm_sys::debuginfo::{LLVMMetadataReplaceAllUsesWith, LLVMTemporaryMDNode};
 use llvm_sys::error::*;
 use llvm_sys::prelude::*;
 use llvm_sys::target::*;
@@ -46,6 +47,17 @@ pub struct Function {
     value: LLVMValueRef,
     ty: LLVMTypeRef,
 }
+
+/// A name for the memory that a function uses through one of its parameters.
+#[derive(Clone, Copy)]
+pub struct Scope(LLVMMetadataRef);
+
+/// All scopes of a function are in one domain. LLVM only compares scopes from the same one.
+#[derive(Clone, Copy)]
+pub struct ScopeDomain(LLVMMetadataRef);
+
+#[derive(Clone, Copy)]
+pub struct ScopeList(LLVMMetadataRef);
 
 /// What memory that lives as long as the program is for.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -340,6 +352,11 @@ impl Session {
         self.add_common_attributes(function);
     }
 
+    /// Puts the code of a function wherever it is called, before other optimizations.
+    pub fn always_inline(&self, function: Function) {
+        self.add_attribute(function, AttributePlace::Function, "alwaysinline", 0);
+    }
+
     /// Adds what is true for every generated function: it never unwinds, and Windows can still walk the stack.
     pub fn add_common_attributes(&self, function: Function) {
         self.add_attribute(function, AttributePlace::Function, "nounwind", 0);
@@ -455,9 +472,10 @@ impl Session {
         Value(unsafe { LLVMBuildLoad2(self.builder, ty.0, from.0, NO_NAME) })
     }
 
-    pub fn store(&self, value: Value, to: Value) {
+    /// Writes a value to memory, and returns the instruction that does it.
+    pub fn store(&self, value: Value, to: Value) -> Value {
         // SAFETY: both values belong to this session.
-        unsafe { LLVMBuildStore(self.builder, value.0, to.0) };
+        Value(unsafe { LLVMBuildStore(self.builder, value.0, to.0) })
     }
 
     /// Tells LLVM that memory from `allocate` is needed from here on, so that others can share its place before.
@@ -470,25 +488,26 @@ impl Session {
         self.call(self.intrinsic("llvm.lifetime.end", &[self.pointer_type()]), &[memory]);
     }
 
-    /// Copies `size` bytes to other memory with the same alignment. The two places must not overlap.
-    pub fn copy(&self, from: Value, to: Value, size: u64, align: u64) {
+    /// Copies `size` bytes to other memory with the same alignment. The two places must not overlap. Returns the
+    /// instruction.
+    pub fn copy(&self, from: Value, to: Value, size: u64, align: u64) -> Value {
         let (size, align) = (self.int(self.int_type(64), size.into(), false), align as u32);
         // SAFETY: all values belong to this session, and `align` is a power of two.
-        unsafe { LLVMBuildMemCpy(self.builder, to.0, align, from.0, align, size.0) };
+        Value(unsafe { LLVMBuildMemCpy(self.builder, to.0, align, from.0, align, size.0) })
     }
 
     /// Like `copy`, but the two places may overlap.
-    pub fn copy_overlapping(&self, from: Value, to: Value, size: u64, align: u64) {
+    pub fn copy_overlapping(&self, from: Value, to: Value, size: u64, align: u64) -> Value {
         let (size, align) = (self.int(self.int_type(64), size.into(), false), align as u32);
         // SAFETY: all values belong to this session, and `align` is a power of two.
-        unsafe { LLVMBuildMemMove(self.builder, to.0, align, from.0, align, size.0) };
+        Value(unsafe { LLVMBuildMemMove(self.builder, to.0, align, from.0, align, size.0) })
     }
 
-    /// Sets `size` bytes to the same value.
-    pub fn fill(&self, memory: Value, byte: Value, size: u64, align: u64) {
+    /// Sets `size` bytes to the same value. Returns the instruction.
+    pub fn fill(&self, memory: Value, byte: Value, size: u64, align: u64) -> Value {
         let size = self.int(self.int_type(64), size.into(), false);
         // SAFETY: all values belong to this session, and `align` is a power of two.
-        unsafe { LLVMBuildMemSet(self.builder, memory.0, byte.0, size.0, align as u32) };
+        Value(unsafe { LLVMBuildMemSet(self.builder, memory.0, byte.0, size.0, align as u32) })
     }
 
     /// Moves a pointer by `count` values of `size` bytes. `exists` promises that it doesn't leave the memory it
@@ -577,6 +596,62 @@ impl Session {
     pub fn not(&self, value: Value) -> Value {
         // SAFETY: the value belongs to this session.
         Value(unsafe { LLVMBuildNot(self.builder, value.0, NO_NAME) })
+    }
+
+    // Scopes. The labels are for people who read the IR.
+
+    pub fn new_scope_domain(&self, label: &str) -> ScopeDomain {
+        ScopeDomain(self.distinct_node(&[self.label(label)]))
+    }
+
+    pub fn new_scope(&self, domain: ScopeDomain, label: &str) -> Scope {
+        Scope(self.distinct_node(&[domain.0, self.label(label)]))
+    }
+
+    /// Says that a scope starts here. When LLVM copies this code, the copies get scopes of their own.
+    pub fn declare_scope(&self, scope: Scope) {
+        let list = self.scope_list(&[scope]).0;
+        // SAFETY: the context is alive, and the list belongs to it.
+        let list = Value(unsafe { LLVMMetadataAsValue(self.context, list) });
+        self.call(self.intrinsic("llvm.experimental.noalias.scope.decl", &[]), &[list]);
+    }
+
+    pub fn scope_list(&self, scopes: &[Scope]) -> ScopeList {
+        ScopeList(self.node(&scopes.iter().map(|scope| scope.0).collect::<Vec<_>>()))
+    }
+
+    /// Says that an instruction only uses memory of the first scopes, and none of the second ones.
+    pub fn set_scopes(&self, instruction: Value, uses: Option<ScopeList>, avoids: Option<ScopeList>) {
+        for (name, list) in [("alias.scope", uses), ("noalias", avoids)] {
+            let Some(ScopeList(list)) = list else { continue };
+            // SAFETY: the instruction and the list belong to this session, and LLVM only reads the name.
+            unsafe {
+                let kind = LLVMGetMDKindIDInContext(self.context, name.as_ptr().cast(), name.len() as u32);
+                LLVMSetMetadata(instruction.0, kind, LLVMMetadataAsValue(self.context, list));
+            }
+        }
+    }
+
+    fn label(&self, text: &str) -> LLVMMetadataRef {
+        // SAFETY: the context is alive, and LLVM copies the text.
+        unsafe { LLVMMDStringInContext2(self.context, text.as_ptr().cast(), text.len()) }
+    }
+
+    fn node(&self, parts: &[LLVMMetadataRef]) -> LLVMMetadataRef {
+        // SAFETY: the context is alive, all parts belong to it, and LLVM only reads the list.
+        unsafe { LLVMMDNodeInContext2(self.context, parts.as_ptr().cast_mut(), parts.len()) }
+    }
+
+    /// A node that is only equal to itself. Nodes with equal parts are the same one, so this has itself as its first
+    /// part.
+    fn distinct_node(&self, parts: &[LLVMMetadataRef]) -> LLVMMetadataRef {
+        // SAFETY: the context is alive. The second function replaces the temporary node everywhere and frees it.
+        unsafe {
+            let temporary = LLVMTemporaryMDNode(self.context, ptr::null_mut(), 0);
+            let node = self.node(&[&[temporary], parts].concat());
+            LLVMMetadataReplaceAllUsesWith(temporary, node);
+            node
+        }
     }
 
     // The finished module

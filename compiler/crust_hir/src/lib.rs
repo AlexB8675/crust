@@ -11,5 +11,5 @@ mod verify;
 
 pub use hir::*;
 pub use lower::lower;
-pub use print::print_hir;
+pub use print::{print_hir, with_alias};
 pub use verify::verify;

@@ -1,5 +1,6 @@
 //! Functions, structs, enums, constants, global variables, and the blocks that functions can be in.
 
+use crust_source::Span;
 use rustc_hash::FxHashSet;
 
 use super::Parser;
@@ -26,7 +27,7 @@ impl Parser<'_> {
             let start = self.peek().span;
             let item = match self.after_pub() {
                 TokenKind::Fn => self.function(Container::File).map(Item::Fn),
-                TokenKind::Struct => self.structure().map(Item::Struct),
+                TokenKind::Struct | TokenKind::Alias => self.structure().map(Item::Struct),
                 TokenKind::Enum => self.enumeration().map(Item::Enum),
                 TokenKind::Extern => self.extern_block().map(Item::Extern),
                 TokenKind::Impl => self.impl_block().map(Item::Impl),
@@ -219,7 +220,11 @@ impl Parser<'_> {
     fn structure(&mut self) -> Option<StructItem> {
         let start = self.peek().span;
         let is_pub = self.eat(TokenKind::Pub);
-        self.expect(TokenKind::Struct);
+        let is_alias = self.eat(TokenKind::Alias);
+        if !self.eat(TokenKind::Struct) {
+            self.unexpected_with_help("`struct`", Some("`alias` only works for structs and parameters"));
+            return None;
+        }
         let name = self.name("a struct name")?;
         let errors_before = self.recovery.count;
         let (shape, fields) = self.fields(false);
@@ -227,7 +232,8 @@ impl Parser<'_> {
             self.end_statement();
         }
         let is_broken = self.recovery.count > errors_before;
-        Some(StructItem { is_pub, name, shape, fields, is_broken, span: self.span_from(start) })
+        let span = self.span_from(start);
+        Some(StructItem { is_pub, is_alias, name, shape, fields, is_broken, span })
     }
 
     /// Reads the fields of a struct or of a variant in an enum, if there are any.
@@ -325,9 +331,11 @@ impl Parser<'_> {
         let params = if self.expect(TokenKind::LeftParen) {
             let first = self.position;
             let read = |parser: &mut Self| {
-                let Some(kind) = parser.at_receiver() else { return parser.param() };
+                if !parser.at_receiver() {
+                    return parser.param();
+                }
                 let is_first = parser.position == first;
-                let found = parser.receiver(kind, container, is_first);
+                let found = parser.receiver(container, is_first);
                 receiver = receiver.or(found);
                 None
             };
@@ -391,34 +399,31 @@ impl Parser<'_> {
         None
     }
 
-    /// The kind of `self` that is next, if there is one, and the number of its tokens. `&self` is one too, so
-    /// that it can be explained.
-    fn at_receiver(&self) -> Option<(ReceiverKind, usize)> {
+    /// Whether a `self` is next, with whatever can stand in front of it. `&self` is one too, so that it can be
+    /// explained.
+    fn at_receiver(&self) -> bool {
         use TokenKind::*;
-        let mut kinds = self.tokens[self.position..].iter().map(|token| token.kind);
-        let next = [kinds.next(), kinds.next(), kinds.next(), kinds.next()];
-        let (kind, length) = match next {
-            [Some(SelfValue), ..] => (ReceiverKind::Value, 1),
-            [Some(Star | And), Some(SelfValue), ..] => (ReceiverKind::Pointer { mutable: true }, 2),
-            [Some(Star), Some(Const), Some(SelfValue), ..] => (ReceiverKind::Pointer { mutable: false }, 3),
-            [Some(And), Some(Mut), Some(SelfValue), ..] => (ReceiverKind::Pointer { mutable: true }, 3),
-            _ => return None,
-        };
+        let mut kinds = self.tokens[self.position..].iter().map(|token| token.kind).peekable();
+        match kinds.next_if(|kind| matches!(kind, Star | And)) {
+            Some(_) => while kinds.next_if(|kind| matches!(kind, Const | Mut | Alias)).is_some() {},
+            None => _ = kinds.next_if_eq(&Alias),
+        }
         // With a type after it, this is a parameter with a name that doesn't work.
-        let has_type = self.tokens.get(self.position + length).is_some_and(|token| token.kind == Colon);
-        (!has_type).then_some((kind, length))
+        kinds.next() == Some(SelfValue) && kinds.next() != Some(Colon)
     }
 
     /// Reads a `self` found by `at_receiver`, and reports one that can't be here.
-    fn receiver(
-        &mut self,
-        (kind, length): (ReceiverKind, usize),
-        container: Container,
-        is_first: bool,
-    ) -> Option<Receiver> {
+    fn receiver(&mut self, container: Container, is_first: bool) -> Option<Receiver> {
         let start = self.peek();
-        self.position += length;
+        let can_be_here = container == Container::Impl && is_first && start.kind != TokenKind::And;
+        let found = can_be_here.then(|| self.receiver_kind());
+        while !self.eat(TokenKind::SelfValue) {
+            self.advance();
+        }
         let span = self.span_from(start.span);
+        if let Some((kind, alias)) = found {
+            return Some(Receiver { id: self.node(), kind, alias, span });
+        }
         let (message, help) = match container {
             Container::File => (
                 "only a function in an `impl` block can have a `self`",
@@ -428,14 +433,26 @@ impl Parser<'_> {
             Container::Impl if !is_first => {
                 ("`self` must be the first parameter", "write it before the other parameters")
             }
-            Container::Impl if start.kind == TokenKind::And => (
+            Container::Impl => (
                 "Crust has pointers instead of references",
                 "write `*self` to change the value, or `*const self` to only read it",
             ),
-            Container::Impl => return Some(Receiver { id: self.node(), kind, span }),
         };
         self.report(span, message, help);
         None
+    }
+
+    /// Reads what stands in front of a `self`, and finds the `alias` in it.
+    fn receiver_kind(&mut self) -> (ReceiverKind, Option<Span>) {
+        let alias = self.find_alias();
+        if self.eat(TokenKind::Star) {
+            let mutable = self.after_star("`self`");
+            return (ReceiverKind::Pointer { mutable }, alias);
+        }
+        if let Some(alias) = alias {
+            self.misplaced_alias(alias, "write `*alias self` to get a pointer to the value");
+        }
+        (ReceiverKind::Value, None)
     }
 
     /// Reads a parameter, or returns `None` when its name is a keyword.
@@ -450,8 +467,8 @@ impl Parser<'_> {
             self.advance();
         }
         self.expect(TokenKind::Colon);
-        let ty = self.ty();
-        name.map(|name| Param { id, name, ty })
+        let (ty, alias) = self.param_type();
+        name.map(|name| Param { id, name, ty, alias })
     }
 
     /// Reads items separated by commas, up to the partner of the bracket at `open`.

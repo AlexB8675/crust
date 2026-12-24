@@ -8,6 +8,7 @@ use crust_syntax::{lex, parse};
 
 use crate::{Typed, check};
 
+mod aliasing;
 mod constants;
 
 struct Checked {

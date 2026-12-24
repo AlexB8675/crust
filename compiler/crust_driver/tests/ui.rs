@@ -58,7 +58,9 @@ fn every_code_is_tested() {
 fn codes(source: &str) -> Vec<Code> {
     let mut session = Session::default();
     let file = session.sources.add("example.crust".into(), source.into());
-    let request = crust_driver::BuildRequest { profile: Profile::Debug, cpu: "x86-64".into(), output: None };
+    let cpu = "x86-64".into();
+    let request =
+        crust_driver::BuildRequest { profile: Profile::Debug, cpu, assume_alias: false, output: None };
     // Generating code finds the errors about `main` too, without needing the linker.
     let stage = crust_driver::Dump::LlvmIr;
     let _ = crust_syntax::with_deep_stack(|| crust_driver::dump(&mut session, file, &request, stage));

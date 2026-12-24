@@ -8,6 +8,8 @@ use crust_typeck::{Layouts, Types};
 use crate::Profile::{Debug, Release};
 use crate::*;
 
+mod aliasing;
+
 const SUM: &str = include_str!("../../../tests/run/sum.crust");
 
 struct Compiled {
@@ -53,7 +55,7 @@ fn compile(source: &str, profile: Profile) -> Compiled {
 }
 
 fn options(profile: Profile) -> Options {
-    Options { profile, cpu: DEFAULT_CPU.into() }
+    Options { profile, cpu: DEFAULT_CPU.into(), assume_alias: false }
 }
 
 fn ir(source: &str, profile: Profile) -> String {
@@ -119,11 +121,11 @@ fn an_object_that_cannot_be_written_is_an_error() {
 
 #[test]
 fn an_unknown_cpu_is_an_error() {
-    let options = Options { profile: Release, cpu: "pentagon".into() };
-    let error = emit_ir(&compile(SUM, Release).input(), &options).unwrap_err();
+    let given = Options { cpu: "pentagon".into(), ..options(Release) };
+    let error = emit_ir(&compile(SUM, Release).input(), &given).unwrap_err();
     assert_contains(&error.to_string(), &["pentagon", "x86-64-v3", "native"]);
-    let options = Options { profile: Release, cpu: "native".into() };
-    assert!(emit_ir(&compile(SUM, Release).input(), &options).is_ok());
+    let given = Options { cpu: "native".into(), ..options(Release) };
+    assert!(emit_ir(&compile(SUM, Release).input(), &given).is_ok());
 }
 
 #[test]
@@ -242,12 +244,12 @@ fn attributes_promise_only_what_the_language_does() {
     assert_contains(
         &text,
         &[
-            "define internal noundef nonnull ptr @crust.f(ptr noundef nonnull %0, ptr noundef nonnull %1, i64 noundef %2, float noundef %3)",
+            "define internal noundef nonnull ptr @crust.f(ptr noalias noundef nonnull %0, ptr noalias noundef nonnull %1, i64 noundef %2, float noundef %3)",
             "declare ptr @get()",
         ],
     );
     for source in [source.as_str(), SUM] {
-        for word in ["dereferenceable", "readonly", "noalias", "invariant"] {
+        for word in ["dereferenceable", "readonly", "invariant"] {
             assert!(!ir(source, Debug).contains(word), "{word}");
         }
     }
@@ -257,7 +259,7 @@ fn attributes_promise_only_what_the_language_does() {
 fn a_const_pointer_does_not_keep_memory_from_changing() {
     // `*p` is read again after the write through `q`, which can be the same pointer.
     let source = format!(
-        "{GET} fn f(p: *const i32, q: *i32) -> i32 {{ let a = *p; *q = 5; a + *p }}
+        "{GET} fn f(p: *const i32, q: *alias i32) -> i32 {{ let a = *p; *q = 5; a + *p }}
         fn main() -> i32 {{ let p = get(); f(p, get()) }}"
     );
     let ir = ir(&source, Release);
@@ -413,7 +415,7 @@ fn only_memory_that_is_used_must_exist() {
     );
     let debug = ir(&source, Debug);
     let body = |name: &str| {
-        let start = debug.find(&format!("@crust.{name}(ptr noundef nonnull %0)")).unwrap();
+        let start = debug.find(&format!("@crust.{name}(ptr noalias noundef nonnull %0)")).unwrap();
         debug[start..].split('}').next().unwrap()
     };
     assert_contains(body("address"), &["getelementptr i8, ptr %3, i64 8"]);
@@ -422,8 +424,9 @@ fn only_memory_that_is_used_must_exist() {
 
 #[test]
 fn copies_through_pointers_may_overlap() {
-    let source =
-        format!("{V} fn f(p: *V, q: *V) {{ *p = *q; }} fn main() {{ let mut v = V::all(1.0); f(&v, &v); }}");
+    let source = format!(
+        "{V} fn f(p: *V, q: *alias V) {{ *p = *q; }} fn main() {{ let mut v = V::all(1.0); f(&v, &v); }}"
+    );
     assert_contains(&ir(&source, Debug), &["call void @llvm.memmove.p0.p0.i64(ptr align 8"]);
 }
 
@@ -468,8 +471,8 @@ fn slices_are_two_values() {
     assert_contains(
         &ir(&source, Debug),
         &[
-            "define internal noundef i32 @crust.total(ptr noundef nonnull %0, i64 noundef %1)",
-            "define internal noundef { ptr, i64 } @crust.half(ptr noundef nonnull %0, i64 noundef %1)",
+            "define internal noundef i32 @crust.total(ptr noalias noundef nonnull %0, i64 noundef %1)",
+            "define internal noundef { ptr, i64 } @crust.half(ptr noalias noundef nonnull %0, i64 noundef %1)",
             "alloca [4000 x i8], align 4",
         ],
     );
@@ -634,9 +637,9 @@ fn null_is_the_empty_variant() {
     let ir = ir(&source, Debug);
     let none = function(&ir, "none");
     assert_contains(none, &["store ptr null, ptr", "internal noundef ptr"]);
-    assert_contains(function(&ir, "some"), &["internal noundef ptr", "(ptr noundef nonnull"]);
+    assert_contains(function(&ir, "some"), &["internal noundef ptr", "(ptr noalias noundef nonnull"]);
     assert!(!function(&ir, "some").contains("null,"));
-    assert_contains(function(&ir, "get"), &["(ptr noundef %", "icmp "]);
+    assert_contains(function(&ir, "get"), &["(ptr noalias noundef %", "icmp "]);
 }
 
 #[test]
@@ -652,7 +655,7 @@ fn a_value_that_may_be_missing_is_not_promised() {
     );
     let ir = ir(&source, Debug);
     let first_line = |name: &str| function(&ir, name).lines().next().unwrap().to_string();
-    assert_contains(&first_line("text"), &["internal { ptr, i64 } @", "(ptr noundef %0, i64 %1)"]);
+    assert_contains(&first_line("text"), &["internal { ptr, i64 } @", "(ptr noalias noundef %0, i64 %1)"]);
     assert_contains(&first_line("both"), &["internal { ptr, ptr } @", "(ptr noundef %0, ptr %1)"]);
     assert_contains(&first_line("s"), &["internal { ptr, ptr } @", "(ptr %0, ptr noundef %1)"]);
     assert_contains(

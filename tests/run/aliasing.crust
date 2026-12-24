@@ -1,0 +1,364 @@
+// exit: 0
+
+// Memory that is used through several pointers, with `alias` where the aliasing rule needs it. In a release build, a
+// missing `alias` gives a wrong result for most of these. Each check that fails gives another exit code.
+
+extern "C" {
+    fn exit(code: i32);
+}
+
+fn check(holds: bool, code: i32) {
+    if !holds {
+        exit(code);
+    }
+}
+
+// A call that changes the object it was started from, as a callback would
+
+struct Button {
+    clicks: i32,
+    is_on: bool,
+}
+
+static mut PRESSED: *Button = 0 as *Button;
+
+fn callback() {
+    PRESSED.clicks += 10;
+    PRESSED.is_on = !PRESSED.is_on;
+}
+
+impl Button {
+    fn fire(*alias self) -> i32 {
+        self.clicks = 1;
+        callback();
+        if self.is_on { self.clicks } else { -1 }
+    }
+}
+
+fn callbacks() {
+    let mut button = Button { clicks: 0, is_on: false };
+    PRESSED = &button;
+    check(button.fire() == 11, 1);
+    check(button.clicks == 11 && button.is_on, 2);
+}
+
+// The same object twice
+
+struct Node {
+    value: i32,
+    next: *Node,
+    before: *Node,
+}
+
+fn connect(a: *Node, b: *alias Node) -> i32 {
+    a.value = 1;
+    b.value = 2;
+    a.next = b;
+    b.before = a;
+    a.value + b.value
+}
+
+fn connections() {
+    let null = 0 as *Node;
+    let mut n = Node { value: 0, next: null, before: null };
+    check(connect(&n, &n) == 4, 10);
+    check(n.next == &n && n.before == &n && n.next.before.value == 2, 11);
+    let mut m = Node { value: 0, next: null, before: null };
+    check(connect(&n, &m) == 3 && n.next == &m && m.before == &n, 12);
+}
+
+// A pointer into the object's own data
+
+struct Circle {
+    radius: f64,
+    id: i32,
+}
+
+struct Canvas {
+    items: *[Circle],
+    selected: *Circle,
+    changes: i32,
+}
+
+impl Circle {
+    fn radius(*const self) -> f64 {
+        self.radius
+    }
+}
+
+impl Canvas {
+    fn len(*const self) -> usize {
+        self.items.len()
+    }
+
+    fn grow_all(*self, by: *const alias Circle) {
+        let mut i = 0;
+        while i < self.len() {
+            self.items[i].radius += by.radius();
+            self.changes += 1;
+            i += 1;
+        }
+    }
+}
+
+fn canvases() {
+    let mut circles = [Circle { radius: 1.0, id: 0 }; 9];
+    let mut canvas = Canvas { items: &circles, selected: &circles[1], changes: 0 };
+    canvas.grow_all(canvas.selected);
+    // The first one grows by 1, and all after the selected one by its new size.
+    check(circles[0].radius == 2.0 && circles[1].radius == 2.0, 20);
+    let mut i = 2;
+    while i < circles.len() {
+        check(circles[i].radius == 3.0, 21);
+        i += 1;
+    }
+    check(canvas.changes == 9, 22);
+}
+
+// A pointer to a global variable that is also used directly
+
+static mut TOTAL: i32 = 5;
+
+fn add_to(target: *alias i32, times: i32) -> i32 {
+    let mut i = 0;
+    while i < times {
+        *target += 1;
+        TOTAL *= 2;
+        i += 1;
+    }
+    *target
+}
+
+fn globals() {
+    check(add_to(&TOTAL, 3) == 54, 30);
+    let mut other = 0;
+    check(add_to(&other, 3) == 3 && TOTAL == 432, 31);
+}
+
+// Copies within an array, where one round reads what an earlier one has written
+
+fn copy(to: *[i32], from: *const alias [i32]) {
+    let mut i = 0;
+    while i < from.len() {
+        to[i] = from[i];
+        i += 1;
+    }
+}
+
+fn sum_into(sum: *alias i32, values: *const [i32]) {
+    let mut i = 0;
+    while i < values.len() {
+        *sum += values[i];
+        i += 1;
+    }
+}
+
+fn arrays() {
+    let mut a = [0; 40];
+    a[0] = 7;
+    copy(&a[1..], &a[..39]);
+    let mut i = 0;
+    while i < a.len() {
+        check(a[i] == 7, 40);
+        i += 1;
+    }
+    let mut b = [1; 20];
+    sum_into(&b[10], &b);
+    // 1 + 10, then twice that, then nine more.
+    check(b[10] == 31, 41);
+}
+
+// Changed through one of them, then read through the other
+
+fn swap(a: *i32, b: *alias i32) {
+    let old = *a;
+    *a = *b;
+    *b = old;
+}
+
+struct V {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+fn add(to: *alias V, a: *const V, b: *const V) {
+    to.x = a.x + b.x;
+    to.y = a.y + b.x;
+    to.z = a.z + b.y;
+}
+
+fn dot(a: *const V, b: *const V) -> f64 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+fn vectors() {
+    let mut x = 1;
+    swap(&x, &x);
+    check(x == 1, 50);
+    let mut v = V { x: 1.0, y: 2.0, z: 3.0 };
+    check(dot(&v, &v) == 14.0, 51);
+    add(&v, &v, &v);
+    check(v.x == 2.0 && v.y == 4.0 && v.z == 7.0, 52);
+}
+
+// Functions that are copied into others. The promises of one call must not be mixed up with those of another one.
+
+fn write_and_read(to: *i32, from: *const i32, _other: *alias i32) -> i32 {
+    *to += 1;
+    *from
+}
+
+fn both_ways(a: *alias i32, b: *alias i32) -> i32 {
+    let first = write_and_read(a, b, a);
+    let second = write_and_read(b, a, a);
+    first * 100 + second
+}
+
+fn in_a_loop(values: *alias [i32]) -> i32 {
+    let mut sum = 0;
+    let mut i = 1;
+    // What is written in one round is read in the next one.
+    while i < values.len() {
+        sum += write_and_read(&values[i], &values[i - 1], values.as_ptr());
+        i += 1;
+    }
+    sum
+}
+
+fn recursive(a: *i32, b: *i32, n: i32, _other: *alias i32) -> i32 {
+    if n == 0 {
+        return *a * 1000 + *b;
+    }
+    *a += *b;
+    recursive(b, a, n - 1, _other)
+}
+
+fn copies_of_functions() {
+    let (mut a, mut b) = (1, 10);
+    // The second call reads what the first one has written.
+    check(both_ways(&a, &b) == 1002 && a == 2 && b == 11, 60);
+    let mut values = [1, 2, 3, 4, 5, 6, 7, 8];
+    check(in_a_loop(&values) == 34, 61);
+    let (mut c, mut d) = (1, 1);
+    check(recursive(&c, &d, 10, &c) == 89144, 62);
+}
+
+// Pointers that come back out of memory, a number, a call or a struct
+
+struct Holder {
+    at: *i32,
+    all: [i32; 8],
+}
+
+static mut KEPT: *i32 = &TOTAL;
+
+fn keep(p: *i32) {
+    KEPT = p;
+}
+
+fn through(h: Holder) -> *i32 {
+    h.at
+}
+
+fn escapes(p: *i32, q: *i32, other: *alias i32) -> i32 {
+    *q = 1;
+    keep(p);
+    *p = 2;
+    *KEPT += 1;
+    let mut sum = *p;
+    let n = p as usize;
+    *p = 10;
+    *(n as *i32) += 1;
+    sum += *p;
+    *p = 100;
+    *through(Holder { at: p, all: [0; 8] }) += 1;
+    sum += *p;
+    let mut place = q;
+    let address = &place;
+    *address = p;
+    *p = 1000;
+    *place += 1;
+    *other = 5;
+    sum + *p + *q
+}
+
+fn escaping() {
+    let (mut a, mut b, mut c) = (0, 0, 0);
+    check(escapes(&a, &b, &c) == 3 + 11 + 101 + 1001 + 1, 70);
+    check(a == 1001 && b == 1 && c == 5, 71);
+    check(escapes(&a, &b, &b) == 3 + 11 + 101 + 1001 + 5, 72);
+}
+
+// Large values, which are copied from one place to another
+
+static mut LARGE: V = V { x: 1.0, y: 1.0, z: 1.0 };
+
+fn copies(p: *V, q: *const V, other: *alias V) -> f64 {
+    *p = LARGE;
+    LARGE.x = 99.0;
+    let first = p.x;
+    *p = *other;
+    other.x = 50.0;
+    let second = p.x;
+    *other = *q;
+    p.y = 8.0;
+    first + second + other.y
+}
+
+fn large_values() {
+    let mut a = V { x: 0.0, y: 0.0, z: 0.0 };
+    let b = V { x: 5.0, y: 6.0, z: 7.0 };
+    check(copies(&a, &b, &a) == 1.0 + 50.0 + 8.0, 80);
+    let mut c = V { x: 30.0, y: 0.0, z: 0.0 };
+    LARGE.x = 1.0;
+    check(copies(&a, &b, &c) == 1.0 + 30.0 + 6.0, 81);
+}
+
+// Every pointer to an `alias struct` counts as one with an `alias`
+
+alias struct Item {
+    value: i32,
+    next: *Item,
+}
+
+enum Maybe {
+    None,
+    Some(*i32),
+}
+
+fn link(a: *Item, b: *Item) -> i32 {
+    a.value = 1;
+    b.value = 2;
+    a.next = b;
+    a.value
+}
+
+fn optional(p: *i32, m: alias Maybe) -> i32 {
+    *p = 1;
+    match m {
+        Maybe::Some(q) => *q = 2,
+        Maybe::None => { }
+    }
+    *p
+}
+
+fn types() {
+    let mut item = Item { value: 0, next: 0 as *Item };
+    check(link(&item, &item) == 2 && item.next == &item, 90);
+    let mut x = 0;
+    check(optional(&x, Maybe::Some(&x)) == 2 && optional(&x, Maybe::None) == 1, 91);
+}
+
+fn main() {
+    callbacks();
+    connections();
+    canvases();
+    globals();
+    arrays();
+    vectors();
+    copies_of_functions();
+    escaping();
+    large_values();
+    types();
+}

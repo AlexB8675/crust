@@ -21,6 +21,8 @@ flow of a program run here, and it is what code generation reads.
 | `Rvalue` | One computation on operands. It never fails and has no effects. |
 | `Terminator` | What happens at the end of a block: jump, choose with `if` or `switch`, call, check, return, or panic. |
 | `PanicKind` | Why a check failed. Some messages have numbers in them, which are operands. |
+| `Origin`, `Origins` | Through which parameters the pointers in a function can have come, for the aliasing rule. |
+| `Summary`, `Summaries` | What a caller has to know about how a function uses pointers. |
 
 ## Invariants
 
@@ -203,6 +205,39 @@ variable. The stores alone don't: `x = if a { 1 } else { 2 }` is one assignment 
 `simplify` makes jumps skip blocks that only jump on, joins blocks that always run one after the other,
 and drops blocks that nothing reaches. It also removes the marks, so it runs after the checks.
 
+## Origins
+
+The aliasing rule is about memory that is used through a parameter. So code generation has to know for every use of
+memory whether it is through a certain parameter, surely isn't, or can be. `origins.rs` finds that out for a whole
+function at once, whatever the order of its statements. An `Origin` is a set of parameters, and whether a pointer can
+also come from `elsewhere`: from memory, a number, a variable, or a global variable.
+
+Every slot has one origin for all pointers in it, and all other memory has one together. A parameter starts with
+itself, and memory with `elsewhere`. Then the pointers spread:
+
+| Statement | Pointers get from … to … |
+|---|---|
+| a copy, `p + n`, `&p[a..b]`, a conversion to another pointer | the operand to the target |
+| `&(*p).field` | the slot of `p` to the target |
+| `x = (*p).next` | memory to `x` |
+| `(*p).next = x` | `x` to memory |
+| `&x` | `x` to memory and back, and the target gets `elsewhere` |
+| a pointer to a number, a number to a pointer | the operand to memory, memory to the target |
+| a call | arguments to memory if they can escape, and to the result if they can be in it. Memory always gets to the result. |
+
+A parameter that gets to memory has escaped: it can come back out of every load and every call. Until then, loaded
+pointers surely aren't based on it.
+
+The memory of a place is in one of three regions: in a slot of the function itself (`Local`), behind a pointer in a
+slot, which has the origin of the slot (`Behind`), or behind a pointer that comes out of memory itself (`Far`).
+
+A `Summary` says the same about a whole function for its callers: which parameters escape, which can be in the result,
+and through which ones it uses memory. A function that can also panic, or calls C, counts as using memory `elsewhere`:
+otherwise LLVM could move a call past other output. Nothing is known about functions from C, so they do everything.
+
+For example, in `fn f(p: *N, q: *N) { q.next = p; p.next.value = 1; }`, `p` escapes. So `p.next` can be `p`, and the
+last write has the origin `{p, elsewhere}`, but surely not `q`.
+
 ## Algorithms
 
 Building is one walk over the HIR. Whether an expression contains an assignment is worked out for all of
@@ -213,6 +248,12 @@ The initialization check starts where the variables are declared, and always con
 in reverse postorder. Without loops it visits each block once; a loop body is visited again only while something
 changes. The sets have one bit for each variable declared without a value. A function with more than 1,024 of them
 is checked in several rounds, so that the sets stay small however long the function is.
+
+Origins spread along the edges between slots until nothing changes. A slot is looked at again only when its origin has
+grown, and copies form chains, so this takes a few passes. The summaries start empty, callees first, and a function is
+looked at again when the summary of one that it calls has grown. That also settles functions that call each other.
+Sets have room for 1,024 parameters. Those after the 1,023rd share a number, and count as ones with an `alias`. All of
+this only runs for functions that have a parameter with and one without an `alias`, and for what they call.
 
 ## Printers
 

@@ -39,6 +39,8 @@ pub struct Program {
 /// A type that the program defines ("algebraic data type").
 pub struct Adt {
     pub kind: AdtKind,
+    /// Whether it is an `alias struct`.
+    pub is_alias: bool,
     pub name: Ident,
     /// A struct has exactly one.
     pub variants: Vec<Variant>,
@@ -73,12 +75,20 @@ pub struct Function {
     pub has_receiver: bool,
     /// Whether the signature has a syntax error. The parameters may then be incomplete.
     pub is_broken: bool,
-    pub params: Vec<(Ident, TypeRefId)>,
+    pub params: Vec<Param>,
     /// `None` when no type is written, which means `()`.
     pub ret: Option<TypeRefId>,
     /// `None` for `extern` functions.
     pub body: Option<Body>,
     pub span: Span,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Param {
+    pub name: Ident,
+    pub ty: TypeRefId,
+    /// Where its `alias` is, if it has one.
+    pub alias: Option<Span>,
 }
 
 /// A constant or a global variable.

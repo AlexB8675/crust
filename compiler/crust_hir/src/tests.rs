@@ -216,7 +216,7 @@ fn program(kinds: Vec<ExprKind>) -> Program {
     let ty = types.push(TypeRef { kind: TypeRefKind::Unit, span });
     let field = || Field { name: Some(name), ty };
     let variants = vec![Variant { name, shape: Shape::Named, fields: vec![field(), field()] }];
-    adts.push(Adt { kind: AdtKind::Struct, name, variants });
+    adts.push(Adt { kind: AdtKind::Struct, is_alias: false, name, variants });
     let (consts, statics, lengths) = (IdVec::new(), IdVec::new(), IdVec::new());
     Program { fns, adts, consts, statics, lengths, types, main: None }
 }
@@ -310,7 +310,8 @@ fn the_verifier_rejects_types_that_do_not_exist() {
         |program, ty| program.adts.iter_mut().for_each(|adt| adt.variants[0].fields[1].ty = ty),
         |program, ty| program.fns.iter_mut().for_each(|function| function.ret = Some(ty)),
         |program, ty| {
-            program.fns.iter_mut().for_each(|function| function.params.push((function.name, ty)));
+            let param = |function: &Function| Param { name: function.name, ty, alias: None };
+            program.fns.iter_mut().for_each(|function| function.params.push(param(function)));
         },
         |program, ty| {
             let function = program.fns.iter_mut().next().unwrap();
@@ -353,6 +354,24 @@ fn with_types(source: &str) -> String {
     let text = hir(&format!("{TYPES} fn f(p: *P) {{ {source} }}"));
     let body = text.split_once("-> () {\n    ").unwrap().1;
     body.strip_suffix("\n}\n").unwrap().into()
+}
+
+#[test]
+fn alias() {
+    let source = "alias struct N { next: *N } impl N { fn f(*alias self, o: *const alias [N]) { } fn g(*const alias self) { } }
+        fn h(s: alias str, n: *N) { }";
+    assert_eq!(
+        hir(source),
+        "\
+alias struct N { next: *N }
+
+fn N::f(self: *alias N, o: *const alias [N]) -> () { }
+
+fn N::g(self: *const alias N) -> () { }
+
+fn h(s: alias str, n: *N) -> () { }
+"
+    );
 }
 
 #[test]

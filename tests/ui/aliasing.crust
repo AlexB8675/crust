@@ -1,0 +1,50 @@
+// The same memory passed to two parameters, where the function can change it.
+
+struct V {
+    x: i32,
+    all: [i32; 4],
+    at: *i32,
+    next: *V,
+}
+
+fn swap(a: *i32, b: *i32) { }
+fn add(to: *V, by: *const V) { }
+fn copy(to: *[i32], from: *const [i32]) { }
+fn dot(a: *const V, b: *const V) { }
+fn free(a: *i32, b: *alias i32) { }
+
+impl V {
+    fn absorb(*self, other: *const V) { }
+    fn grow(*self, by: *const i32) { }
+    fn link(*alias self, to: *V) { }
+}
+
+static mut COUNT: i32 = 0;
+
+fn main() {
+    let mut x = 1;
+    let mut v = V { x: 1, all: [1; 4], at: &x, next: 0 as *V };
+    let p = &v;
+
+    swap(&x, &x);
+    swap(&COUNT, &COUNT);
+    swap(&v.all[1], &v.all[1]);
+    add(p, p);
+    copy(&v.all, &v.all[..]);
+    v.absorb(&v);
+    // One is a part of the other.
+    v.grow(&v.x);
+    p.grow(&p.all[2]);
+
+    // The pointer comes out of the memory that the other one leads to.
+    v.grow(v.at);
+    p.absorb(p.next);
+
+    // These are fine.
+    swap(&x, &COUNT);
+    swap(&v.all[0], &v.all[1]);
+    copy(&v.all[..2], &v.all[2..]);
+    dot(p, p);
+    free(&x, &x);
+    v.link(&v);
+}

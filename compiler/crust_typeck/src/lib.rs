@@ -3,6 +3,7 @@
 //! See `docs/compiler/typeck.md`.
 
 mod adts;
+mod aliasing;
 mod arrays;
 mod calculate;
 mod check;
@@ -15,6 +16,7 @@ mod infer;
 pub mod layout;
 mod members;
 mod order;
+mod overlap;
 mod overlay;
 mod patterns;
 mod pointers;

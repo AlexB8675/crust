@@ -7,12 +7,14 @@ use crust_source::{IdVec, Interner, Span};
 use rustc_hash::FxHashMap;
 
 use crate::adts;
+use crate::aliasing::find_alias;
 use crate::constants::{self, Constants, Global, Lengths};
 use crate::errors::not_for_c;
 use crate::evaluate::Evaluator;
 use crate::infer::{Inference, Kind, Look};
 use crate::layout::Layouts;
 use crate::members::{Adjustment, Member, Members};
+use crate::overlap::check_overlap;
 use crate::overlay::{Added, Remap};
 use crate::patterns::Pattern;
 use crate::sizes::check_sizes;
@@ -22,6 +24,9 @@ use crate::types::{FloatType, IntType, Type, TypeId, TypeStore, Types, written_t
 #[derive(Clone, Debug)]
 pub struct Signature {
     pub params: Vec<TypeId>,
+    /// Whether the memory behind a parameter can be used in other ways while the function runs. Either the source
+    /// says so with `alias`, or it follows from the type.
+    pub alias: Vec<bool>,
     pub ret: TypeId,
 }
 
@@ -77,7 +82,7 @@ pub fn check(program: &Program, names: &Interner, out: &mut Diagnostics) -> Type
     let adts = adts::sorted(program, &types, names, out);
     let lengths = &constants.lengths;
     let signature = |function| signature(program, lengths, function, &mut types);
-    let signatures: IdVec<_, _> = program.fns.iter().map(signature).collect();
+    let mut signatures: IdVec<_, _> = program.fns.iter().map(signature).collect();
     let mut bodies = IdVec::new();
     for (function, signature) in program.fns.iter().zip(signatures.iter()) {
         let body = function.body.as_ref();
@@ -115,10 +120,12 @@ pub fn check(program: &Program, names: &Interner, out: &mut Diagnostics) -> Type
         }));
     }
     let layouts = Layouts::compute(&types, &adts);
+    find_alias(program, &types, &layouts, names, &mut signatures, out);
     let Constants { consts, statics, .. } = constants;
     let typed = Typed { types, layouts, signatures, bodies, consts, statics };
     check_sizes(program, &typed, &values, names, out);
     check_types_for_c(program, &typed, names, out);
+    check_overlap(program, &typed, names, out);
     typed
 }
 
@@ -127,7 +134,7 @@ pub fn check(program: &Program, names: &Interner, out: &mut Diagnostics) -> Type
 fn check_types_for_c(program: &Program, typed: &Typed, names: &Interner, out: &mut Diagnostics) {
     let Typed { types, layouts, signatures, .. } = typed;
     for (function, signature) in program.fns.iter().zip(signatures.iter()).filter(|(all, _)| all.is_extern) {
-        let params = signature.params.iter().copied().zip(function.params.iter().map(|(_, ty)| *ty));
+        let params = signature.params.iter().copied().zip(function.params.iter().map(|param| param.ty));
         for (ty, written) in params.chain(function.ret.map(|written| (signature.ret, written))) {
             let known = types.get(layouts.nullable_pointer(ty, types).unwrap_or(ty));
             let fits = matches!(
@@ -143,8 +150,9 @@ fn check_types_for_c(program: &Program, typed: &Typed, names: &Interner, out: &m
 
 fn signature(program: &Program, lengths: &Lengths, function: &hir::Function, types: &mut Types) -> Signature {
     let mut known = |ty| written_type(program, lengths, ty, types);
-    let params = function.params.iter().map(|(_, ty)| known(*ty)).collect();
-    Signature { params, ret: function.ret.map_or(TypeId::UNIT, known) }
+    let params = function.params.iter().map(|param| known(param.ty)).collect();
+    let alias = function.params.iter().map(|param| param.alias.is_some()).collect();
+    Signature { params, alias, ret: function.ret.map_or(TypeId::UNIT, known) }
 }
 
 /// The type that is needed somewhere, and why.
@@ -835,7 +843,7 @@ impl<'a> Checker<'a> {
         for (index, &arg) in args.iter().enumerate() {
             let expected = count_fits.then(|| Expected {
                 ty: signature.params[first + index],
-                because: Because::Declared(self.program.type_span(written[index].1)),
+                because: Because::Declared(self.program.type_span(written[index].ty)),
             });
             self.expr(arg, expected);
         }

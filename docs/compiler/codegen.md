@@ -12,6 +12,7 @@ uses LLVM.
 | `lib.rs` | The interface of the crate, and the declarations of all functions. |
 | `function.rs` | The body of one function. |
 | `calls.rs` | How functions get their arguments and return their results. |
+| `aliasing.rs` | What LLVM is told about the aliasing rule. |
 | `memory.rs` | Reading and writing places, and addresses. |
 | `constants.rs` | The content of constants and global variables. |
 | `runtime.rs` | The functions `crust_rt.…`, and the C function `main` where the program starts. What depends on the operating system is only here. |
@@ -101,6 +102,35 @@ C functions get none of this. Two things are never promised: that a pointer lead
 because it may dangle while nobody uses it, and that memory doesn't change because a `*const T` leads to it
 (`readonly`), because other pointers may change it.
 
+**Aliasing.** The aliasing rule lets LLVM keep values in registers, move them out of loops and vectorize. It is told
+in one of two ways, depending on the parameters that are pointers, slices, text, or an enum that is a pointer or null:
+
+- If none has an `alias`, each one gets the attribute `noalias`.
+- If some have one, the attribute on another one would also be a promise about these. So every parameter without an
+  `alias` gets a *scope* instead, and every load, store, copy and call says what is known from its `Origin` (see
+  [MIR](mir.md#origins)): `!alias.scope` lists the parameters that it surely goes through one of, and `!noalias` those
+  that it surely doesn't go through. LLVM concludes that two uses of memory don't overlap if all scopes of one are
+  excluded by the other.
+
+| Origin | `!alias.scope` | `!noalias` |
+|---|---|---|
+| only parameters without `alias` | these | all others without `alias` |
+| `elsewhere`, or a pointer in a struct | | all without `alias` that it can't be |
+| can be a parameter with `alias` | | |
+| a copy between two places | both lists, if both places have one | what both places exclude |
+
+The scopes are declared at the start of the function with `llvm.experimental.noalias.scope.decl`. When LLVM inlines
+a function, or unrolls a loop with an inlined one, every copy gets new scopes, because its parameters are other
+ones. For that, each scope has to be a node of its own, which is why it refers to itself:
+
+```llvm
+!1 = distinct !{!1, !2, !"crust.Canvas::grow_all: self"}
+!2 = distinct !{!2, !"crust.Canvas::grow_all"}
+```
+
+`--assume-alias` leaves all of this out, except for the memory of arguments and results, which has nothing to do with
+the rule. If a wrong result disappears with it, an `alias` is missing in the program.
+
 ## Invariants
 
 - LLVM's verifier runs on every module before the optimizer. A failure is a mistake in the compiler.
@@ -118,6 +148,10 @@ sees every call, as with link-time optimization in C.
 |---|---|---|
 | Passes | `default<O0>` | `default<O3>`, with inlining and vectorization |
 | Machine code | fast to generate | fast to run |
+
+Functions of at most ten statements that don't call or check anything are marked `alwaysinline` in release builds.
+LLVM would inline them anyway, but only after changing how they get their arguments, which loses the scopes of the
+call.
 
 `--cpu` takes `x86-64`, `x86-64-v2`, `x86-64-v3`, `x86-64-v4` or `native`. The default is `x86-64-v3`, which
 has AVX2. Other names are refused here, because LLVM would end the compiler.

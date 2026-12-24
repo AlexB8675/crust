@@ -22,7 +22,12 @@ pub(crate) fn declare(program: &Program, types: &mut Types) {
                 fields: variant.fields.iter().map(field).collect(),
             }
         });
-        types.adts.push(Adt { kind: adt.kind, name: adt.name, variants: variants.collect() });
+        types.adts.push(Adt {
+            kind: adt.kind,
+            is_alias: adt.is_alias,
+            name: adt.name,
+            variants: variants.collect(),
+        });
     }
 }
 

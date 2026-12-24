@@ -54,7 +54,8 @@ fn print_adt(program: &Program, adt: &Adt, names: &Interner, out: &mut String) {
     *out += &match adt.kind {
         AdtKind::Struct => {
             let end = if adt.variants[0].shape == Shape::Named { "" } else { ";" };
-            format!("struct {}{end}\n", variants[0])
+            let alias = if adt.is_alias { "alias " } else { "" };
+            format!("{alias}struct {}{end}\n", variants[0])
         }
         AdtKind::Enum if variants.is_empty() => format!("enum {} {{ }}\n", names.get(adt.name.name)),
         AdtKind::Enum => format!("enum {} {{ {} }}\n", names.get(adt.name.name), variants.join(", ")),
@@ -62,10 +63,11 @@ fn print_adt(program: &Program, adt: &Adt, names: &Interner, out: &mut String) {
 }
 
 fn print_function(program: &Program, function: &Function, names: &Interner, out: &mut String) {
-    let params = function
-        .params
-        .iter()
-        .map(|(name, ty)| format!("{}: {}", names.get(name.name), program.type_name(*ty, names)));
+    let params = function.params.iter().map(|param| {
+        let ty = program.type_name(param.ty, names);
+        let ty = if param.alias.is_some() { with_alias(&ty) } else { ty };
+        format!("{}: {ty}", names.get(param.name.name))
+    });
     let params = params.collect::<Vec<_>>().join(", ");
     let keyword = if function.is_extern { "extern fn" } else { "fn" };
     let ret = function.ret.map_or("()".into(), |ty| program.type_name(ty, names));
@@ -75,6 +77,12 @@ fn print_function(program: &Program, function: &Function, names: &Interner, out:
     } else {
         *out += ";\n";
     }
+}
+
+/// The type of a parameter with an `alias`, as it is written in the source.
+pub fn with_alias(ty: &str) -> String {
+    let start = ["*const ", "*"].into_iter().find(|start| ty.starts_with(start)).unwrap_or("");
+    format!("{start}alias {}", &ty[start.len()..])
 }
 
 /// The name each local is printed with. The second `x` becomes `x#2`.

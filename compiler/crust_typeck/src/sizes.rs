@@ -48,8 +48,8 @@ pub(crate) fn check_sizes(
     }
     for (id, function) in program.fns.iter_enumerated() {
         let signature = &typed.signatures[id];
-        for (ty, (_, written)) in signature.params.iter().zip(&function.params) {
-            checker.find(*ty, program.type_span(*written));
+        for (ty, param) in signature.params.iter().zip(&function.params) {
+            checker.find(*ty, program.type_span(param.ty));
         }
         if let Some(written) = function.ret {
             checker.find(signature.ret, program.type_span(written));

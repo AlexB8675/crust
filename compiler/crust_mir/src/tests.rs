@@ -36,7 +36,7 @@ pub(crate) fn unsimplified(source: &str, options: BuildOptions) -> Built {
     Built { program, typed, names }
 }
 
-fn built(source: &str, options: BuildOptions) -> Built {
+pub(crate) fn built(source: &str, options: BuildOptions) -> Built {
     let mut built = unsimplified(source, options);
     simplify_all(&mut built.program);
     assert_eq!(verify(&built.program, &built.typed.types), Ok(()), "{source}");
@@ -1289,6 +1289,22 @@ fn a_method_can_only_change_a_copy_of_a_constant() {
     assert_in_order(&code("P1.grow();"), &["_1 = &P1;", "_2 = (*_1);", "_3 = &_2;", "P::grow(_3)"]);
     assert_in_order(&code("P1.x();"), &["_1 = &P1;", "P::x(_1)"]);
     assert_in_order(&code("CURRENT.grow();"), &["_1 = &CURRENT;", "P::grow(_1)"]);
+}
+
+#[test]
+fn parameters_show_their_alias() {
+    let text = mir(
+        "alias struct N { next: *N } extern \"C\" { fn c(p: *const u8, n: i32); }
+        fn f(a: *i32, b: *const alias [i32], n: *N, s: alias str) { }",
+        RELEASE,
+    );
+    assert_in_order(
+        &text,
+        &[
+            "extern fn c(_1: *const alias u8, _2: i32) -> ();",
+            "fn f(_1: *i32, _2: *const alias [i32], _3: *alias N, _4: alias str) -> () {",
+        ],
+    );
 }
 
 #[test]

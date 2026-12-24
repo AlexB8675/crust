@@ -153,7 +153,7 @@ impl Writer<'_> {
 fn compile(source: &str, profile: Profile) -> bool {
     let mut session = Session::default();
     let file = session.sources.add("random.crust".into(), source.into());
-    let request = BuildRequest { profile, cpu: "x86-64-v3".into(), output: None };
+    let request = BuildRequest { profile, cpu: "x86-64-v3".into(), assume_alias: false, output: None };
     let result = dump(&mut session, file, &request, Dump::LlvmIr);
     let has_errors = session.diagnostics.has_errors();
     let messages = session.take_messages();

@@ -7,6 +7,7 @@ mod build;
 mod graph;
 mod init_check;
 mod mir;
+mod origins;
 mod print;
 mod simplify;
 #[cfg(test)]
@@ -18,6 +19,7 @@ pub use build::{BuildOptions, build};
 pub use graph::print_graph;
 pub use init_check::check_initialized;
 pub use mir::*;
+pub use origins::{Origin, Origins, Region, Summaries, Summary, param_bit};
 pub use print::print_mir;
 pub use simplify::simplify;
 pub use verify::verify;

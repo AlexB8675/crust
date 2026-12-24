@@ -1,6 +1,6 @@
 //! Reads and writes memory, and calculates addresses.
 
-use crust_mir::{Operand, Place, Projection, Slot};
+use crust_mir::{Operand, Place, Projection, Region, Slot};
 use crust_typeck::{Layout, Scalar, Tag, Type, ValueKind};
 use llvm_sys::{LLVMIntPredicate, LLVMOpcode};
 
@@ -16,8 +16,8 @@ pub enum Loaded {
     Nothing,
     One(Value),
     Two(Value, Value),
-    /// At this address.
-    InMemory(Value),
+    /// At this address, in this memory.
+    InMemory(Value, Region),
 }
 
 /// The type of a simple value while code works with it.
@@ -64,11 +64,13 @@ impl FunctionGenerator<'_, '_> {
         let (mut address, mut ty) = (self.slots[place.slot]?, self.body.slots[place.slot].ty);
         // How far the place is from `address`, and whether that surely leads to memory.
         let (mut offset, mut exists) = (0, true);
+        let mut region = Region::Local;
         for step in self.body.steps(place) {
             match step {
                 Projection::Deref => {
                     let pointer = self.session.part(address, offset, true);
-                    address = self.session.load(self.session.pointer_type(), pointer);
+                    address = self.load_scalar(Scalar::Pointer, pointer, region);
+                    region = region.behind(place.slot);
                     (offset, exists) = (0, is_used);
                 }
                 Projection::Field(index) => offset += self.layout(ty).variants[0][*index as usize],
@@ -92,7 +94,7 @@ impl FunctionGenerator<'_, '_> {
 
     fn load_index(&self, slot: Slot) -> Value {
         let address = self.slots[slot].expect("a slot with a number has an address");
-        self.load_scalar(Scalar::Int(POINTER_BITS), address)
+        self.load_scalar(Scalar::Int(POINTER_BITS), address, Region::Local)
     }
 
     pub fn load(&self, place: Place) -> Loaded {
@@ -101,14 +103,16 @@ impl FunctionGenerator<'_, '_> {
             return Loaded::Nothing;
         }
         let address = self.address(place, true).expect("a slot with content has an address");
+        let region = self.body.region(place);
         match kind {
             ValueKind::Nothing => Loaded::Nothing,
-            ValueKind::Scalar(kind) => Loaded::One(self.load_scalar(kind, address)),
+            ValueKind::Scalar(kind) => Loaded::One(self.load_scalar(kind, address, region)),
             ValueKind::Pair(first, second, offset) => {
                 let second_address = self.session.part(address, offset, true);
-                Loaded::Two(self.load_scalar(first, address), self.load_scalar(second, second_address))
+                let first = self.load_scalar(first, address, region);
+                Loaded::Two(first, self.load_scalar(second, second_address, region))
             }
-            ValueKind::Memory => Loaded::InMemory(address),
+            ValueKind::Memory => Loaded::InMemory(address, region),
         }
     }
 
@@ -117,19 +121,21 @@ impl FunctionGenerator<'_, '_> {
             return;
         }
         let address = self.address(place, true).expect("a slot with content has an address");
-        self.store_at(address, self.place_layout(place), value);
+        self.store_at(address, self.body.region(place), self.place_layout(place), value);
     }
 
-    fn store_at(&self, address: Value, layout: &Layout, value: Loaded) {
+    fn store_at(&self, address: Value, region: Region, layout: &Layout, value: Loaded) {
         match (layout.value, value) {
-            (ValueKind::Scalar(kind), Loaded::One(value)) => self.store_scalar(kind, value, address),
+            (ValueKind::Scalar(kind), Loaded::One(value)) => self.store_scalar(kind, value, address, region),
             (ValueKind::Pair(first, second, offset), Loaded::Two(first_value, second_value)) => {
-                self.store_scalar(first, first_value, address);
-                self.store_scalar(second, second_value, self.session.part(address, offset, true));
+                let second_address = self.session.part(address, offset, true);
+                self.store_scalar(first, first_value, address, region);
+                self.store_scalar(second, second_value, second_address, region);
             }
             // Pointers can lead to overlapping values. Where LLVM sees that these don't, it copies faster.
-            (ValueKind::Memory, Loaded::InMemory(from)) => {
-                self.session.copy_overlapping(from, address, layout.size, layout.align);
+            (ValueKind::Memory, Loaded::InMemory(from, from_region)) => {
+                let copy = self.session.copy_overlapping(from, address, layout.size, layout.align);
+                self.tag_copy(copy, from_region, region);
             }
             (kind, _) => unreachable!("the value doesn't fit {kind:?}"),
         }
@@ -140,14 +146,15 @@ impl FunctionGenerator<'_, '_> {
         let number = self.session.int_type(32);
         let Some(tag) = self.place_layout(place).tag else { return self.session.int(number, 0, false) };
         let address = self.address(place, true).expect("a tag is content");
+        let region = self.body.region(place);
         match tag {
             Tag::Number(bits) => {
-                let tag = self.load_scalar(Scalar::Int(bits), address);
+                let tag = self.load_scalar(Scalar::Int(bits), address, region);
                 if bits == 32 { tag } else { self.session.cast(LLVMOpcode::LLVMZExt, tag, number) }
             }
             Tag::NullPointer { offset, empty } => {
                 let pointer = self.session.part(address, offset, true);
-                let pointer = self.load_scalar(Scalar::NullablePointer, pointer);
+                let pointer = self.load_scalar(Scalar::NullablePointer, pointer, region);
                 // Only true for variant 1.
                 let is_second = match empty {
                     0 => LLVMIntPredicate::LLVMIntNE,
@@ -162,13 +169,15 @@ impl FunctionGenerator<'_, '_> {
     pub fn set_variant(&self, place: Place, variant: u32) {
         let Some(tag) = self.place_layout(place).tag else { return };
         let address = || self.address(place, true).expect("a tag is content");
+        let region = self.body.region(place);
         match tag {
             Tag::Number(bits) => {
                 let tag = self.session.int(self.session.int_type(bits), variant.into(), false);
-                self.session.store(tag, address());
+                self.store_scalar(Scalar::Int(bits), tag, address(), region);
             }
             Tag::NullPointer { offset, empty } if empty == variant => {
-                self.session.store(self.session.null(), self.session.part(address(), offset, true));
+                let pointer = self.session.part(address(), offset, true);
+                self.store_scalar(Scalar::NullablePointer, self.session.null(), pointer, region);
             }
             // The pointer in the content says it.
             Tag::NullPointer { .. } => {}
@@ -182,9 +191,10 @@ impl FunctionGenerator<'_, '_> {
             return;
         }
         let address = self.address(array, true).expect("a slot with content has an address");
+        let region = self.body.region(array);
         let loaded = self.operand(value);
         if let Some(byte) = self.repeated_byte(value, loaded) {
-            self.session.fill(address, byte, array_layout.size, array_layout.align);
+            self.tag(self.session.fill(address, byte, array_layout.size, array_layout.align), region);
             return;
         }
         let layout = self.layout(self.operand_type(value));
@@ -197,7 +207,7 @@ impl FunctionGenerator<'_, '_> {
 
         self.session.continue_in(fill);
         let index = self.session.load(int, counter);
-        self.store_at(self.session.offset(address, layout.size, index, true), layout, loaded);
+        self.store_at(self.session.offset(address, layout.size, index, true), region, layout, loaded);
         let next = self.session.binary(LLVMOpcode::LLVMAdd, index, constant(1));
         self.session.store(next, counter);
         let is_done = self.session.compare_ints(LLVMIntPredicate::LLVMIntEQ, next, constant(len));
@@ -228,20 +238,21 @@ impl FunctionGenerator<'_, '_> {
         is_same.then(|| self.session.int(byte, bytes[0].into(), false))
     }
 
-    fn load_scalar(&self, kind: Scalar, address: Value) -> Value {
+    fn load_scalar(&self, kind: Scalar, address: Value, region: Region) -> Value {
         let value = self.session.load(memory_type(self.session, kind), address);
+        self.tag(value, region);
         match kind {
             Scalar::Bool => self.session.cast(LLVMOpcode::LLVMTrunc, value, self.session.int_type(1)),
             _ => value,
         }
     }
 
-    fn store_scalar(&self, kind: Scalar, value: Value, address: Value) {
+    fn store_scalar(&self, kind: Scalar, value: Value, address: Value, region: Region) {
         let value = match kind {
             Scalar::Bool => self.session.cast(LLVMOpcode::LLVMZExt, value, self.session.int_type(8)),
             _ => value,
         };
-        self.session.store(value, address);
+        self.tag(self.session.store(value, address), region);
     }
 
     /// The size of what a pointer points to.

@@ -1,0 +1,320 @@
+//! Finds calls that break the aliasing rule, or probably do: two arguments that lead to the same memory.
+//!
+//! This only compares how the arguments are written, so it misses pointers that happen to be equal.
+
+use crust_diagnostics::{Code, Diagnostic, Diagnostics};
+use crust_hir::{Body, ExprId, ExprKind, LocalId, Program, with_alias};
+use crust_resolve::{FnId, StaticId};
+use crust_source::Interner;
+
+use crate::check::{BodyTypes, Typed};
+use crate::constants::ConstValue;
+use crate::members::Member;
+use crate::types::{Type, TypeId};
+
+/// Reports the arguments of every call that lead to the same memory, if the function can change it and neither of the
+/// two parameters has an `alias`.
+pub(crate) fn check_overlap(program: &Program, typed: &Typed, names: &Interner, out: &mut Diagnostics) {
+    for (function, known) in program.fns.iter().zip(typed.bodies.iter()) {
+        let (Some(body), Some(known)) = (&function.body, known) else { continue };
+        let mut checker = Checker { program, typed, names, body, known, found: Vec::new() };
+        for (id, call) in body.exprs.iter_enumerated() {
+            let count = checker.found.len();
+            checker.expr(id);
+            // If something else is wrong with the call, it may not be meant like this.
+            if checker.found.len() > count && out.has_error_in(call.span) {
+                checker.found.truncate(count);
+            }
+        }
+        checker.found.into_iter().for_each(|diagnostic| out.push(diagnostic));
+    }
+}
+
+struct Checker<'a> {
+    program: &'a Program,
+    typed: &'a Typed,
+    names: &'a Interner,
+    body: &'a Body,
+    known: &'a BodyTypes,
+    found: Vec<Diagnostic>,
+}
+
+/// The memory that an argument leads to.
+struct Memory {
+    /// The index of its parameter.
+    param: usize,
+    /// Whether the function can change it.
+    can_change: bool,
+    path: Path,
+}
+
+/// How to get to some memory: a variable, and the steps from there.
+struct Path {
+    root: Root,
+    steps: Vec<Step>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Root {
+    Local(LocalId),
+    Static(StaticId),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Step {
+    Field(u32),
+    /// To a value in an array or a slice.
+    Index(u64),
+    /// To what a pointer leads to, or to the value that is this many places after it.
+    Behind(u64),
+}
+
+/// How the memory of two arguments is related.
+#[derive(Clone, Copy, PartialEq)]
+enum Overlap {
+    Same,
+    /// One is a part of the other.
+    Part,
+    /// The pointer to one of them comes out of the other.
+    Loaded,
+}
+
+impl Path {
+    fn then(mut self, step: Step) -> Self {
+        self.steps.push(step);
+        self
+    }
+
+    fn follows_pointer(&self) -> bool {
+        self.steps.iter().any(|step| matches!(step, Step::Behind(_)))
+    }
+
+    fn overlap(&self, other: &Self) -> Option<Overlap> {
+        let (short, long) = if self.steps.len() < other.steps.len() { (self, other) } else { (other, self) };
+        let rest = long.steps.strip_prefix(&short.steps[..]).filter(|_| self.root == other.root)?;
+        Some(match rest {
+            [] => Overlap::Same,
+            _ if rest.iter().any(|step| matches!(step, Step::Behind(_))) => Overlap::Loaded,
+            _ => Overlap::Part,
+        })
+    }
+}
+
+impl Checker<'_> {
+    fn expr(&mut self, id: ExprId) {
+        let member = |id| match self.known.members.get(&id) {
+            Some(Member::Function(function)) => Some(*function),
+            _ => None,
+        };
+        match &self.body.exprs[id].kind {
+            ExprKind::Call { callee, args } => {
+                let function = match self.body.exprs[*callee].kind {
+                    ExprKind::Fn(function) => Some(function),
+                    _ => member(*callee),
+                };
+                if let Some(function) = function {
+                    self.call(function, None, args);
+                }
+            }
+            ExprKind::MethodCall { base, args, .. } => {
+                if let Some(function) = member(id) {
+                    self.call(function, Some(*base), args);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Compares the arguments of a call. For a method, `receiver` is what stands on the left side of the `.`.
+    fn call(&mut self, function: FnId, receiver: Option<ExprId>, args: &[ExprId]) {
+        let signature = &self.typed.signatures[function];
+        let params = signature.params.iter().zip(&signature.alias).enumerate();
+        // Those that the rule is about, and whether they can change their memory.
+        let params =
+            params.filter_map(|(index, (ty, alias))| (!alias).then_some((index, self.pointer(*ty)?)));
+        let params: Vec<_> = params.collect();
+        if params.len() < 2 || params.iter().all(|(_, can_change)| !can_change) {
+            return;
+        }
+        let args: Vec<_> = receiver.into_iter().chain(args.iter().copied()).collect();
+        let mut found: Vec<Memory> = Vec::new();
+        for (param, can_change) in params {
+            let Some(&arg) = args.get(param) else { return };
+            let path = if receiver == Some(arg) { self.through(arg) } else { self.behind(arg) };
+            let Some(path) = path else { continue };
+            let memory = Memory { param, can_change, path };
+            let first = found.iter().find_map(|first| {
+                let overlap = first.path.overlap(&memory.path)?;
+                let matters = first.can_change || can_change;
+                (matters && self.still_leads_there(&args, first, &memory)).then_some((first, overlap))
+            });
+            if let Some((first, overlap)) = first {
+                let diagnostic = self.describe(function, &args, first, &memory, overlap);
+                self.found.push(diagnostic);
+            }
+            found.push(memory);
+        }
+    }
+
+    /// Whether the memory behind a parameter with this type can be changed through it. `None` if it isn't a pointer, or
+    /// leads to something that takes up no memory.
+    fn pointer(&self, param: TypeId) -> Option<bool> {
+        let (types, layouts) = (&self.typed.types, &self.typed.layouts);
+        let (to, can_change) = match types.get(layouts.pointer(param, types)?) {
+            Type::Pointer { to, mutable } | Type::Slice { of: to, mutable } => (to, mutable),
+            _ => (TypeId::U8, false),
+        };
+        (layouts.of(to).size > 0).then_some(can_change)
+    }
+
+    /// Whether nothing between two arguments can make the same path lead to something else.
+    fn still_leads_there(&self, args: &[ExprId], first: &Memory, second: &Memory) -> bool {
+        let follows_pointer = first.path.follows_pointer() || second.path.follows_pointer();
+        !follows_pointer || args[first.param + 1..second.param].iter().all(|arg| self.only_reads(*arg))
+    }
+
+    fn only_reads(&self, id: ExprId) -> bool {
+        let kind = &self.body.exprs[id].kind;
+        let is_simple = match kind {
+            ExprKind::MethodCall { .. } => {
+                matches!(self.known.members.get(&id), Some(Member::Builtin(_)))
+            }
+            ExprKind::Call { .. }
+            | ExprKind::Let { .. }
+            | ExprKind::Assign { .. }
+            | ExprKind::AssignOp { .. }
+            | ExprKind::If { .. }
+            | ExprKind::Match { .. }
+            | ExprKind::Loop { .. }
+            | ExprKind::Block { .. } => false,
+            _ => true,
+        };
+        let mut only_reads = is_simple;
+        if is_simple {
+            kind.for_each_child(|child| only_reads = only_reads && self.only_reads(child));
+        }
+        only_reads
+    }
+
+    fn type_of(&self, id: ExprId) -> Type {
+        self.typed.types.get(self.known.exprs[id])
+    }
+
+    /// The memory that an expression stands for.
+    fn place(&self, id: ExprId) -> Option<Path> {
+        match self.body.exprs[id].kind {
+            ExprKind::Local(local) => Some(Path { root: Root::Local(local), steps: Vec::new() }),
+            ExprKind::Static(id) => Some(Path { root: Root::Static(id), steps: Vec::new() }),
+            ExprKind::Deref(pointer) => self.behind(pointer),
+            ExprKind::Field { base, .. } => match self.known.members.get(&id)? {
+                Member::Field(index) => Some(self.through(base)?.then(Step::Field(*index))),
+                _ => None,
+            },
+            ExprKind::Index { base, index } => {
+                let index = self.index(index)?;
+                if let Some(values) = self.values(base) {
+                    return Some(values.then(Step::Index(index)));
+                }
+                // This moves the pointer.
+                let mut path = self.behind(base)?;
+                match path.steps.last_mut() {
+                    Some(Step::Behind(count)) => *count = count.checked_add(index)?,
+                    _ if index == 0 => {}
+                    _ => return None,
+                }
+                Some(path)
+            }
+            _ => None,
+        }
+    }
+
+    /// The memory that a pointer, a slice or a text leads to.
+    fn behind(&self, pointer: ExprId) -> Option<Path> {
+        match self.body.exprs[pointer].kind {
+            ExprKind::AddressOf(place) => self.place(place),
+            ExprKind::Slice { base, from: None, to: None } => self.values(base),
+            ExprKind::Cast { value, .. } => match (self.type_of(value), self.type_of(pointer)) {
+                (Type::Pointer { to: from, .. }, Type::Pointer { to, .. })
+                | (Type::Slice { of: from, .. }, Type::Slice { of: to, .. })
+                    if from == to =>
+                {
+                    self.behind(value)
+                }
+                _ => None,
+            },
+            _ => Some(self.place(pointer)?.then(Step::Behind(0))),
+        }
+    }
+
+    /// The values that `base[…]` stands for. `None` if `base` is a pointer to a single value.
+    fn values(&self, base: ExprId) -> Option<Path> {
+        match self.type_of(base) {
+            Type::Array { .. } => self.place(base),
+            Type::Slice { .. } | Type::Str => self.behind(base),
+            Type::Pointer { to, .. } if matches!(self.typed.types.get(to), Type::Array { .. }) => {
+                self.behind(base)
+            }
+            _ => None,
+        }
+    }
+
+    /// What the left side of a `.` leads to, after the pointers that are followed by themselves.
+    fn through(&self, base: ExprId) -> Option<Path> {
+        match self.known.adjustment(base).derefs {
+            0 => self.place(base),
+            derefs => (1..derefs).try_fold(self.behind(base)?, |path, _| Some(path.then(Step::Behind(0)))),
+        }
+    }
+
+    /// The number between `[` and `]`, if it is a literal or a constant.
+    fn index(&self, id: ExprId) -> Option<u64> {
+        match self.body.exprs[id].kind {
+            ExprKind::Int { value, .. } => u64::try_from(value).ok(),
+            ExprKind::Const(id) => match self.typed.consts[id].value {
+                Some(ConstValue::Int(value)) => u64::try_from(value).ok(),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn describe(
+        &self,
+        function: FnId,
+        args: &[ExprId],
+        first: &Memory,
+        second: &Memory,
+        overlap: Overlap,
+    ) -> Diagnostic {
+        let name = self.program.function_name(&self.program.fns[function], self.names);
+        let span = |memory: &Memory| self.body.exprs[args[memory.param]].span;
+        let second_is_longer = second.path.steps.len() > first.path.steps.len();
+        if overlap == Overlap::Loaded {
+            let (loaded, from) = if second_is_longer { (second, first) } else { (first, second) };
+            let message = format!("an argument of `{name}` may lead into another one");
+            return Diagnostic::warning(Code::W0002, span(loaded), message)
+                .label("this pointer comes out of the other argument")
+                .also(span(from), "it may lead back into this")
+                .help(format!("if it can, write `{}`", self.with_alias(function, loaded.param)));
+        }
+        let (message, label) = match overlap {
+            Overlap::Part if second_is_longer => ("overlapping memory", "this is a part of it"),
+            Overlap::Part => ("overlapping memory", "this contains it"),
+            _ => ("the same memory", "passed again here"),
+        };
+        Diagnostic::error(Code::E0317, span(second), format!("two arguments of `{name}` lead to {message}"))
+            .label(label)
+            .also(span(first), "first passed here")
+            .help(format!("if this is meant, write `{}`", self.with_alias(function, second.param)))
+    }
+
+    /// How a parameter is written with an `alias`.
+    fn with_alias(&self, function: FnId, param: usize) -> String {
+        let called = &self.program.fns[function];
+        let ty = self.typed.types.name(self.typed.signatures[function].params[param], self.names);
+        if called.has_receiver && param == 0 {
+            return with_alias(if ty.starts_with("*const") { "*const self" } else { "*self" });
+        }
+        format!("{}: {}", self.names.get(called.params[param].name.name), with_alias(&ty))
+    }
+}

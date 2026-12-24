@@ -76,6 +76,8 @@ pub struct ImplItem {
 #[derive(Clone, Debug)]
 pub struct StructItem {
     pub is_pub: bool,
+    /// `alias struct`: every pointer to it is like a parameter with an `alias`.
+    pub is_alias: bool,
     pub name: Ident,
     pub shape: Shape,
     pub fields: Vec<FieldItem>,
@@ -137,6 +139,8 @@ pub struct FieldItem {
 pub struct Receiver {
     pub id: NodeId,
     pub kind: ReceiverKind,
+    /// Where its `alias` is, if it has one.
+    pub alias: Option<Span>,
     pub span: Span,
 }
 
@@ -153,6 +157,8 @@ pub struct Param {
     pub id: NodeId,
     pub name: Ident,
     pub ty: TypeExpr,
+    /// Where the `alias` in its type is, if there is one. It isn't a part of the type.
+    pub alias: Option<Span>,
 }
 
 #[derive(Clone, Debug)]

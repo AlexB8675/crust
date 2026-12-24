@@ -12,13 +12,13 @@ the program is compiled: constants, the first values of global variables, and th
 |---|---|
 | `Type`, `TypeId`, `Types` | A type, its number, and the list that stores each type once. A type refers to its parts by their numbers, so comparing two types compares two numbers. Built-in types have the same numbers everywhere, such as `TypeId::BOOL`. |
 | `Overlay` | The types that one function adds while it is checked. It reads the shared `Types` without changing them, so functions don't depend on each other. |
-| `Signature` | The types of a function's parameters and result. |
+| `Signature` | The types of a function's parameters and result, and which parameters count as ones with an `alias`. |
 | `Adt` | A struct or an enum, with the types of its fields. |
 | `Member`, `Adjustment` | What the name after a `.` or `::` refers to, and what happens to the value before it: how many pointers are followed, and whether a method gets its address. |
 | `Builtin` | A function that the language gives to arrays, slices or text: `len`, `as_ptr`, `as_bytes` and `get_unchecked`. |
 | `Pattern` | A checked pattern: pointers that it follows by itself are written out, numbers have their value, and names that aren't needed any more are gone. |
 | `Coverage` | What the search over the arms of a `match` found: a value that is missing, and which patterns some value gets to. |
-| `Layout`, `Layouts` | The size and alignment of every type, where its fields are, and how its values are passed around. |
+| `Layout`, `Layouts` | The size and alignment of every type, where its fields are, how its values are passed around, and whether there are pointers or an `alias struct` in it. |
 | `ConstValue` | A value that is known while the program is compiled. Arrays and structs share their parts, so copying one is quick, and `[0; 1000000]` is stored as one number. |
 | `Address`, `Step` | The address of a global variable or of a part of it. Every step has the type it starts from, because `as` can change the type of the pointer. |
 | `Global` | The type and the value of a constant or a global variable, and the type of its address. |
@@ -93,6 +93,14 @@ The same rows are often left on many ways, so the search remembers the lists it 
 still double with each part of the value. After a million steps the search gives up: a `match` that isn't covered by
 then needs an arm with `_` (E0313), and patterns that are never reached aren't reported.
 
+**Overlap.** After everything else, `overlap.rs` looks at all calls where two parameters are pointers without an
+`alias`, and at least one of them can be written through. It describes the memory that each argument leads to as a
+variable and the steps from there: fields, constant indexes, and pointers that are followed. If the steps of both
+are equal, or one has only more fields and indexes than the other, both lead to the same memory (E0317). If it also
+follows a pointer, that pointer comes out of the other argument's memory, and probably leads back into it (W0002).
+Indexes that aren't known are never reported, and neither are calls with another error. So every E0317 is certain,
+but many mistakes stay unnoticed.
+
 **Later checks.** Some rules need the final type: whether an operator works on it, whether a conversion is
 allowed, and whether a number fits. They are collected during the walk and checked at the end.
 
@@ -142,6 +150,20 @@ allowed, and whether a number fits. They are collected during the walk and check
   constant is such a value.
 - **A variable without a type yet** gets the type of the whole value assigned to it, not that of the first
   branch of an `if`. A suggestion in an error never decides a type: `could_unify` only tries.
+
+### `alias`
+
+The aliasing rule: if memory that a pointer parameter leads to changes while the function runs, it may only be used
+through that parameter. An `alias` on a parameter takes it out of the rule, for its own memory and as another way to
+that of others. `aliasing.rs` decides which parameters have one:
+
+- Those where it is written: `*alias T`, `*const alias [T]`, `*alias self`, `alias str`, or `alias` in front of an
+  enum that is a pointer or null. On other types it has no meaning (E0106).
+- Pointers to an `alias struct`, or to anything that has one inside it, not just a pointer to it.
+- All pointers in `extern` functions, since C promises nothing.
+
+`alias` is no part of the type, so `*alias T` and `*T` are the same. A struct that contains a pointer is no pointer
+parameter, whatever its layout is: the rule says nothing about where its pointer leads.
 
 ### Arrays, slices and text
 
