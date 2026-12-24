@@ -5,6 +5,7 @@
 mod cli;
 mod link;
 mod pipeline;
+mod project;
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -14,6 +15,7 @@ use std::process::Command as Process;
 pub use cli::{Action, Command, Compile, USAGE};
 pub use link::{LinkError, link};
 pub use pipeline::{BuildError, BuildRequest, Checked, Dump, Session, build, check, dump};
+pub use project::{Project, open};
 
 /// The program has errors.
 const EXIT_ERRORS: i32 = 1;
@@ -34,21 +36,21 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
 
 fn run_compiler(compile: &Compile) -> i32 {
     let mut session = Session::default();
-    let file = match session.read(&compile.file) {
-        Ok(file) => file,
+    let project = match open(&mut session, &compile.file) {
+        Ok(project) => project,
         Err(problem) => return fail(&problem),
     };
     let request = &compile.request;
     let program = match (compile.dump, compile.action) {
-        (Some(stage), _) => dump(&mut session, file, request, stage).map(|text| {
+        (Some(stage), _) => dump(&mut session, &project, request, stage).map(|text| {
             print(&text);
             None
         }),
         (None, Action::Check) => {
-            check(&mut session, file, request.profile);
+            check(&mut session, &project, request.profile);
             Ok(None)
         }
-        (None, Action::Build | Action::Run) => build(&mut session, file, request).map(Some),
+        (None, Action::Build | Action::Run) => build(&mut session, &project, request).map(Some),
     };
     let has_errors = session.diagnostics.has_errors();
     print_error(&session.take_messages());

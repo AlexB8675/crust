@@ -10,6 +10,7 @@ flow of a program run here, and it is what code generation reads.
 
 | Type | What it is |
 |---|---|
+| `Function` | The signature and the body of a function, and its path, which no other function has: `viewer::shapes::Circle::area`. |
 | `Global`, `GlobalId` | A constant or a global variable, with its type and its value as a `ConstValue`. |
 | `Body` | The slots and blocks of one function. |
 | `Slot` | The memory for one value. `_0` is the return value, then come the parameters, the variables and the temporaries. |

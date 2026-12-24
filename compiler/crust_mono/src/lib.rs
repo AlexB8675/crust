@@ -96,12 +96,13 @@ mod tests {
             (SourceMap::default(), Interner::default(), Diagnostics::default());
         let id = sources.add("test.crust".into(), source.into());
         let tokens = crust_syntax::lex(id, &sources, &mut names, &mut out);
-        let expanded = crust_expand::expand(crust_syntax::parse(&tokens, &names, &mut out), &mut out);
-        let resolutions = crust_resolve::resolve(&expanded.file, &names, &mut out);
-        let hir = crust_hir::lower(&expanded, &resolutions, &names, &mut out);
+        let files = crust_source::IdVec::from_iter([Some(crust_syntax::parse(&tokens, &names, &mut out))]);
+        let tree = crust_resolve::ModuleTree::single_file(id);
+        let resolutions = crust_resolve::resolve(&tree, &files, &names, &mut out);
+        let hir = crust_hir::lower(&tree, &files, &resolutions, &names, &mut out);
         let typed = crust_typeck::check(&hir, &names, &mut out);
         assert!(!out.has_errors(), "{source}");
-        let program = crust_mir::build(&hir, &typed, BuildOptions { overflow_checks: false });
+        let program = crust_mir::build(&hir, &typed, &names, BuildOptions { overflow_checks: false });
         let Reachable { functions, globals } = reachable(&program, program.main.unwrap());
         let functions = functions.iter().map(|id| program.fns[*id].name);
         let globals = globals.iter().map(|id| program.global(*id).name);

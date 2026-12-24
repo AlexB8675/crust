@@ -31,7 +31,7 @@ pub fn define(session: &Session, input: &Input) -> Globals {
             GlobalId::Static(_) if global.mutable => GlobalKind::Variable,
             GlobalId::Static(_) => GlobalKind::ReadOnly,
         };
-        let name = format!("crust.{}", input.names.get(global.name.name));
+        let name = format!("crust.{}", global.path);
         let address = session.new_global(&name, content.llvm_type(session, layout), layout.align, kind);
         globals.insert(*id, address);
         contents.push((address, layout, content));

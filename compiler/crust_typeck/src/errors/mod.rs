@@ -27,7 +27,7 @@ impl Checker<'_> {
 
     /// The type as it is written in the source. A part that isn't known yet is `_`.
     fn name_of(&self, ty: TypeId) -> String {
-        self.infer.name(ty, self.names)
+        self.infer.name(ty)
     }
 
     /// How a message refers to a type.

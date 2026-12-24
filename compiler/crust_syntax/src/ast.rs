@@ -18,6 +18,7 @@ pub struct File {
 
 #[derive(Clone, Debug)]
 pub enum Item {
+    Use(UseItem),
     Fn(FnItem),
     Extern(ExternBlock),
     Struct(StructItem),
@@ -31,16 +32,35 @@ pub enum Item {
 }
 
 impl Item {
-    /// The name that it defines. An `extern` block can define several, and an `impl` block defines none.
+    /// The name that it defines. A `use` or an `extern` block can bring in several, and an `impl` block defines none.
     pub fn name(&self) -> Option<Ident> {
         match self {
             Item::Fn(item) => Some(item.name),
             Item::Struct(item) => Some(item.name),
             Item::Enum(item) => Some(item.name),
             Item::Const(item) | Item::Static(item) => Some(item.name),
-            Item::Extern(_) | Item::Impl(_) | Item::Error(_) => None,
+            Item::Use(_) | Item::Extern(_) | Item::Impl(_) | Item::Error(_) => None,
         }
     }
+}
+
+/// `use a::b;`, or `pub use a::b;` if other modules can use the name too.
+#[derive(Clone, Debug)]
+pub struct UseItem {
+    pub is_pub: bool,
+    /// `None` if nothing of it could be read.
+    pub tree: Option<UseTree>,
+    /// Whether it has a syntax error. Names that it should bring in may then be missing.
+    pub is_broken: bool,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum UseTree {
+    /// `a::b`, or `a::b as c`
+    Name { path: Path, rename: Option<Ident> },
+    /// `a::{b, c::d}`
+    Group { prefix: Path, trees: Vec<UseTree> },
 }
 
 #[derive(Clone, Debug)]
@@ -165,7 +185,7 @@ pub struct Param {
 pub enum TypeExpr {
     Name {
         id: NodeId,
-        name: Ident,
+        path: Path,
     },
     Unit(Span),
     /// At least one type in parentheses. A single one has a `,` after it.
@@ -194,7 +214,7 @@ pub enum TypeExpr {
 impl TypeExpr {
     pub fn span(&self) -> Span {
         match self {
-            TypeExpr::Name { name, .. } => name.span,
+            TypeExpr::Name { path, .. } => path.span(),
             TypeExpr::Unit(span)
             | TypeExpr::Tuple(_, span)
             | TypeExpr::Pointer { span, .. }
@@ -293,12 +313,18 @@ pub struct Expr {
     pub span: Span,
 }
 
-/// A name, with those of what it is in: `length`, or `Point::length`.
+/// A name, with those of what it is in: `length`, `Point::length`, or `shapes::Point::length`.
 #[derive(Clone, Debug)]
 pub struct Path {
     /// Empty for most names, and an empty list needs no memory of its own.
     pub prefix: Vec<Ident>,
     pub name: Ident,
+}
+
+impl Path {
+    pub fn span(&self) -> Span {
+        self.prefix.first().map_or(self.name.span, |first| first.span.to(self.name.span))
+    }
 }
 
 /// `x: 1` in a struct literal. `x` alone stands for `x: x`.

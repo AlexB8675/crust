@@ -1,10 +1,14 @@
+mod modules;
+
 use crust_diagnostics::Code::*;
 use crust_diagnostics::{Code, Diagnostic, Diagnostics};
-use crust_source::{Id, Interner, SourceMap};
+use crust_source::{Id, IdVec, Interner, SourceMap};
 use crust_syntax::ast::{Block, Expr, ExprKind, File, Item, NodeId, Pattern, PatternKind, Stmt};
 use crust_syntax::{lex, parse};
 
-use crate::{AdtId, ConstId, Resolution, Resolutions, resolve};
+use rustc_hash::FxHashMap;
+
+use crate::{AdtId, ConstId, ModuleId, ModuleTree, Resolution, Resolutions, resolve};
 
 struct Resolved {
     file: File,
@@ -12,13 +16,20 @@ struct Resolved {
     errors: Vec<Diagnostic>,
 }
 
+impl Resolved {
+    fn names(&self) -> &FxHashMap<NodeId, Resolution> {
+        &self.resolutions.names[ModuleId::from_index(0)]
+    }
+}
+
 fn resolved(source: &str) -> Resolved {
     let (mut sources, mut names, mut out) =
         (SourceMap::default(), Interner::default(), Diagnostics::default());
     let id = sources.add("test.crust".into(), source.into());
     let tokens = lex(id, &sources, &mut names, &mut out);
-    let file = parse(&tokens, &names, &mut out);
-    let resolutions = resolve(&file, &names, &mut out);
+    let files = IdVec::from_iter([Some(parse(&tokens, &names, &mut out))]);
+    let resolutions = resolve(&ModuleTree::single_file(id), &files, &names, &mut out);
+    let file = files.into_iter().flatten().next().unwrap();
     Resolved { file, resolutions, errors: out.into_sorted() }
 }
 
@@ -64,7 +75,7 @@ fn a_later_let_shadows_an_earlier_one_after_its_own_value() {
     else {
         panic!("expected two variables");
     };
-    let refers_to = |expr: &Expr| resolved.resolutions.names[&expr.id];
+    let refers_to = |expr: &Expr| resolved.names()[&expr.id];
     assert_eq!(refers_to(value), Resolution::Local(variable(first)));
     assert_eq!(refers_to(body.tail.as_ref().unwrap()), Resolution::Local(variable(second)));
 }
@@ -153,7 +164,7 @@ fn uses_of_a_broken_or_ambiguous_function_are_quiet() {
         Stmt::Expr(expr) if matches!(expr.kind, ExprKind::Path(_)) => expr.id,
         _ => panic!("expected a name"),
     };
-    assert_eq!(resolved.resolutions.names[&tail_of_first], Resolution::Error);
+    assert_eq!(resolved.names()[&tail_of_first], Resolution::Error);
     let found: Vec<_> = resolved.errors.iter().map(|error| error.code).collect();
     assert_eq!(found, [E0102, E0201]);
 }
@@ -186,10 +197,10 @@ fn structs_are_types() {
         struct P { a: i32, next: *P, both: (P, Q) } struct Q; impl P { fn new() -> Self { Self { a: 1 } } }";
     let resolved = resolved(source);
     assert!(resolved.errors.is_empty(), "{:?}", resolved.errors);
-    let mut found: Vec<_> = resolved.resolutions.names.iter().map(|(id, name)| (id.index(), *name)).collect();
+    let mut found: Vec<_> = resolved.names().iter().map(|(id, name)| (id.index(), *name)).collect();
     found.sort_by_key(|(id, _)| *id);
     let adts = found.iter().map(|(_, name)| match name {
-        Resolution::Adt(id) => id.index(),
+        Resolution::Adt(id) | Resolution::Member(id) => id.index(),
         other => panic!("{other:?}"),
     });
     assert_eq!(adts.collect::<Vec<_>>(), [0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1, 0, 0, 0]);
@@ -204,7 +215,6 @@ fn unknown_types_in_every_place() {
         "impl X { fn f(self) -> Self { self } }",
         "fn f() { X { a: 1 }; }",
         "fn f() { X::new(); }",
-        "fn f() { X::Y::new(); }",
         "fn f() { i32 { a: 1 }; }",
         "fn f() { f { a: 1 }; }",
         "fn f() { f::new(); }",
@@ -216,7 +226,6 @@ fn unknown_types_in_every_place() {
         "fn f() { Self(1); Self(2); }",
         "struct P; struct Q; fn f() { P::Q::new(); }",
         "struct P; fn f() { P::i32::new(); }",
-        "struct P; fn f() { X::P::new(); }",
         "struct P; struct Q; fn f() { P::Q::R::new(); }",
     ] {
         assert_eq!(codes(source), [E0202], "{source}");
@@ -224,7 +233,8 @@ fn unknown_types_in_every_place() {
     assert_eq!(help("struct Point; fn f(a: Pont) { }").as_deref(), Some("did you mean `Point`?"));
     let message = |source: &str| resolved(source).errors[0].message.clone();
     assert_eq!(message("struct P; struct Q; fn f() { P::Q::new(); }"), "there is no type `Q` in `P`");
-    assert_eq!(message("struct Q; fn f() { X::Q::new(); }"), "unknown type `X`");
+    assert_eq!(message("struct Q; fn f() { X::Q::new(); }"), "unknown module `X`");
+    assert_eq!(codes("struct Q; fn f() { X::Q::new(); }"), [E0200]);
 }
 
 #[test]
@@ -381,7 +391,7 @@ fn a_name_that_fits_a_struct_without_fields_is_not_a_variable() {
     let resolved =
         resolved("fn f() { let Unit = 1; let V = 1; let M = 1; } struct Unit; enum V { A } struct M(i32);");
     let found = body(&resolved.file).stmts.iter().map(|stmt| match stmt {
-        Stmt::Let { pattern, .. } => resolved.resolutions.names.get(&variable(pattern)).copied(),
+        Stmt::Let { pattern, .. } => resolved.names().get(&variable(pattern)).copied(),
         Stmt::Expr(_) => None,
     });
     let unit = Resolution::Adt(AdtId::from_index(0));
@@ -401,7 +411,7 @@ fn a_variable_in_two_alternatives_is_the_same_one() {
         _ => panic!("expected a tuple"),
     });
     let [first, second] = ids.collect::<Vec<_>>()[..] else { panic!("expected two alternatives") };
-    let names = &resolved.resolutions.names;
+    let names = resolved.names();
     assert_eq!(names.get(&first), None);
     assert_eq!(names[&second], Resolution::Local(first));
     assert_eq!(names[&body.tail.as_ref().unwrap().id], Resolution::Local(first));
@@ -442,7 +452,7 @@ fn a_length_in_a_signature_is_not_a_parameter() {
     for signature in ["(N: usize, a: [i32; N]) -> [i32; N]", "(a: [i32; N], N: usize) -> [i32; N]"] {
         let resolved = resolved(&format!("const N: usize = 4; fn f{signature} {{ N; a }}"));
         assert_eq!(resolved.errors.len(), 0, "{signature}");
-        let names = resolved.resolutions.names.values();
+        let names = resolved.names().values();
         let constants = names.filter(|name| matches!(name, Resolution::Const(_))).count();
         assert_eq!(constants, 2, "{signature}");
     }
@@ -463,7 +473,10 @@ fn constants_and_globals_are_known_everywhere() {
     let resolved = resolved("const A: i32 = 1; static B: i32 = A; const C: i32 = A;");
     let Item::Static(item) = &resolved.file.items[1] else { panic!("the second item is a `static`") };
     let resolutions = resolved.resolutions;
-    assert_eq!(resolutions.names[&item.value.id], Resolution::Const(ConstId::from_index(0)));
+    assert_eq!(
+        resolutions.names[ModuleId::from_index(0)][&item.value.id],
+        Resolution::Const(ConstId::from_index(0))
+    );
     assert_eq!((resolutions.consts.len(), resolutions.statics.len()), (2, 1));
 }
 
@@ -505,7 +518,7 @@ fn the_name_of_a_constant_in_a_pattern_is_not_a_variable() {
     let Stmt::Expr(Expr { kind: ExprKind::Match { arms, .. }, .. }) = &body(&resolved.file).stmts[0] else {
         panic!("the first statement is a `match`")
     };
-    let resolution = |id| resolved.resolutions.names.get(&id).copied();
+    let resolution = |id| resolved.names().get(&id).copied();
     let constant = |index| Some(Resolution::Const(ConstId::from_index(index)));
     assert_eq!(resolution(variable(&arms[0].pattern)), constant(0));
     let PatternKind::Or(alternatives) = &arms[1].pattern.kind else { panic!("`B | 3`") };

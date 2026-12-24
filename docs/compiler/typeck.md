@@ -192,6 +192,9 @@ parameter, whatever its layout is: the rule says nothing about where its pointer
 - A method with `*self` or `*const self` gets the address of the value. For `*self`, the value must be one that can
   change (E0307, E0315). A value that is in no variable can: the method then changes a copy that nobody else sees.
 - Changing a field needs a variable with `mut`, or a pointer without `const`, just like changing the whole value.
+- A field or a method that is private in the module where it is used is E0207, once per function. Which module that is
+  can only be said here, after the type of `a` is known. Help never mentions private members.
+- Messages show the path of a type, as in `shapes::Circle`.
 - Members are found with one hash lookup. `Point::length` can also be called like any other function, with the
   value as its first argument.
 

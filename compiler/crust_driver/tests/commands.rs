@@ -115,7 +115,7 @@ fn output_in_use() {
 fn files_that_cannot_be_used() {
     assert_fails(&["check", "nope.crust"], 2, &["can't read `nope.crust`"]);
     let file = source("unusable", "a.crust", SUM);
-    assert_fails(&["check", path(file.parent().unwrap())], 2, &["can't read"]);
+    assert_fails(&["check", path(file.parent().unwrap())], 2, &["it has no `src/main.crust`"]);
     // The source must survive a mistake like this.
     assert_fails(&["build", path(&file), "-o", path(&file)], 2, &["would replace the source file"]);
     assert_eq!(fs::read_to_string(&file).unwrap(), SUM);

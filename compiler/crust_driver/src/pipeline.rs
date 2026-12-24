@@ -5,14 +5,16 @@ use std::{fs, io};
 
 use crust_codegen::{Input, Options, Profile, emit_ir, emit_object};
 use crust_diagnostics::{Code, Diagnostic, Diagnostics, Severity, render};
-use crust_expand::Expanded;
+use crust_expand::Expansions;
 use crust_mir::{self as mir, BuildOptions, GlobalId};
 use crust_mono::Reachable;
-use crust_resolve::FnId;
-use crust_source::{FileId, Interner, SourceMap, Span};
+use crust_resolve::{FnId, ModuleId};
+use crust_source::{FileId, IdVec, Interner, SourceMap, Span};
+use crust_syntax::ast::File;
 use crust_typeck::{Layouts, TypeId, Typed, Types};
 
 use crate::link;
+use crate::project::Project;
 
 /// How many errors and warnings are printed. Nobody reads more at once, and a broken file can have thousands.
 const MOST_MESSAGES: usize = 100;
@@ -48,7 +50,7 @@ pub struct BuildRequest {
     pub cpu: String,
     /// Whether the aliasing rule is switched off.
     pub assume_alias: bool,
-    /// `None` puts the program in a `build` folder beside the source file.
+    /// `None` puts the program in a `build` folder, in the project or beside the source file.
     pub output: Option<PathBuf>,
 }
 
@@ -61,21 +63,6 @@ pub enum BuildError {
 }
 
 impl Session {
-    /// Reads a source file. The error says why that isn't possible.
-    pub fn read(&mut self, path: &Path) -> Result<FileId, String> {
-        let name = path.display();
-        let bytes = fs::read(path).map_err(|error| format!("can't read `{name}`: {error}"))?;
-        if u32::try_from(bytes.len()).is_err() {
-            return Err(format!("can't read `{name}`: source files must be smaller than 4 GB"));
-        }
-        let text = String::from_utf8(bytes).map_err(|error| {
-            let valid = &error.as_bytes()[..error.utf8_error().valid_up_to()];
-            let line = valid.iter().filter(|byte| **byte == b'\n').count() + 1;
-            format!("can't read `{name}`: line {line} is not UTF-8 text")
-        })?;
-        Ok(self.sources.add(path.into(), text))
-    }
-
     /// Takes the errors and warnings found so far, as text that is empty if there are none. Only the first
     /// [`MOST_MESSAGES`] are written out, and errors before warnings if there are more.
     pub fn take_messages(&mut self) -> String {
@@ -101,33 +88,39 @@ impl Session {
     }
 }
 
-fn parse(session: &mut Session, file: FileId) -> Expanded {
+/// Parses the file of every module that has one.
+fn parse(session: &mut Session, project: &Project) -> IdVec<ModuleId, Option<File>> {
     let Session { sources, names, diagnostics } = session;
-    let tokens = crust_syntax::lex(file, sources, names, diagnostics);
-    crust_expand::expand(crust_syntax::parse(&tokens, names, diagnostics), diagnostics)
+    let mut expansions = Expansions::default();
+    let mut parse = |file: &Option<FileId>| {
+        let tokens = crust_syntax::lex((*file)?, sources, names, diagnostics);
+        let parsed = crust_syntax::parse(&tokens, names, diagnostics);
+        Some(crust_expand::expand(parsed, &mut expansions, diagnostics))
+    };
+    project.files.iter().map(&mut parse).collect()
 }
 
-fn lower(session: &mut Session, file: FileId) -> crust_hir::Program {
-    let expanded = parse(session, file);
+fn lower(session: &mut Session, project: &Project) -> crust_hir::Program {
+    let files = parse(session, project);
     let Session { names, diagnostics, .. } = session;
-    let resolutions = crust_resolve::resolve(&expanded.file, names, diagnostics);
-    let program = crust_hir::lower(&expanded, &resolutions, names, diagnostics);
+    let resolutions = crust_resolve::resolve(&project.tree, &files, names, diagnostics);
+    let program = crust_hir::lower(&project.tree, &files, &resolutions, names, diagnostics);
     assert_valid(|| crust_hir::verify(&program));
     program
 }
 
-/// Finds every error in a file. Returns the program if there are none.
+/// Finds every error in a program. Returns the program if there are none.
 ///
 /// Type checking runs even after errors in the stages before it, so that all of them are reported at once.
-pub fn check(session: &mut Session, file: FileId, profile: Profile) -> Option<Checked> {
-    let hir = lower(session, file);
+pub fn check(session: &mut Session, project: &Project, profile: Profile) -> Option<Checked> {
+    let hir = lower(session, project);
     let Session { names, diagnostics, .. } = session;
     let typed = crust_typeck::check(&hir, names, diagnostics);
     if diagnostics.has_errors() {
         return None;
     }
     let options = BuildOptions { overflow_checks: profile == Profile::Debug };
-    let mut program = mir::build(&hir, &typed, options);
+    let mut program = mir::build(&hir, &typed, names, options);
     let Typed { types, layouts, .. } = typed;
     assert_valid(|| mir::verify(&program, &types));
     mir::check_initialized(&program, &types, names, diagnostics);
@@ -152,32 +145,51 @@ fn assert_valid(verify: impl FnOnce() -> Result<(), String>) {
 /// even if the program has errors.
 pub fn dump(
     session: &mut Session,
-    file: FileId,
+    project: &Project,
     request: &BuildRequest,
     stage: Dump,
 ) -> Result<String, BuildError> {
     match stage {
-        Dump::Ast => return Ok(crust_syntax::print_ast(&parse(session, file).file, &session.names)),
-        Dump::Hir => return Ok(crust_hir::print_hir(&lower(session, file), &session.names)),
+        Dump::Ast => return Ok(print_files(session, project)),
+        Dump::Hir => return Ok(crust_hir::print_hir(&lower(session, project), &session.names)),
         Dump::Mir | Dump::MirGraph | Dump::LlvmIr => {}
     }
-    let checked = check(session, file, request.profile).ok_or(BuildError::Program)?;
+    let checked = check(session, project, request.profile).ok_or(BuildError::Program)?;
     match stage {
         Dump::Mir => Ok(mir::print_mir(&checked.program, &checked.types, &session.names)),
         Dump::MirGraph => Ok(mir::print_graph(&checked.program, &checked.types, &session.names)),
-        _ => generate(session, file, &checked, request, emit_ir),
+        _ => generate(session, project, &checked, request, emit_ir),
     }
 }
 
+/// Prints the syntax trees of all files. If there are several, the path of each stands in front.
+fn print_files(session: &mut Session, project: &Project) -> String {
+    let files = parse(session, project);
+    let mut out = String::new();
+    for (module, file) in files.iter_enumerated() {
+        let (Some(parsed), Some(file)) = (file, project.files[module]) else { continue };
+        if files.len() > 1 {
+            let space = if out.is_empty() { "" } else { "\n" };
+            out += &format!("{space}// {}\n", session.sources.display_path(file));
+        }
+        out += &crust_syntax::print_ast(parsed, &session.names);
+    }
+    out
+}
+
 /// Builds a program and returns where it is.
-pub fn build(session: &mut Session, file: FileId, request: &BuildRequest) -> Result<PathBuf, BuildError> {
-    let checked = check(session, file, request.profile).ok_or(BuildError::Program)?;
+pub fn build(
+    session: &mut Session,
+    project: &Project,
+    request: &BuildRequest,
+) -> Result<PathBuf, BuildError> {
+    let checked = check(session, project, request.profile).ok_or(BuildError::Program)?;
     let temporary =
         TemporaryFolder::new().map_err(|error| tool(format!("can't make a temporary folder: {error}")))?;
     let object = temporary.0.join("program.obj");
-    generate(session, file, &checked, request, |input, options| emit_object(input, options, &object))?;
+    generate(session, project, &checked, request, |input, options| emit_object(input, options, &object))?;
 
-    let output = output_path(session.sources.path(file), request)?;
+    let output = output_path(project, &session.sources, request)?;
     link(&object, &output).map_err(tool)?;
     Ok(output)
 }
@@ -189,13 +201,14 @@ fn tool(problem: impl ToString) -> BuildError {
 /// Hands everything that `main` needs to code generation.
 fn generate<T>(
     session: &mut Session,
-    file: FileId,
+    project: &Project,
     checked: &Checked,
     request: &BuildRequest,
     emit: impl FnOnce(&Input, &Options) -> Result<T, crust_codegen::CodegenError>,
 ) -> Result<T, BuildError> {
     let Checked { program, types, layouts } = checked;
-    let main = find_main(checked, file, &mut session.diagnostics).ok_or(BuildError::Program)?;
+    let main =
+        find_main(checked, project.main_file(), &mut session.diagnostics).ok_or(BuildError::Program)?;
     let Reachable { functions, globals } = crust_mono::reachable(program, main);
     check_size(checked, &globals, &mut session.diagnostics).ok_or(BuildError::Program)?;
     let (names, sources) = (&session.names, &session.sources);
@@ -243,20 +256,26 @@ fn check_size(checked: &Checked, globals: &[GlobalId], out: &mut Diagnostics) ->
 }
 
 /// Decides where the program goes, and makes the folder for it.
-fn output_path(source: &Path, request: &BuildRequest) -> Result<PathBuf, BuildError> {
+fn output_path(
+    project: &Project,
+    sources: &SourceMap,
+    request: &BuildRequest,
+) -> Result<PathBuf, BuildError> {
     let mut output = request.output.clone().unwrap_or_else(|| {
         let folder = if request.profile == Profile::Debug { "debug" } else { "release" };
-        let mut name = source.file_stem().unwrap_or_default().to_os_string();
+        let mut name = project.name.clone();
         name.push(".exe");
-        source.with_file_name("build").join(folder).join(name)
+        project.build.join(folder).join(name)
     });
     if output.extension().is_none() {
         output.set_extension("exe");
     }
-    if let (Ok(output), Ok(source)) = (fs::canonicalize(&output), fs::canonicalize(source))
-        && output == source
-    {
-        return Err(tool(format!("`{}` would replace the source file", output.display())));
+    if let Ok(found) = fs::canonicalize(&output) {
+        let is_found =
+            |path: &Path| fs::canonicalize(project.root.join(path)).is_ok_and(|path| path == found);
+        if sources.paths().any(is_found) {
+            return Err(tool(format!("`{}` would replace the source file", output.display())));
+        }
     }
     if let Some(folder) = output.parent() {
         fs::create_dir_all(folder)

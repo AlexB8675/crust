@@ -6,46 +6,54 @@ mod patterns;
 mod types;
 
 use crust_diagnostics::{Code, Diagnostic, Diagnostics};
-use crust_expand::Expanded;
 use crust_resolve::{
-    AdtId, Container, PrimitiveType, Resolution, Resolutions, Suggester, consts, functions, primitive,
-    statics,
+    AdtId, Container, LibraryId, ModuleId, ModuleTree, PrimitiveType, Resolution, Resolutions, Suggester,
+    functions, primitive,
 };
 use crust_source::{IdVec, Ident, Interner, Span, Symbol};
-use crust_syntax::ast::{self, FnItem, GlobalItem, NodeId, Receiver, ReceiverKind, Stmt, TypeExpr};
+use crust_syntax::ast::{self, File, FnItem, GlobalItem, NodeId, Receiver, ReceiverKind, Stmt, TypeExpr};
 use rustc_hash::FxHashMap;
 
 use crate::hir::*;
 use patterns::if_let;
 use types::{Adts, TypeLowerer};
 
-/// Lowers everything that a file defines.
+/// Lowers everything that the modules in `tree` define. `files` has the file of each, unless that couldn't be read.
 pub fn lower(
-    expanded: &Expanded,
+    tree: &ModuleTree,
+    files: &IdVec<ModuleId, Option<File>>,
     resolutions: &Resolutions,
     names: &Interner,
     out: &mut Diagnostics,
 ) -> Program {
-    let file = &expanded.file;
-    let mut types = TypeLowerer { resolutions, names, refs: IdVec::new(), lengths: Vec::new() };
-    let adts = Adts::lower(file, &mut types);
-    let mut shared = Shared { resolutions, names, out, adts: &adts, suggester: Suggester::default() };
-    let fns = functions(file)
-        .map(|(function, container)| shared.lowerer(&mut types).function(function, container))
-        .collect();
-    let consts = consts(file).map(|item| shared.lowerer(&mut types).global(item)).collect();
-    let statics = statics(file).map(|item| shared.lowerer(&mut types).global(item)).collect();
+    let module = tree.libraries[LibraryId::PROGRAM].root;
+    let mut types = TypeLowerer { resolutions, names, module, refs: IdVec::new(), lengths: Vec::new() };
+    let adts = Adts::lower(files, &mut types);
+    let mut shared = Shared { tree, names, out, adts: &adts, suggester: Suggester::default() };
+    let (mut fns, mut consts, mut statics) = (IdVec::new(), IdVec::new(), IdVec::new());
+    for (module, file) in files.iter_enumerated() {
+        types.module = module;
+        let Some(file) = file else { continue };
+        for (function, container) in functions(file) {
+            fns.push(shared.lowerer(&mut types).function(function, container));
+        }
+        crust_resolve::consts(file).for_each(|item| _ = consts.push(shared.lowerer(&mut types).global(item)));
+        crust_resolve::statics(file)
+            .for_each(|item| _ = statics.push(shared.lowerer(&mut types).global(item)));
+    }
     // There can be lengths inside of lengths, so that these get more.
     let mut lengths = IdVec::new();
-    while let Some(&length) = types.lengths.get(lengths.len()) {
+    while let Some(&(module, length)) = types.lengths.get(lengths.len()) {
+        types.module = module;
         lengths.push(shared.lowerer(&mut types).value(length));
     }
-    Program { fns, adts: adts.all, consts, statics, lengths, types: types.refs, main: resolutions.main }
+    let main = resolutions.main;
+    Program { modules: tree.clone(), fns, adts: adts.all, consts, statics, lengths, types: types.refs, main }
 }
 
 /// What lowering each function and each constant needs.
 struct Shared<'a> {
-    resolutions: &'a Resolutions,
+    tree: &'a ModuleTree,
     names: &'a Interner,
     out: &'a mut Diagnostics,
     adts: &'a Adts,
@@ -55,7 +63,7 @@ struct Shared<'a> {
 impl Shared<'_> {
     fn lowerer<'a, 'p>(&'a mut self, types: &'a mut TypeLowerer<'p>) -> Lowerer<'a, 'p> {
         Lowerer {
-            resolutions: self.resolutions,
+            tree: self.tree,
             names: self.names,
             out: self.out,
             types,
@@ -72,7 +80,7 @@ impl Shared<'_> {
 
 /// Lowers one function, or the value of a constant.
 struct Lowerer<'a, 'p> {
-    resolutions: &'a Resolutions,
+    tree: &'a ModuleTree,
     names: &'a Interner,
     out: &'a mut Diagnostics,
     types: &'a mut TypeLowerer<'p>,
@@ -91,7 +99,9 @@ impl<'p> Lowerer<'_, 'p> {
     fn function(mut self, function: &'p FnItem, container: Container<'p>) -> Function {
         let owner = match container {
             Container::Impl(block) => match block.ty {
-                TypeExpr::Name { id, .. } => self.types.adt(id),
+                TypeExpr::Name { id, .. } if let Some(Resolution::Adt(adt)) = self.types.resolution(id) => {
+                    Some(adt)
+                }
                 _ => None,
             },
             Container::File | Container::Extern => None,
@@ -110,9 +120,12 @@ impl<'p> Lowerer<'_, 'p> {
         }
         let ret = function.ret.as_ref().map(|ty| self.types.ty(ty));
         let root = function.body.as_ref().map(|body| self.block(body));
-        let body = root.map(|root| Body { locals: self.locals, exprs: self.exprs, root });
+        let module = self.types.module;
+        let body = root.map(|root| Body { module, locals: self.locals, exprs: self.exprs, root });
         Function {
             name: function.name,
+            module,
+            is_pub: function.is_pub,
             owner,
             is_extern: matches!(container, Container::Extern),
             has_receiver: function.receiver.is_some(),
@@ -132,7 +145,7 @@ impl<'p> Lowerer<'_, 'p> {
     /// Lowers the value of a constant, or the length of an array.
     fn value(mut self, value: &'p ast::Expr) -> Body {
         let root = self.expr(value);
-        Body { locals: self.locals, exprs: self.exprs, root }
+        Body { module: self.types.module, locals: self.locals, exprs: self.exprs, root }
     }
 
     /// The type of `self`, `*self` or `*const self`.
@@ -210,11 +223,11 @@ impl<'p> Lowerer<'_, 'p> {
                 self.misplaced_range([from, to].into_iter().flatten().map(|end| &**end), expr.span)
             }
             ast::ExprKind::StructLiteral { path, fields } => {
-                let variant = self.variant(expr.id, path, "value");
+                let variant = self.variant(expr.id, path.name, "value");
                 self.struct_literal(variant, path.name.span, fields, expr.span)
             }
             ast::ExprKind::Call { callee, args } => match &callee.kind {
-                ast::ExprKind::Path(path) if let Some(variant) = self.known_variant(callee.id, path) => {
+                ast::ExprKind::Path(_) if let Some(variant) = self.known_variant(callee.id) => {
                     self.tuple_struct(variant, callee, args)
                 }
                 _ => ExprKind::Call { callee: self.expr(callee), args: self.exprs(args) },
@@ -310,16 +323,19 @@ impl<'p> Lowerer<'_, 'p> {
     }
 
     fn path(&mut self, node: NodeId, path: &'p ast::Path, span: Span) -> ExprKind {
-        if let Some(variant) = self.known_variant(node, path) {
+        if let Some(variant) = self.known_variant(node) {
             return self.variant_alone(variant, span);
         }
-        match path.prefix[..] {
-            [] => {}
-            [ty] => return ExprKind::TypeMember { ty: self.types.named(node, ty), name: path.name },
-            // No type has another type in it, which was reported when names were resolved.
-            _ => return ExprKind::Error,
-        }
-        match self.resolutions.names[&node] {
+        let member = |ty| ExprKind::TypeMember { ty, name: path.name };
+        let Some(resolution) = self.types.resolution(node) else {
+            return member(self.types.primitive(*path.prefix.last().expect("a type alone isn't a value")));
+        };
+        match resolution {
+            Resolution::Member(adt) => {
+                let first = path.prefix.first().expect("a member is in a type");
+                let last = path.prefix.last().expect("a member is in a type");
+                member(self.types.adt(adt, first.span.to(last.span)))
+            }
             Resolution::Local(local) => match self.local_ids.get(&local) {
                 Some(local) => ExprKind::Local(*local),
                 None => {
@@ -336,6 +352,7 @@ impl<'p> Lowerer<'_, 'p> {
                 self.enum_alone(id, "value", span);
                 ExprKind::Error
             }
+            Resolution::Variant(..) | Resolution::Module(_) => unreachable!("it can't get here"),
             Resolution::Error => ExprKind::Error,
         }
     }

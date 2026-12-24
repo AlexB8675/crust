@@ -20,16 +20,17 @@ run shows every independent mistake.
 - Everything has a code, and every code has a page with a wrong and a corrected example.
 - A warning never stops a program from being built, and never changes the exit code of `crust`. It is only for
   code that does nothing, where nobody can want it that way.
-- All labels of an error are in the same file. This changes when modules arrive.
+- Labels can be in different files. The one with the primary label is shown first.
+- A label can point at a file as a whole, or a folder, that has no text. Then only its path is shown.
 - Stages may report in any order. `into_sorted` puts errors in source order, so output never depends on
   how the compiler works inside.
 
 ## Algorithms
 
-- **Printing:** labels become markers with a line, a start and a width, sorted by position. Each line is
-  printed once, with one row per marker below it. A tab prints as four spaces, in the line and in the
-  marker row alike, so they stay aligned. Chinese, Japanese and Korean characters and most emoji count as two
-  columns. A span over several lines is marked on its first line.
+- **Printing:** labels become markers with a line, a start and a width, sorted by position. Each line is printed
+  once, with one row per marker below it. Other files follow, each after a line with `:::`. A tab prints as four
+  spaces, in the line and in the marker row alike, so they stay aligned. Chinese, Japanese and Korean characters and
+  most emoji count as two columns. A span over several lines is marked on its first line.
 - **Long lines** are cut to 160 columns around the marker, with a `…` where something is missing. If two
   labels on one line are too far apart for that, the line is printed once for each.
 - **Cost:** sorting takes `n log n` for `n` errors. Printing one error only touches the lines it shows, and

@@ -1,0 +1,84 @@
+exit code: 1
+
+output:
+
+errors:
+error[E0207]: the function `check` is private
+  --> src/main.crust:1:39
+   |
+ 1 | use bank::{Account, open, log::write, check};
+   |                                       ^^^^^ can't be used here
+   |
+  ::: src/bank.crust:19:4
+   |
+19 | fn check(owner: i32) -> bool { owner > 0 }
+   |    ----- defined here without `pub`
+
+error[E0207]: the function `entries` is private
+ --> src/main.crust:2:16
+  |
+2 | use bank::log::entries as count;
+  |                ^^^^^^^ can't be used here
+  |
+ ::: src/bank/log.crust:8:4
+  |
+8 | fn entries() { }
+  |    ------- defined here without `pub`
+
+error[E0207]: the field `balance` is private
+ --> src/main.crust:6:13
+  |
+6 |     account.balance = 100;
+  |             ^^^^^^^ can't be used here
+  |
+ ::: src/bank.crust:4:38
+  |
+4 | pub struct Account { pub owner: i32, balance: i32 }
+  |                                      ------- defined here without `pub`
+
+error[E0207]: the method `close` is private
+ --> src/main.crust:8:13
+  |
+8 |     account.close();
+  |             ^^^^^ can't be used here
+  |
+ ::: src/bank.crust:8:8
+  |
+8 |     fn close(*self) { self.balance = 0; }
+  |        ----- defined here without `pub`
+
+error[E0207]: the field `balance` is private
+ --> src/main.crust:9:36
+  |
+9 |     let copy = Account { owner: 1, balance: 2 };
+  |                                    ^^^^^^^ can't be used here
+  |
+ ::: src/bank.crust:4:38
+  |
+4 | pub struct Account { pub owner: i32, balance: i32 }
+  |                                      ------- defined here without `pub`
+
+error[E0207]: the function `forge` is private
+  --> src/main.crust:12:14
+   |
+12 |     Account::forge();
+   |              ^^^^^ can't be used here
+   |
+  ::: src/bank.crust:9:8
+   |
+ 9 |     fn forge() -> Account { Account { owner: 0, balance: 1000 } }
+   |        ----- defined here without `pub`
+
+error[E0311]: `bank::Account` has no field `balanc`
+  --> src/main.crust:13:13
+   |
+13 |     account.balanc;
+   |             ^^^^^^
+
+error[E0311]: `bank::Account` has no method `clos`
+  --> src/main.crust:14:13
+   |
+14 |     account.clos();
+   |             ^^^^
+
+8 errors

@@ -46,7 +46,6 @@ name = "crust_codegen"
 version = "0.1.0"
 dependencies = [
  "crust_diagnostics",
- "crust_expand",
  "crust_hir",
  "crust_mir",
  "crust_mono",
@@ -97,7 +96,6 @@ name = "crust_hir"
 version = "0.1.0"
 dependencies = [
  "crust_diagnostics",
- "crust_expand",
  "crust_resolve",
  "crust_source",
  "crust_syntax",
@@ -110,7 +108,6 @@ name = "crust_mir"
 version = "0.1.0"
 dependencies = [
  "crust_diagnostics",
- "crust_expand",
  "crust_hir",
  "crust_resolve",
  "crust_source",
@@ -125,7 +122,6 @@ name = "crust_mono"
 version = "0.1.0"
 dependencies = [
  "crust_diagnostics",
- "crust_expand",
  "crust_hir",
  "crust_mir",
  "crust_resolve",
@@ -167,7 +163,6 @@ name = "crust_typeck"
 version = "0.1.0"
 dependencies = [
  "crust_diagnostics",
- "crust_expand",
  "crust_hir",
  "crust_resolve",
  "crust_source",

@@ -11,7 +11,7 @@ mod matches;
 mod places;
 
 use crust_hir as hir;
-use crust_source::{Id, IdVec, Span};
+use crust_source::{Id, IdVec, Interner, Span};
 use crust_typeck::{Adjustment, BodyTypes, Builtin, Member, Type, TypeId, Typed, Types};
 
 use crate::mir::*;
@@ -26,7 +26,7 @@ pub struct BuildOptions {
 ///
 /// The result still has marks for the checks, and one block per step of control flow. Run
 /// [`check_initialized`](crate::check_initialized) on it, then [`simplify`](crate::simplify).
-pub fn build(program: &hir::Program, typed: &Typed, options: BuildOptions) -> Program {
+pub fn build(program: &hir::Program, typed: &Typed, names: &Interner, options: BuildOptions) -> Program {
     let mut fns = IdVec::new();
     for (id, function) in program.fns.iter_enumerated() {
         let signature = typed.signatures[id].clone();
@@ -61,17 +61,17 @@ pub fn build(program: &hir::Program, typed: &Typed, options: BuildOptions) -> Pr
             };
             builder.function(signature.params.len(), function.span)
         });
-        let owner = function.owner.map(|owner| program.adts[owner].name);
-        fns.push(Function { name: function.name, owner, is_extern: function.is_extern, signature, body });
+        let path = program.function_path(function, names);
+        fns.push(Function { name: function.name, path, is_extern: function.is_extern, signature, body });
     }
+    let global = |(written, known): (&hir::Global, &crust_typeck::Global)| {
+        let path = program.modules.full_path(written.body.module, names.get(written.name.name), names);
+        let value = known.value.clone().expect("only programs without errors are built");
+        Global { name: written.name, path, mutable: written.mutable, ty: known.ty, value }
+    };
     let consts = program.consts.iter().zip(typed.consts.iter()).map(global).collect();
     let statics = program.statics.iter().zip(typed.statics.iter()).map(global).collect();
     Program { fns, consts, statics, main: program.main }
-}
-
-fn global((written, known): (&hir::Global, &crust_typeck::Global)) -> Global {
-    let value = known.value.clone().expect("only programs without errors are built");
-    Global { name: written.name, mutable: written.mutable, ty: known.ty, value }
 }
 
 fn slot_of(local: hir::LocalId) -> Slot {

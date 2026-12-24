@@ -9,13 +9,13 @@ basic forms. It is still a tree and still close to the source, which suits type 
 
 | Type | What it is |
 |---|---|
-| `Program` | Every function, struct, enum, constant and global variable, indexed by its id, and which function is `main`. |
+| `Program` | Every function, struct, enum, constant and global variable of all modules, indexed by its id, and which function is `main`. It also has the tree of modules. |
 | `Global` | A constant or a global variable, with its type and a `Body` for its value. |
 | `Length`, `LengthId` | The length of an array: a number that is written out, or the number of a `Body` in `Program::lengths` that calculates it. |
 | `Adt`, `Variant`, `Field` | A struct or an enum. A struct has one variant, which has the fields. |
-| `Function` | Name, the type it belongs to, parameters, return type and body. `extern` functions have no body. `self` is an ordinary first parameter. |
+| `Function` | Name, module, whether it is `pub`, the type it belongs to, parameters, return type and body. `extern` functions have no body. `self` is an ordinary first parameter. |
 | `Param` | Name and type of a parameter, and where its `alias` is, if it has one. |
-| `Body` | The variables and expressions of one function or one constant value, each in its own array. |
+| `Body` | The module it is in, and the variables and expressions of one function or one constant value, each in its own array. |
 | `Expr`, `ExprId` | An expression, and its index in the body. Expressions refer to each other by id. |
 | `Pattern` | What a value is compared with, and the variables it defines. Variants and fields are numbers already. |
 | `Arm` | A pattern, a condition or none, and the expression that runs. |
@@ -54,6 +54,7 @@ It also reports mistakes that need no types:
 - A range anywhere but in `&a[1..3]` (E0100). `a[1..3]` alone would be several values without a fixed size.
 - A struct, a variant or a pattern for one with a field that is missing or given twice (E0314) or that doesn't exist
   (E0311), or with the wrong number of values (E0301).
+- A field in one of these that is private (E0207). Fields after a `.` need types, so the type checker looks at those.
 
 A broken pattern becomes `PatternKind::Error`. It keeps the patterns inside it, so that the variables in it still get
 types.

@@ -47,28 +47,32 @@ fn errors_look_as_expected() {
 
 #[test]
 fn every_code_is_tested() {
-    let expected = common::sources("ui").into_iter().map(|source| source.with_extension("stderr"));
+    let projects = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/projects");
+    let projects = fs::read_dir(projects).unwrap().map(|entry| entry.unwrap().path().join("expected.txt"));
+    let programs = common::sources("ui").into_iter().map(|source| source.with_extension("stderr"));
+    let expected = programs.chain(projects);
     let all: String = expected.map(|path| fs::read_to_string(path).unwrap_or_default()).collect();
     let is_missing = |code: &&Code| !all.contains(&format!("{}[{}]", code.severity().name(), code.as_str()));
     let missing: Vec<_> = Code::ALL.iter().filter(is_missing).map(|code| code.as_str()).collect();
-    assert!(missing.is_empty(), "no test in tests/ui gives {missing:?}");
+    assert!(missing.is_empty(), "nothing in tests/ui or tests/projects gives {missing:?}");
 }
 
-/// The codes of the errors in a program, and whether it can be built.
-fn codes(source: &str) -> Vec<Code> {
+/// The codes of the errors in a program, which is written to `folder` first.
+fn codes(folder: &Path, source: &str) -> Vec<Code> {
     let mut session = Session::default();
-    let file = session.sources.add("example.crust".into(), source.into());
+    let project = crust_driver::open(&mut session, &common::write_files(folder, source)).unwrap();
     let cpu = "x86-64".into();
     let request =
         crust_driver::BuildRequest { profile: Profile::Debug, cpu, assume_alias: false, output: None };
     // Generating code finds the errors about `main` too, without needing the linker.
     let stage = crust_driver::Dump::LlvmIr;
-    let _ = crust_syntax::with_deep_stack(|| crust_driver::dump(&mut session, file, &request, stage));
+    let _ = crust_syntax::with_deep_stack(|| crust_driver::dump(&mut session, &project, &request, stage));
     std::mem::take(&mut session.diagnostics).into_sorted().iter().map(|error| error.code).collect()
 }
 
 #[test]
 fn examples_on_the_error_pages_are_right() {
+    let folder = common::folder("examples");
     let mut problems = Vec::new();
     for code in Code::ALL {
         let name = code.as_str();
@@ -77,7 +81,8 @@ fn examples_on_the_error_pages_are_right() {
         assert_eq!(examples.len(), 2, "{name} needs a wrong example and a right one");
         // One page only hints at its example, which would be too long.
         let wrong = examples[0].replace("1 // ... and thousands more", &("1 + ".repeat(5_000) + "1"));
-        let (wrong, right) = (codes(&wrong), codes(examples[1]));
+        let wrong = codes(&folder.join(name).join("wrong"), &wrong);
+        let right = codes(&folder.join(name).join("right"), examples[1]);
         // An example about something else may leave out `main`.
         let relevant = |found: Vec<Code>| -> Vec<Code> {
             found.into_iter().filter(|found| found == code || *found != Code::E0205).collect()

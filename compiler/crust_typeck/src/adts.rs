@@ -11,7 +11,7 @@ use crate::types::{Adt, Field, Type, TypeId, TypeStore, Types, Variant, written_
 
 /// Adds the structs and enums of a program to its types. The types of their fields are errors until `define` is
 /// called for each of them.
-pub(crate) fn declare(program: &Program, types: &mut Types) {
+pub(crate) fn declare(program: &Program, names: &Interner, types: &mut Types) {
     for (id, adt) in program.adts.iter_enumerated() {
         types.intern(Type::Adt(id));
         let variants = adt.variants.iter().map(|variant| {
@@ -26,6 +26,7 @@ pub(crate) fn declare(program: &Program, types: &mut Types) {
             kind: adt.kind,
             is_alias: adt.is_alias,
             name: adt.name,
+            path: program.adt_name(id, names),
             variants: variants.collect(),
         });
     }
@@ -44,14 +45,9 @@ pub(crate) fn define(program: &Program, lengths: &Lengths, id: AdtId, types: &mu
 /// Reports the structs and enums that contain themselves.
 ///
 /// Returns all of them in an order in which each one comes after those inside it.
-pub(crate) fn sorted(
-    program: &Program,
-    types: &Types,
-    names: &Interner,
-    out: &mut Diagnostics,
-) -> Vec<AdtId> {
+pub(crate) fn sorted(program: &Program, types: &Types, out: &mut Diagnostics) -> Vec<AdtId> {
     let insides = program.adts.iter_enumerated().map(|(id, _)| types_inside(program, types, id)).collect();
-    sort(&insides, |outer, inner, field| out.push(contains_itself(types, names, outer, inner, field)))
+    sort(&insides, |outer, inner, field| out.push(contains_itself(types, outer, inner, field)))
 }
 
 /// A struct or enum that is inside another one, and the type of the field it is in.
@@ -122,16 +118,15 @@ fn sort(insides: &IdVec<AdtId, Vec<Inside>>, mut report: impl FnMut(AdtId, AdtId
     order
 }
 
-fn contains_itself(types: &Types, names: &Interner, outer: AdtId, inner: AdtId, field: Span) -> Diagnostic {
-    let (outer_name, name) = (types.adt(outer).name, types.adt(inner).name);
-    let (kind, shown) = (types.adt(inner).kind.name(), names.get(name.name));
+fn contains_itself(types: &Types, outer: AdtId, inner: AdtId, field: Span) -> Diagnostic {
+    let (outer_adt, adt) = (types.adt(outer), types.adt(inner));
+    let (kind, shown) = (adt.kind.name(), &adt.path);
     let message = format!("the {kind} `{shown}` contains itself, so it would never end");
     let mut error =
         Diagnostic::error(Code::E0312, field, message).label(format!("another `{shown}` is in here"));
-    error = error.also(name.span, format!("`{shown}` starts here"));
+    error = error.also(adt.name.span, format!("`{shown}` starts here"));
     if outer != inner {
-        error =
-            error.also(outer_name.span, format!("`{}` is a part of `{shown}`", names.get(outer_name.name)));
+        error = error.also(outer_adt.name.span, format!("`{}` is a part of `{shown}`", outer_adt.path));
     }
     error.help(format!("a pointer always has the same size: write `*{shown}`"))
 }

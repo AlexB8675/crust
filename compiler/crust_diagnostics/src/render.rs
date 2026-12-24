@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use crust_source::SourceMap;
+use crust_source::{FileId, SourceMap};
 use unicode_width::UnicodeWidthChar;
 
 use crate::{Diagnostic, Label};
@@ -27,24 +27,49 @@ struct Excerpt {
     text: String,
 }
 
-/// Renders one error or warning as text that ends in a newline.
-///
-/// Every label must be in the same file as the primary one.
+/// Renders one error or warning as text that ends in a newline. Every file that it has labels in gets a section with
+/// the marked lines, the one with the primary label first.
 pub fn render(diagnostic: &Diagnostic, sources: &SourceMap) -> String {
     let primary = &diagnostic.primary;
-    let mut markers = vec![marker(primary, "^", sources)];
-    markers.extend(diagnostic.secondary.iter().map(|label| marker(label, "-", sources)));
-    markers.sort_by_key(|marker| (marker.line, marker.columns.start));
-
-    let file = primary.span.file;
-    let at = sources.location(file, primary.span.start);
-    let path = sources.display_path(file);
-    let gutter = markers.last().map_or(1, |last| last.line.to_string().len());
+    let mut sections = vec![(primary, vec![marker(primary, "^", sources)])];
+    for label in &diagnostic.secondary {
+        let marker = marker(label, "-", sources);
+        match sections.iter_mut().find(|(first, _)| first.span.file == label.span.file) {
+            Some((_, markers)) => markers.push(marker),
+            None => sections.push((label, vec![marker])),
+        }
+    }
+    let last_line = sections.iter().flat_map(|(_, markers)| markers).map(|marker| marker.line).max();
+    let gutter = last_line.unwrap_or(1).to_string().len();
     let empty = " ".repeat(gutter);
 
     let code = diagnostic.code;
     let mut out = format!("{}[{}]: {}\n", code.severity().name(), code.as_str(), diagnostic.message);
-    out += &format!("{empty}--> {path}:{}:{}\n{empty} |\n", at.line, at.column);
+    for (index, (first, markers)) in sections.into_iter().enumerate() {
+        let file = first.span.file;
+        let path = sources.display_path(file);
+        let arrow = if index == 0 { "-->" } else { ":::" };
+        if index > 0 {
+            out += &format!("{empty} |\n");
+        }
+        if sources.text(file).is_empty() {
+            out += &format!("{empty}{arrow} {path}\n");
+            continue;
+        }
+        let at = sources.location(file, first.span.start);
+        out += &format!("{empty}{arrow} {path}:{}:{}\n{empty} |\n", at.line, at.column);
+        lines(markers, file, sources, gutter, &mut out);
+    }
+    if let Some(help) = &diagnostic.help {
+        out += &format!("{empty} |\n{empty} = help: {help}\n");
+    }
+    out
+}
+
+/// Prints the lines of a file that have markers, with the markers below them.
+fn lines(mut markers: Vec<Marker>, file: FileId, sources: &SourceMap, gutter: usize, out: &mut String) {
+    markers.sort_by_key(|marker| (marker.line, marker.columns.start));
+    let empty = " ".repeat(gutter);
     let mut printed: Option<Excerpt> = None;
     for marker in markers {
         let is_visible = |excerpt: &Excerpt| {
@@ -54,8 +79,8 @@ pub fn render(diagnostic: &Diagnostic, sources: &SourceMap) -> String {
             Some(excerpt) => excerpt,
             None => {
                 let excerpt = excerpt(&marker, sources.line_text(file, marker.line));
-                out += format!("{:>gutter$} | {}", marker.line, excerpt.text).trim_end();
-                out += "\n";
+                *out += format!("{:>gutter$} | {}", marker.line, excerpt.text).trim_end();
+                *out += "\n";
                 excerpt
             }
         };
@@ -64,14 +89,10 @@ pub fn render(diagnostic: &Diagnostic, sources: &SourceMap) -> String {
         let start = marker.columns.start - excerpt.columns.start + shift;
         let width = marker.columns.end.min(excerpt.columns.end).saturating_sub(marker.columns.start).max(1);
         let row = format!("{empty} | {}{} {}", " ".repeat(start), marker.symbol.repeat(width), marker.text);
-        out += row.trim_end();
-        out += "\n";
+        *out += row.trim_end();
+        *out += "\n";
         printed = Some(excerpt);
     }
-    if let Some(help) = &diagnostic.help {
-        out += &format!("{empty} |\n{empty} = help: {help}\n");
-    }
-    out
 }
 
 /// Works out where a label's marker goes. A span over several lines is marked on its first line,
@@ -135,7 +156,7 @@ fn char_width(c: char) -> usize {
 mod tests {
     use super::*;
     use crate::Code;
-    use crust_source::{FileId, Span};
+    use crust_source::Span;
 
     /// The span of the `nth` (from 0) occurrence of `needle`.
     fn find(sources: &SourceMap, file: FileId, needle: &str, nth: usize) -> Span {
@@ -171,6 +192,42 @@ error[E0307]: `text` can't be changed
   = help: write `let mut text`
 "
         );
+    }
+
+    #[test]
+    fn labels_in_several_files() {
+        let (mut sources, main) = file("use a::f;\nfn f() { }\n");
+        let a = sources.add("../lib\\a.crust".into(), format!("{}pub fn f() {{ }}", "\n".repeat(99)));
+        let empty = sources.add("src/b.crust".into(), "".into());
+        let error = Diagnostic::error(Code::E0201, find(&sources, main, "f", 2), "`f` is defined twice")
+            .label("again")
+            .also(find(&sources, a, "f", 0), "in the other file")
+            .also(find(&sources, main, "f", 0), "first")
+            .also(Span::new(empty, 0, 0), "nowhere")
+            .help("rename it");
+        assert_eq!(
+            render(&error, &sources),
+            "\
+error[E0201]: `f` is defined twice
+   --> src/main.crust:2:4
+    |
+  1 | use a::f;
+    |        - first
+  2 | fn f() { }
+    |    ^ again
+    |
+   ::: ../lib/a.crust:100:5
+    |
+100 | pub fn f() { }
+    |     - in the other file
+    |
+   ::: src/b.crust
+    |
+    = help: rename it
+"
+        );
+        let error = Diagnostic::error(Code::E0200, Span::new(empty, 0, 0), "nothing here").label("unused");
+        assert_eq!(render(&error, &sources), "error[E0200]: nothing here\n --> src/b.crust\n");
     }
 
     #[test]

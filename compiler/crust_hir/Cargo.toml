@@ -9,7 +9,6 @@ workspace = true
 
 [dependencies]
 crust_diagnostics.workspace = true
-crust_expand.workspace = true
 crust_resolve.workspace = true
 crust_source.workspace = true
 crust_syntax.workspace = true

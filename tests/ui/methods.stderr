@@ -46,7 +46,7 @@ error[E0202]: unknown type `Missing`
 20 | impl Missing { }
    |      ^^^^^^^ not found
 
-error[E0211]: `impl` only works for types that this program defines
+error[E0211]: `impl` only works for types of the same project
   --> methods.crust:22:6
    |
 22 | impl i32 {

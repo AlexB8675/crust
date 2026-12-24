@@ -1,0 +1,16 @@
+use bank::{Account, open, log::write, check};
+use bank::log::entries as count;
+
+fn main() {
+    let mut account = open(5);
+    account.balance = 100;
+    account.pay(3);
+    account.close();
+    let copy = Account { owner: 1, balance: 2 };
+    let Account { owner, .. } = copy;
+    check(owner);
+    Account::forge();
+    account.balanc;
+    account.clos();
+    write();
+}

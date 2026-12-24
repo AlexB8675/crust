@@ -1,0 +1,9 @@
+use notes::{first, second};
+use numbers::double;
+
+fn main() {
+    // `notes` can't be read, so nothing is known about these.
+    first(1);
+    second().third;
+    double(1);
+}

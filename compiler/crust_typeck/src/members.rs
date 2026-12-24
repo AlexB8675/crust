@@ -1,7 +1,7 @@
 //! Checks structs, enums and tuples: their values, fields, methods, and functions such as `P::new`.
 
 use crust_hir::{AdtKind, ExprId, Program, Shape, TypeRefId};
-use crust_resolve::{AdtId, FnId};
+use crust_resolve::{AdtId, FnId, ModuleId, private};
 use crust_source::{IdVec, Ident, Interner, Symbol};
 use rustc_hash::FxHashMap;
 
@@ -11,7 +11,7 @@ use crate::pointers::Access;
 use crate::types::{Type, TypeId, TypeStore};
 
 /// What a name after a `.` or `::` refers to.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Member {
     /// The index of a field, in the order of the source.
     Field(u32),
@@ -20,7 +20,7 @@ pub enum Member {
 }
 
 /// A function that the language gives to arrays, slices or text.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Builtin {
     /// `len()`: the number of values, or of the bytes in a text.
     Len,
@@ -118,17 +118,41 @@ impl Members {
         members
     }
 
-    /// The names of the members that can stand after a separator.
-    pub fn names(&self, adt: AdtId, after: Separator) -> impl Iterator<Item = Symbol> {
-        let others = match after {
-            Separator::Dot => &self.fields,
-            Separator::Colons => &self.variants,
-        };
-        let names = self.names[adt].iter().copied();
-        names.filter(move |name| {
-            self.functions.contains_key(&(adt, *name)) || others.contains_key(&(adt, *name))
+    /// The names of the members that can stand after a separator, and that code in `module` can use.
+    pub fn visible<'a>(
+        &'a self,
+        program: &'a Program,
+        module: ModuleId,
+        adt: AdtId,
+        after: Separator,
+    ) -> impl Iterator<Item = Symbol> + 'a {
+        self.names[adt].iter().copied().filter(move |name| {
+            let key = (adt, *name);
+            let is_visible = |member| can_use(program, module, adt, member);
+            let function = self.functions.get(&key);
+            // One with an error in its definition can still be the one that was meant.
+            function.is_some_and(|function| function.is_none_or(|id| is_visible(Member::Function(id))))
+                || match after {
+                    Separator::Dot => {
+                        self.fields.get(&key).is_some_and(|index| is_visible(Member::Field(*index)))
+                    }
+                    Separator::Colons => self.variants.contains_key(&key),
+                }
         })
     }
+}
+
+/// Whether code in `module` can use a member of a struct or an enum.
+fn can_use(program: &Program, module: ModuleId, adt: AdtId, member: Member) -> bool {
+    let (owner, is_pub) = match member {
+        Member::Field(index) => {
+            let adt = &program.adts[adt];
+            (adt.module, adt.variants[0].fields[index as usize].is_pub)
+        }
+        Member::Function(function) => (program.fns[function].module, program.fns[function].is_pub),
+        Member::Builtin(_) => return true,
+    };
+    program.modules.can_use(module, owner, is_pub)
 }
 
 /// What the search for a function finds.
@@ -191,6 +215,7 @@ impl Checker<'_> {
             self.no_such_field(owner.ty, name);
             return TypeId::ERROR;
         };
+        self.check_private(owner.ty, Member::Field(index), name);
         self.adjust(base, Adjustment { derefs: owner.derefs, address: None });
         self.members_used.insert(id, Member::Field(index));
         ty
@@ -218,6 +243,7 @@ impl Checker<'_> {
                 return TypeId::ERROR;
             }
         };
+        self.check_private(owner.ty, Member::Function(function), name);
         if self.is_constant() {
             self.call_in_constant(id);
             self.arguments_of_unknown(args);
@@ -242,6 +268,7 @@ impl Checker<'_> {
         let ty = self.written_type(ty);
         match self.find_function(ty, name.name) {
             FoundFunction::Usable(function) => {
+                self.check_private(ty, Member::Function(function), name);
                 self.members_used.insert(id, Member::Function(function));
                 Some(function)
             }
@@ -304,6 +331,35 @@ impl Checker<'_> {
             }
             _ => None,
         }
+    }
+
+    /// Whether a member of this type can be used here.
+    pub fn can_use(&mut self, ty: TypeId, member: Member) -> bool {
+        match self.infer.look(ty) {
+            Look::Known(Type::Adt(adt)) => can_use(self.program, self.body.module, adt, member),
+            _ => true,
+        }
+    }
+
+    /// Reports a member that can't be used here, but only once.
+    fn check_private(&mut self, ty: TypeId, member: Member, name: Ident) {
+        let Look::Known(Type::Adt(adt)) = self.infer.look(ty) else { return };
+        if can_use(self.program, self.body.module, adt, member) || !self.private_members.insert((adt, member))
+        {
+            return;
+        }
+        let (what, defined) = match member {
+            Member::Field(index) => {
+                let field = self.program.adts[adt].variants[0].fields[index as usize];
+                ("field", field.name.map_or(self.program.type_span(field.ty), |name| name.span))
+            }
+            Member::Function(function) => {
+                let function = &self.program.fns[function];
+                (if function.has_receiver { "method" } else { "function" }, function.name.span)
+            }
+            Member::Builtin(_) => unreachable!("everything can use it"),
+        };
+        self.out.push(private(what, self.names.get(name.name), name.span, defined));
     }
 
     pub fn find_function(&mut self, ty: TypeId, name: Symbol) -> FoundFunction {

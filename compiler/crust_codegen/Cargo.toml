@@ -18,6 +18,5 @@ rustc-hash.workspace = true
 
 [dev-dependencies]
 crust_diagnostics.workspace = true
-crust_expand.workspace = true
 crust_mono.workspace = true
 crust_syntax.workspace = true

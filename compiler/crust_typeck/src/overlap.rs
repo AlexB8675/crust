@@ -340,7 +340,7 @@ impl Checker<'_> {
     /// How a parameter is written with an `alias`.
     fn with_alias(&self, function: FnId, param: usize) -> String {
         let called = &self.program.fns[function];
-        let ty = self.typed.types.name(self.typed.signatures[function].params[param], self.names);
+        let ty = self.typed.types.name(self.typed.signatures[function].params[param]);
         if called.has_receiver && param == 0 {
             let written = ["*const self", "*self"].into_iter().zip(["*const ", "*"]);
             let pointer = written.into_iter().find(|(_, start)| ty.starts_with(start));

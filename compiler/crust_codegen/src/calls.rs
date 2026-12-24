@@ -76,12 +76,11 @@ pub fn declare(session: &Session, input: &Input, function: &mir::Function, rule:
         .collect();
     let result = input.layouts.of(function.signature.ret).value;
     let ret = return_type(session, result);
-    let name = function.full_name(input.names);
     let is_extern = function.is_extern;
     let declared = if is_extern {
-        session.c_function(&name, &types, ret)
+        session.c_function(input.names.get(function.name.name), &types, ret)
     } else {
-        let declared = session.new_function(&format!("crust.{name}"), &types, ret);
+        let declared = session.new_function(&format!("crust.{}", function.path), &types, ret);
         session.make_internal(declared);
         declared
     };

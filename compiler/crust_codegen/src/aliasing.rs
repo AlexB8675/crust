@@ -98,7 +98,7 @@ impl<'a> Scopes<'a> {
             exclusive.remove(BitSet::LIMIT - 1);
             aliased.insert(BitSet::LIMIT - 1);
         }
-        let name = format!("crust.{}", function.full_name(input.names));
+        let name = format!("crust.{}", function.path);
         let domain = session.new_scope_domain(&name);
         let scopes = exclusive.iter().map(|param| {
             let param_name = body.slots[Slot::from_index(param + 1)].name.expect("parameters have names");

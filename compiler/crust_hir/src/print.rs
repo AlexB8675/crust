@@ -5,8 +5,8 @@
 
 use std::fmt::Write;
 
-use crust_resolve::{AdtId, PrimitiveType};
-use crust_source::{Id, Interner, Symbol};
+use crust_resolve::{AdtId, LibraryId, ModuleId, PrimitiveType};
+use crust_source::{Id, Ident, Interner, Symbol};
 use rustc_hash::FxHashMap;
 
 use crate::hir::*;
@@ -19,13 +19,12 @@ const ATOM: u8 = 13;
 /// Prints every type, constant, global variable and function, with empty lines around functions.
 pub fn print_hir(program: &Program, names: &Interner) -> String {
     let mut out = String::new();
-    for adt in program.adts.iter() {
+    for adt in program.adts.ids() {
         print_adt(program, adt, names, &mut out);
     }
     for (keyword, global) in program.globals() {
-        let Global { name, ty, body, .. } = global;
-        let (name, ty) = (names.get(name.name), program.type_name(*ty, names));
-        out += &format!("{keyword} {name}: {ty} = {};\n", program.value(body, names));
+        let (name, ty) = (program.global_name(global, names), program.type_name(global.ty, names));
+        out += &format!("{keyword} {name}: {ty} = {};\n", program.value(&global.body, names));
     }
     for function in program.fns.iter() {
         if !out.is_empty() {
@@ -36,13 +35,15 @@ pub fn print_hir(program: &Program, names: &Interner) -> String {
     out
 }
 
-fn print_adt(program: &Program, adt: &Adt, names: &Interner, out: &mut String) {
+fn print_adt(program: &Program, id: AdtId, names: &Interner, out: &mut String) {
+    let (adt, path) = (&program.adts[id], program.adt_name(id, names));
     let variant = |Variant { name, shape, fields }: &Variant| {
         let fields = fields.iter().map(|field| {
             let name = field.name.map_or(String::new(), |name| format!("{}: ", names.get(name.name)));
             name + &program.type_name(field.ty, names)
         });
-        let (name, fields) = (names.get(name.name), fields.collect::<Vec<_>>().join(", "));
+        let name = if adt.kind == AdtKind::Struct { &path } else { names.get(name.name) };
+        let fields = fields.collect::<Vec<_>>().join(", ");
         match shape {
             Shape::Unit => name.into(),
             Shape::Tuple => format!("{name}({fields})"),
@@ -57,8 +58,8 @@ fn print_adt(program: &Program, adt: &Adt, names: &Interner, out: &mut String) {
             let alias = if adt.is_alias { "alias " } else { "" };
             format!("{alias}struct {}{end}\n", variants[0])
         }
-        AdtKind::Enum if variants.is_empty() => format!("enum {} {{ }}\n", names.get(adt.name.name)),
-        AdtKind::Enum => format!("enum {} {{ {} }}\n", names.get(adt.name.name), variants.join(", ")),
+        AdtKind::Enum if variants.is_empty() => format!("enum {path} {{ }}\n"),
+        AdtKind::Enum => format!("enum {path} {{ {} }}\n", variants.join(", ")),
     };
 }
 
@@ -97,12 +98,47 @@ fn local_names(body: &Body, names: &Interner) -> Vec<String> {
 }
 
 impl Program {
-    /// The name of a function, with that of the type it belongs to: `Point::length`.
+    /// The path of a function, with the type it belongs to: `shapes::Point::length`.
     pub fn function_name(&self, function: &Function, names: &Interner) -> String {
-        let name = names.get(function.name.name);
         match function.owner {
-            Some(owner) => format!("{}::{name}", names.get(self.adts[owner].name.name)),
-            None => name.into(),
+            Some(owner) => format!("{}::{}", self.adt_name(owner, names), names.get(function.name.name)),
+            None => self.path(function.module, function.name, names),
+        }
+    }
+
+    /// The unique name of a function, which starts with that of its program or library:
+    /// `viewer::shapes::Circle::area`.
+    pub fn function_path(&self, function: &Function, names: &Interner) -> String {
+        let name = names.get(function.name.name);
+        let owner = function.owner.map(|owner| &self.adts[owner]);
+        // An `impl` block can be in another module than the type.
+        let module = owner.map_or(function.module, |owner| owner.module);
+        let name = owner.map_or(name.into(), |owner| format!("{}::{name}", names.get(owner.name.name)));
+        self.modules.full_path(module, &name, names)
+    }
+
+    /// The path of a struct or an enum.
+    pub fn adt_name(&self, adt: AdtId, names: &Interner) -> String {
+        self.path(self.adts[adt].module, self.adts[adt].name, names)
+    }
+
+    fn global_name(&self, global: &Global, names: &Interner) -> String {
+        self.path(global.body.module, global.name, names)
+    }
+
+    fn path(&self, module: ModuleId, name: Ident, names: &Interner) -> String {
+        self.modules.path_from(LibraryId::PROGRAM, module, names.get(name.name), names)
+    }
+
+    /// The path of a variant, or of a struct.
+    fn variant_name(&self, adt: AdtId, variant: u32, names: &Interner) -> String {
+        let path = self.adt_name(adt, names);
+        match self.adts[adt].kind {
+            AdtKind::Struct => path,
+            AdtKind::Enum => {
+                let variant = self.adts[adt].variants[variant as usize].name;
+                format!("{path}::{}", names.get(variant.name))
+            }
         }
     }
 
@@ -137,7 +173,7 @@ impl Program {
                 let shown: Vec<_> = parts.iter().map(|part| self.type_name(*part, names)).collect();
                 format!("({}{})", shown.join(", "), if parts.len() == 1 { "," } else { "" })
             }
-            TypeRefKind::Adt(adt) => names.get(self.adts[*adt].name.name).into(),
+            TypeRefKind::Adt(adt) => self.adt_name(*adt, names),
             TypeRefKind::Pointer { mutable, to } => {
                 format!("*{}{}", if *mutable { "" } else { "const " }, self.type_name(*to, names))
             }
@@ -201,8 +237,12 @@ impl Printer<'_> {
             ExprKind::Str(text) => self.quoted("", *text),
             ExprKind::CStr(text) => self.quoted("c", *text),
             ExprKind::Local(id) => self.local(*id),
-            ExprKind::Const(id) => self.text(self.names.get(self.program.consts[*id].name.name)),
-            ExprKind::Static(id) => self.text(self.names.get(self.program.statics[*id].name.name)),
+            ExprKind::Const(id) => {
+                self.text(&self.program.global_name(&self.program.consts[*id], self.names))
+            }
+            ExprKind::Static(id) => {
+                self.text(&self.program.global_name(&self.program.statics[*id], self.names))
+            }
             ExprKind::Fn(id) => {
                 let name = self.program.function_name(&self.program.fns[*id], self.names);
                 self.text(&name);
@@ -419,8 +459,9 @@ impl Printer<'_> {
     }
 
     fn adt_pattern(&mut self, adt: AdtId, variant: u32, fields: &[(u32, Pattern)]) {
+        let path = self.program.variant_name(adt, variant, self.names);
         let adt = &self.program.adts[adt];
-        self.text(&adt.variant_name(variant, self.names));
+        self.text(&path);
         let variant = &adt.variants[variant as usize];
         match variant.shape {
             Shape::Unit => {}
@@ -474,8 +515,9 @@ impl Printer<'_> {
     }
 
     fn construct(&mut self, adt: AdtId, variant: u32, fields: &[(u32, ExprId)]) {
+        let path = self.program.variant_name(adt, variant, self.names);
         let adt = &self.program.adts[adt];
-        self.text(&adt.variant_name(variant, self.names));
+        self.text(&path);
         let variant = &adt.variants[variant as usize];
         match variant.shape {
             Shape::Unit => {}

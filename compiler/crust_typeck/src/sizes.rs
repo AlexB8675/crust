@@ -2,7 +2,7 @@
 
 use crust_diagnostics::{Code, Diagnostic, Diagnostics};
 use crust_hir::{Body, ExprKind, PatternKind, Program};
-use crust_source::{Interner, Span};
+use crust_source::Span;
 use rustc_hash::FxHashSet;
 
 use crate::check::{BodyTypes, Typed};
@@ -14,18 +14,12 @@ use crate::types::{Type, TypeId};
 /// because of another one inside it isn't reported.
 ///
 /// `values` are those of constants and global variables, and the lengths of arrays.
-pub(crate) fn check_sizes(
-    program: &Program,
-    typed: &Typed,
-    values: &[CheckedBody],
-    names: &Interner,
-    out: &mut Diagnostics,
-) {
+pub(crate) fn check_sizes(program: &Program, typed: &Typed, values: &[CheckedBody], out: &mut Diagnostics) {
     // This is the case for nearly every program, and needs no walk through all of it.
     if !typed.layouts.any_too_large() {
         return;
     }
-    let mut checker = Checker { typed, names, out, seen: FxHashSet::default() };
+    let mut checker = Checker { typed, out, seen: FxHashSet::default() };
     for (id, adt) in program.adts.iter_enumerated() {
         let written = adt.variants.iter().flat_map(|variant| &variant.fields);
         let fields = typed.types.adt(id).variants.iter().flat_map(|variant| &variant.fields);
@@ -71,7 +65,6 @@ pub(crate) fn check_sizes(
 
 struct Checker<'a> {
     typed: &'a Typed,
-    names: &'a Interner,
     out: &'a mut Diagnostics,
     /// Each type is looked at once.
     seen: FxHashSet<TypeId>,
@@ -110,7 +103,7 @@ impl Checker<'_> {
     }
 
     fn report(&mut self, ty: TypeId, at: Span) {
-        let message = format!("`{}` is too large", self.typed.types.name(ty, self.names));
+        let message = format!("`{}` is too large", self.typed.types.name(ty));
         let label = format!("a type can have at most {MAX_SIZE} bytes");
         self.out.push(Diagnostic::error(Code::E0312, at, message).label(label));
     }

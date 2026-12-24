@@ -485,7 +485,7 @@ impl<'p, T: TypeStore> Search<'_, 'p, T> {
             Type::Adt(id) => {
                 let adt = self.types.adt(id);
                 let definition = &adt.variants[variant as usize];
-                out.push_str(self.names.get(adt.name.name));
+                out.push_str(&adt.path);
                 if adt.kind == AdtKind::Enum {
                     out.push_str("::");
                     out.push_str(self.names.get(definition.name.name));

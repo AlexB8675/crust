@@ -14,18 +14,21 @@ pub struct Expansion {
     pub call_site: Span,
 }
 
-pub struct Expanded {
-    pub file: File,
-    /// Every macro call. The first entry stands for the code that no macro produced, and is `None`.
-    pub expansions: IdVec<ExpansionId, Option<Expansion>>,
+/// Every macro call in all files. The first entry stands for the code that no macro produced, and is `None`.
+pub struct Expansions(pub IdVec<ExpansionId, Option<Expansion>>);
+
+impl Default for Expansions {
+    fn default() -> Self {
+        let mut all = IdVec::new();
+        let root = all.push(None);
+        debug_assert_eq!(root, ExpansionId::ROOT);
+        Self(all)
+    }
 }
 
-/// Expands a file.
-pub fn expand(file: File, _out: &mut Diagnostics) -> Expanded {
-    let mut expansions = IdVec::new();
-    let root = expansions.push(None);
-    debug_assert_eq!(root, ExpansionId::ROOT);
-    Expanded { file, expansions }
+/// Expands a file, and adds the macro calls in it to `expansions`.
+pub fn expand(file: File, _expansions: &mut Expansions, _out: &mut Diagnostics) -> File {
+    file
 }
 
 #[cfg(test)]
@@ -42,10 +45,11 @@ mod tests {
         let tokens = lex(id, &sources, &mut names, &mut out);
         let file = parse(&tokens, &names, &mut out);
         let before = print_ast(&file, &names);
-        let expanded = expand(file, &mut out);
-        assert_eq!(print_ast(&expanded.file, &names), before);
-        assert_eq!(expanded.expansions.len(), 1);
-        assert!(expanded.expansions[ExpansionId::ROOT].is_none());
+        let mut expansions = Expansions::default();
+        let expanded = expand(file, &mut expansions, &mut out);
+        assert_eq!(print_ast(&expanded, &names), before);
+        assert_eq!(expansions.0.len(), 1);
+        assert!(expansions.0[ExpansionId::ROOT].is_none());
         assert!(!out.has_errors());
     }
 }

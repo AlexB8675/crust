@@ -9,7 +9,7 @@ tree that mirrors the source. Names and types mean nothing yet.
 
 `lexer/` splits the text: `mod.rs` has the names and symbols, `numbers.rs` the numbers, and `text.rs` characters and
 text. `parser/` builds the tree, with one file each for items, statements,
-expressions, patterns, types and recovery.
+expressions, patterns, types, `use` lines and recovery.
 
 ## Data structures
 
@@ -17,13 +17,14 @@ expressions, patterns, types and recovery.
 |---|---|
 | `Token`, `TokenKind` | One word or symbol, where it is, and whether it starts a line. Text is stored without its escapes. |
 | `PrimitiveType` | The built-in types. The lexer uses it to check number suffixes. |
-| `ast::File` | The items of a file: functions, structs, enums, constants, global variables, `impl` and `extern` blocks, and `Error` where one couldn't be read. |
+| `ast::File` | The items of a file: functions, structs, enums, constants, global variables, `impl` and `extern` blocks, `use` lines, and `Error` where one couldn't be read. |
+| `ast::UseItem`, `ast::UseTree` | A `use`, and what it brings in: one path, maybe with a new name, or several in braces that start with the same path. |
 | `ast::GlobalItem` | A `const`, a `static` or a `static mut`, with its name, type and value. |
 | `ast::Expr` | An expression with a `NodeId`, a kind and a span. |
 | `ast::TypeExpr` | A type as it is written, such as `*const i32`, `[i32; 3]` or `(Point, bool)`. `*[T]` is one type, a slice, and not a pointer to something. |
 | `ast::Pattern` | What a `let`, an arm of a `match` or an `if let` compares a value with, and the variables it defines. |
 | `ast::Arm` | One line of a `match`: a pattern, maybe an `if` with a condition, and an expression. |
-| `ast::Path` | A name, with the type in front if there is one, as in `Point::new`. |
+| `ast::Path` | One or more names with `::` in between, as in `shapes::Point::new`. |
 | `ast::Receiver` | The `self`, `*self` or `*const self` at the start of a method's parameters, and its `alias` if it has one. |
 | `ast::Param` | A name and a type. An `alias` in the type is stored here instead, since it says something about the parameter. |
 | `NodeId` | A number for every expression, pattern and parameter, unique in its file. Name resolution uses it as a key. |

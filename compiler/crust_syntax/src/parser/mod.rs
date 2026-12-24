@@ -11,6 +11,7 @@ mod statements;
 #[cfg(test)]
 mod tests;
 mod types;
+mod uses;
 
 use crust_diagnostics::Diagnostics;
 use crust_source::{Ident, Interner, Span, Symbol};
@@ -66,7 +67,7 @@ struct Parser<'a> {
     height: u32,
     /// Whether a `{` after a name starts a block, as in `if a { … }`, and not a struct literal.
     in_condition: bool,
-    /// The constants that were found inside functions, which has been reported.
+    /// The constants and `use` lines that were found inside functions, which has been reported.
     misplaced: Vec<Item>,
     /// The index of the `alias` that belongs to the parameter being read.
     param_alias: Option<usize>,

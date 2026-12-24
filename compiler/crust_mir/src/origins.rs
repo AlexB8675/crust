@@ -477,7 +477,7 @@ mod tests {
 
     fn summaries_of(built: &Built, name: &str) -> (FnId, Summaries) {
         let mut fns = built.program.fns.iter_enumerated();
-        let (id, _) = fns.find(|(_, function)| function.full_name(&built.names) == name).unwrap();
+        let (id, _) = fns.find(|(_, function)| function.path == name).unwrap();
         (id, Summaries::compute(&built.program, &built.typed.types, &built.typed.layouts, &[id]))
     }
 

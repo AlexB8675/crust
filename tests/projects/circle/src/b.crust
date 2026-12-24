@@ -1,0 +1,3 @@
+pub use c::x;
+// This one isn't in a circle.
+pub use a::thing;

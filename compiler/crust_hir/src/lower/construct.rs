@@ -1,7 +1,7 @@
 //! Lowers expressions that make structs and enums, and checks that every field gets one value.
 
 use crust_diagnostics::{Code, Diagnostic};
-use crust_resolve::AdtId;
+use crust_resolve::{AdtId, Resolution, private};
 use crust_source::{Ident, Span};
 use crust_syntax::ast::{self, FieldValue, NodeId};
 
@@ -10,25 +10,23 @@ use super::types::VariantId;
 use crate::hir::*;
 
 impl<'p> Lowerer<'_, 'p> {
-    /// The struct or variant that a path refers to, if it is one.
-    pub(super) fn known_variant(&self, node: NodeId, path: &'p ast::Path) -> Option<VariantId> {
-        let adt = self.types.adt(node)?;
-        match self.adts.all[adt].kind {
-            AdtKind::Struct => path.prefix.is_empty().then_some((adt, 0)),
-            AdtKind::Enum if path.prefix.is_empty() => None,
-            AdtKind::Enum => self.adts.variants.get(&(adt, path.name.name)).map(|variant| (adt, *variant)),
+    /// The struct or variant that the path at `node` refers to, if it is one.
+    pub(super) fn known_variant(&self, node: NodeId) -> Option<VariantId> {
+        match self.types.resolution(node)? {
+            Resolution::Variant(adt, variant) => Some((adt, variant)),
+            Resolution::Adt(adt) if self.adts.all[adt].kind == AdtKind::Struct => Some((adt, 0)),
+            _ => None,
         }
     }
 
-    /// The struct or variant that a path must refer to. Reports it if there is none, unless that has been reported.
-    /// `wanted` is what the path would be then: a value or a pattern.
-    pub(super) fn variant(&mut self, node: NodeId, path: &'p ast::Path, wanted: &str) -> Option<VariantId> {
-        let adt = self.types.adt(node)?;
-        let known = self.known_variant(node, path);
-        if known.is_none() && path.prefix.is_empty() {
-            self.enum_alone(adt, wanted, path.name.span);
-        } else if known.is_none() {
-            self.unknown_variant(adt, path.name);
+    /// The struct or variant that the path at `node` must refer to. Reports it if there is none, unless that has been
+    /// reported. `name` is the end of the path, and `wanted` is what the path would be: a value or a pattern.
+    pub(super) fn variant(&mut self, node: NodeId, name: Ident, wanted: &str) -> Option<VariantId> {
+        let known = self.known_variant(node);
+        match self.types.resolution(node) {
+            Some(Resolution::Adt(adt)) if known.is_none() => self.enum_alone(adt, wanted, name.span),
+            Some(Resolution::Member(adt)) => self.unknown_variant(adt, name),
+            _ => {}
         }
         known
     }
@@ -53,6 +51,10 @@ impl<'p> Lowerer<'_, 'p> {
         match self.field_indexes((adt, variant), fields.iter().map(|field| field.name)) {
             Ok((indexes, missing)) if missing.is_empty() => {
                 ExprKind::Construct { adt, variant, fields: indexes.into_iter().zip(values).collect() }
+            }
+            Ok(_) if let Some(field) = self.private_field((adt, variant)) => {
+                self.has_private_fields((adt, variant), field, name);
+                self.broken(values, span)
             }
             Ok((_, missing)) => {
                 let (fields, _) = self.list_fields(&missing);
@@ -80,10 +82,16 @@ impl<'p> Lowerer<'_, 'p> {
         let mut is_broken = false;
         for name in names {
             let Some(&index) = adts.fields.get(&(id, name.name)) else {
-                self.unknown_field(id, name, known);
+                self.unknown_field(id, name);
                 is_broken = true;
                 continue;
             };
+            let field = known[index as usize];
+            if !self.can_use(id, field) {
+                let error = private("field", self.names.get(name.name), name.span, self.field_span(field));
+                self.out.push(error);
+                is_broken = true;
+            }
             if let Some(first) = given[index as usize].replace(name.span) {
                 let message = format!("the field `{}` is given twice", self.names.get(name.name));
                 let error = Diagnostic::error(Code::E0314, name.span, message).label("given again here");
@@ -100,6 +108,31 @@ impl<'p> Lowerer<'_, 'p> {
         Ok((found, missing.filter_map(|(field, _)| field.name).collect()))
     }
 
+    /// Whether this module can use a field.
+    fn can_use(&self, (adt, _): VariantId, field: Field) -> bool {
+        self.tree.can_use(self.types.module, self.adts.all[adt].module, field.is_pub)
+    }
+
+    /// The first field that this module can't use.
+    pub(super) fn private_field(&self, id: VariantId) -> Option<Field> {
+        let fields = &self.adts.all[id.0].variants[id.1 as usize].fields;
+        fields.iter().copied().find(|field| !self.can_use(id, *field))
+    }
+
+    /// Where a field is defined.
+    fn field_span(&self, field: Field) -> Span {
+        field.name.map_or(self.types.refs[field.ty].span, |name| name.span)
+    }
+
+    /// Reports a value or a pattern that needs every field of a struct, while `field` is private.
+    pub(super) fn has_private_fields(&mut self, (adt, variant): VariantId, field: Field, at: Span) {
+        let shown = self.adts.all[adt].variant_name(variant, self.names);
+        let message = format!("`{shown}` has private fields");
+        let error = Diagnostic::error(Code::E0207, at, message).label("this needs all of them");
+        let error = error.also(self.field_span(field), "this one has no `pub`");
+        self.out.push(error.help("call a function of its module that does this"));
+    }
+
     /// Lowers `Meters(1.5)`, where `callee` is the name of a struct or a variant.
     pub(super) fn tuple_struct(
         &mut self,
@@ -111,6 +144,10 @@ impl<'p> Lowerer<'_, 'p> {
         let definition = &self.adts.all[adt].variants[variant as usize];
         if definition.shape != Shape::Tuple {
             self.not_a_value((adt, variant), callee.span);
+            return self.broken(values, callee.span);
+        }
+        if let Some(field) = self.private_field((adt, variant)) {
+            self.has_private_fields((adt, variant), field, callee.span);
             return self.broken(values, callee.span);
         }
         if values.len() == definition.fields.len() {
@@ -188,14 +225,17 @@ impl<'p> Lowerer<'_, 'p> {
         self.out.push(error);
     }
 
-    fn unknown_field(&mut self, (adt, variant): VariantId, field: Ident, known: &[Field]) {
-        let names = self.names;
+    fn unknown_field(&mut self, (adt, variant): VariantId, field: Ident) {
+        let (names, adts) = (self.names, self.adts);
         let ty = self.adts.all[adt].variant_name(variant, names);
         let wanted = names.get(field.name);
         let message = format!("`{ty}` has no field `{wanted}`");
         let mut error = Diagnostic::error(Code::E0311, field.span, message);
-        let known = known.iter().filter_map(|field| field.name).map(|name| names.get(name.name));
-        error.help = self.suggester.closest(wanted, known).map(|meant| format!("did you mean `{meant}`?"));
+        let known = adts.all[adt].variants[variant as usize].fields.iter();
+        let (tree, module) = (self.tree, self.types.module);
+        let visible = known.filter(|field| tree.can_use(module, adts.all[adt].module, field.is_pub));
+        let visible = visible.filter_map(|field| field.name).map(|name| names.get(name.name));
+        error.help = self.suggester.closest(wanted, visible).map(|meant| format!("did you mean `{meant}`?"));
         self.out.push(error);
     }
 

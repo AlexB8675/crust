@@ -32,13 +32,13 @@ pub(crate) struct Printer<'a> {
 
 impl Printer<'_> {
     fn ty(&self, id: TypeId) -> String {
-        self.types.name(id, self.names)
+        self.types.name(id)
     }
 
     fn global(&self, keyword: &str, global: &Global) -> String {
         let mut value = String::new();
         self.value(&global.value, global.ty, &mut value);
-        format!("{keyword} {}: {} = {value};\n", self.names.get(global.name.name), self.ty(global.ty))
+        format!("{keyword} {}: {} = {value};\n", global.path, self.ty(global.ty))
     }
 
     /// Adds the value of a constant to `out`, until that is too long.
@@ -66,7 +66,7 @@ impl Printer<'_> {
                 self.close(&format!("; {len}]"), out);
             }
             ConstValue::Address(address) => {
-                *out += &format!("&{}", self.names.get(self.program.statics[address.of].name.name));
+                *out += &format!("&{}", self.program.statics[address.of].path);
                 for step in &address.path {
                     *out += &match step {
                         Step::Field(_, index) => format!(".{index}"),
@@ -123,7 +123,7 @@ impl Printer<'_> {
             })
             .collect();
         let keyword = if function.is_extern { "extern fn" } else { "fn" };
-        let (name, ret) = (function.full_name(self.names), self.ty(function.signature.ret));
+        let (name, ret) = (&function.path, self.ty(function.signature.ret));
         let head = format!("{keyword} {name}({}) -> {ret}", params.join(", "));
         match &function.body {
             Some(body) => format!("{head} {{\n{}{}}}\n", self.slots(body), self.blocks(body)),
@@ -224,7 +224,7 @@ impl Printer<'_> {
             Rvalue::Cast(value, ty) => format!("{} as {}", operand(value), self.ty(*ty)),
             Rvalue::AddressOf(place) => format!("&{}", self.place(body, *place)),
             Rvalue::AddressOfGlobal(id) => {
-                format!("&{}", self.names.get(self.program.global(*id).name.name))
+                format!("&{}", self.program.global(*id).path)
             }
             Rvalue::VariantOf(place) => format!("variant({})", self.place(body, *place)),
             Rvalue::Offset { pointer, by } => format!("offset({}, {})", operand(pointer), operand(by)),
@@ -281,7 +281,7 @@ impl Printer<'_> {
             }
             TerminatorKind::Call { callee, args, target, next } => {
                 let args: Vec<_> = args.iter().map(operand).collect();
-                let callee = self.program.fns[*callee].full_name(self.names);
+                let callee = &self.program.fns[*callee].path;
                 let target = self.place(body, *target);
                 format!("{target} = {callee}({}) -> bb{};", args.join(", "), next.index())
             }

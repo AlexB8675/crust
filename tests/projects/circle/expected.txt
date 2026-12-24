@@ -1,0 +1,24 @@
+exit code: 1
+
+output:
+
+errors:
+error[E0208]: `x` leads in a circle
+ --> src/a.crust:1:12
+  |
+1 | pub use b::x;
+  |            ^ starts here
+  |
+ ::: src/b.crust:1:12
+  |
+1 | pub use c::x;
+  |            - goes on here
+  |
+ ::: src/c.crust:1:12
+  |
+1 | pub use a::x;
+  |            - goes on here
+  |
+  = help: one of them must name the module that defines it
+
+1 error

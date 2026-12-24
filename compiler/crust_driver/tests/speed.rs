@@ -6,7 +6,7 @@ use std::fmt::Write;
 use std::time::{Duration, Instant};
 
 use crust_codegen::Profile;
-use crust_driver::{Session, check};
+use crust_driver::{Project, Session, check};
 use crust_syntax::with_deep_stack;
 
 /// A correct program with this many lines, in groups of twenty that use the group before: a struct with a method, an
@@ -47,8 +47,9 @@ fn work_{index}(count: i32, scale: f64) -> i32 {{
 fn time_to_check(source: &str) -> Duration {
     let mut session = Session::default();
     let file = session.sources.add("large.crust".into(), source.into());
+    let project = Project::single_file(file, &session.sources);
     let start = Instant::now();
-    let checked = with_deep_stack(|| check(&mut session, file, Profile::Debug));
+    let checked = with_deep_stack(|| check(&mut session, &project, Profile::Debug));
     let time = start.elapsed();
     assert!(checked.is_some(), "{}", session.take_messages());
     time
@@ -87,8 +88,9 @@ fn error_speed() {
     for (name, source) in programs {
         let mut session = Session::default();
         let file = session.sources.add("wrong.crust".into(), source);
+        let project = Project::single_file(file, &session.sources);
         let start = Instant::now();
-        with_deep_stack(|| check(&mut session, file, Profile::Debug));
+        with_deep_stack(|| check(&mut session, &project, Profile::Debug));
         let length = session.take_messages().len();
         let time = start.elapsed();
         println!("{name}: {time:?}, {length} bytes of errors");

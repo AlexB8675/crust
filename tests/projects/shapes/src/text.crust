@@ -1,0 +1,17 @@
+extern "C" { fn putchar(c: i32) -> i32; }
+
+pub fn number(value: i32) {
+    if value < 0 {
+        putchar('-' as i32);
+    }
+    digits(if value < 0 { 0 - value } else { value });
+}
+
+pub fn end_line() { putchar('\n' as i32); }
+
+fn digits(value: i32) {
+    if value > 9 {
+        digits(value / 10);
+    }
+    putchar('0' as i32 + value % 10);
+}

@@ -1,6 +1,5 @@
 use crust_diagnostics::Code::{E0303, E0307};
 use crust_diagnostics::{Code, Diagnostic, Diagnostics};
-use crust_expand::expand;
 use crust_hir::lower;
 use crust_resolve::{FnId, resolve};
 use crust_source::{Id, IdVec, Interner, SourceMap};
@@ -25,13 +24,14 @@ pub(crate) fn unsimplified(source: &str, options: BuildOptions) -> Built {
         (SourceMap::default(), Interner::default(), Diagnostics::default());
     let id = sources.add("test.crust".into(), source.into());
     let tokens = lex(id, &sources, &mut names, &mut out);
-    let expanded = expand(parse(&tokens, &names, &mut out), &mut out);
-    let resolutions = resolve(&expanded.file, &names, &mut out);
-    let hir = lower(&expanded, &resolutions, &names, &mut out);
+    let files = crust_source::IdVec::from_iter([Some(parse(&tokens, &names, &mut out))]);
+    let tree = crust_resolve::ModuleTree::single_file(id);
+    let resolutions = resolve(&tree, &files, &names, &mut out);
+    let hir = lower(&tree, &files, &resolutions, &names, &mut out);
     let typed = check(&hir, &names, &mut out);
     let errors = out.into_sorted();
     assert!(errors.is_empty(), "{source}: {errors:?}");
-    let program = build(&hir, &typed, options);
+    let program = build(&hir, &typed, &names, options);
     assert_eq!(verify(&program, &typed.types), Ok(()), "{source}");
     Built { program, typed, names }
 }

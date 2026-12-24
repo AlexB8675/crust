@@ -21,7 +21,8 @@ One pass over a growing list: take the next function, look at its steps and at t
 and add what is new. Each function and each block is visited once. Then the same goes for the values of the globals.
 Values can share parts, as in `const B: [T; 2] = [A, A];`, and each part is looked at once.
 
-The driver then adds up the sizes of the globals. Windows doesn't start programs with much more than 1.9 GB, so that is an E0312.
+The driver then adds up the sizes of the globals. Windows doesn't start programs with much more than 1.9 GB, so that
+is an E0312.
 
 ## Example
 

@@ -2,9 +2,9 @@
 
 use crust_diagnostics::Diagnostics;
 use crust_hir::{self as hir, BinaryOp, ExprId, ExprKind, LocalId, Program, TypeRefId, UnaryOp};
-use crust_resolve::{ConstId, FnId, StaticId, Suggester};
+use crust_resolve::{AdtId, ConstId, FnId, StaticId, Suggester};
 use crust_source::{IdVec, Interner, Span};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::adts;
 use crate::aliasing::find_alias;
@@ -79,7 +79,7 @@ pub fn check(program: &Program, names: &Interner, out: &mut Diagnostics) -> Type
     let members = Members::new(program);
     let mut suggester = Suggester::default();
     let (constants, values) = constants::define(program, names, &mut types, &members, &mut suggester, out);
-    let adts = adts::sorted(program, &types, names, out);
+    let adts = adts::sorted(program, &types, out);
     let lengths = &constants.lengths;
     let signature = |function| signature(program, lengths, function, &mut types);
     let mut signatures: IdVec<_, _> = program.fns.iter().map(signature).collect();
@@ -120,18 +120,18 @@ pub fn check(program: &Program, names: &Interner, out: &mut Diagnostics) -> Type
         }));
     }
     let layouts = Layouts::compute(&types, &adts);
-    find_alias(program, &types, &layouts, names, &mut signatures, out);
+    find_alias(program, &types, &layouts, &mut signatures, out);
     let Constants { consts, statics, .. } = constants;
     let typed = Typed { types, layouts, signatures, bodies, consts, statics };
-    check_sizes(program, &typed, &values, names, out);
-    check_types_for_c(program, &typed, names, out);
+    check_sizes(program, &typed, &values, out);
+    check_types_for_c(program, &typed, out);
     check_overlap(program, &typed, names, out);
     typed
 }
 
 /// Reports the types in the signatures of C functions that C doesn't have. The layout of a struct is up to Crust,
 /// so C couldn't read one. An enum around a pointer is a pointer that can be null.
-fn check_types_for_c(program: &Program, typed: &Typed, names: &Interner, out: &mut Diagnostics) {
+fn check_types_for_c(program: &Program, typed: &Typed, out: &mut Diagnostics) {
     let Typed { types, layouts, signatures, .. } = typed;
     for (function, signature) in program.fns.iter().zip(signatures.iter()).filter(|(all, _)| all.is_extern) {
         let params = signature.params.iter().copied().zip(function.params.iter().map(|param| param.ty));
@@ -142,7 +142,7 @@ fn check_types_for_c(program: &Program, typed: &Typed, names: &Interner, out: &m
                 Type::Int(_) | Type::Float(_) | Type::Bool | Type::Unit | Type::Pointer { .. } | Type::Error
             );
             if !fits {
-                out.push(not_for_c(&types.name(ty, names), types.get(ty), program.type_span(written)));
+                out.push(not_for_c(&types.name(ty), types.get(ty), program.type_span(written)));
             }
         }
     }
@@ -299,6 +299,8 @@ pub(crate) struct Checker<'a> {
     pub has_deep_type: bool,
     /// Whether the code at this point can't be reached, because of a `return`, `break` or `continue`.
     pub diverges: bool,
+    /// The private members that have been reported. Each is reported once in a function.
+    pub private_members: FxHashSet<(AdtId, Member)>,
 }
 
 impl<'a> Checker<'a> {
@@ -341,6 +343,7 @@ impl<'a> Checker<'a> {
             counts: Vec::new(),
             has_deep_type: false,
             diverges: false,
+            private_members: FxHashSet::default(),
         }
     }
 

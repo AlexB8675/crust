@@ -104,7 +104,7 @@ pub(crate) fn define<'a>(
     suggester: &mut Suggester,
     out: &mut Diagnostics,
 ) -> (Constants, Vec<CheckedBody<'a>>) {
-    adts::declare(program, types);
+    adts::declare(program, names, types);
     let constants = Constants {
         consts: program.consts.iter().map(|_| Global::UNKNOWN).collect(),
         statics: program.statics.iter().map(|_| Global::UNKNOWN).collect(),

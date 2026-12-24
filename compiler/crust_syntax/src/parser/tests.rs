@@ -978,6 +978,7 @@ fn constants_and_globals() {
     for (source, want) in [
         ("MIN..=MAX", "(..= MIN MAX)"),
         ("-1..=MAX", "(..= (neg 1) MAX)"),
+        ("a::MIN..=b::c::MAX", "(..= a::MIN b::c::MAX)"),
         ("(MIN..=5 | MAX, _)", "(tuple (| (..= MIN 5) MAX) _)"),
     ] {
         assert_eq!(pattern(source), want, "{source}");
@@ -1058,4 +1059,77 @@ fn a_constant_that_is_nested_too_deeply_is_one_error() {
         assert_eq!(codes(&source), [E0105], "{:.60}", source);
         assert_eq!(with_deep_stack(|| functions(&source)), ["f", "g"], "{:.60}", source);
     }
+}
+
+#[test]
+fn uses_name_what_they_bring_in() {
+    for (source, want) in [
+        ("use a;", "(use a)"),
+        ("use a::b::c;", "(use a::b::c)"),
+        ("pub use a::b as c;", "(pub use a::b as c)"),
+        ("use a::{b, c::d as e, f::{g}};", "(use a::{b, c::d as e, f::{g}})"),
+        ("use a::b::{};", "(use a::b::{})"),
+        ("use a::{b,};", "(use a::{b})"),
+    ] {
+        assert_eq!(tree(source).trim_end(), want, "{source}");
+    }
+    assert_eq!(
+        tree("fn f() { } use a; fn g() { } use b;").lines().count(),
+        4,
+        "anywhere between other items"
+    );
+}
+
+#[test]
+fn a_broken_use_is_one_error() {
+    let top = "paths in `use` start at the top of the project, in every file";
+    for (source, want) in [
+        ("use a::*;", "name what is needed, as in `use a::{b, c};`"),
+        ("use a::{b, *};", "name what is needed, as in `use a::{b, c};`"),
+        ("use super::a::b;", top),
+        ("use self::a;", top),
+        ("use a::{self, b};", "bring in the module with a `use` of its own"),
+        ("use a::match;", "`match` is a keyword; use another name"),
+        ("use a as match;", "`match` is a keyword; use another name"),
+        ("use a.b;", "write `::` between the names"),
+        ("use a::b.c;", "write `::` between the names"),
+        ("use \"a.crust\";", "write the name of the module, as in `use shapes;`"),
+        ("use {a, b};", "write one `use` for each"),
+        ("use ;", ""),
+        ("use a::;", ""),
+        ("use a::{b c};", ""),
+    ] {
+        for source in [format!("{source} fn f() {{ }}"), format!("{source}\nfn f() {{ }}")] {
+            assert_eq!((codes(&source), help(&source)), (vec![E0100], want.into()), "{source}");
+            assert_eq!(functions(&source), ["f"], "{source}");
+        }
+    }
+    assert_eq!(codes("use a fn f() { }"), [E0101]);
+    assert_eq!(codes("use a\nuse b;"), [E0101]);
+    assert_eq!(codes("use a::{b, c; fn f() { }"), [E0102]);
+    let deep = format!("use {}b{};", "a::{".repeat(100_000), "}".repeat(100_000));
+    assert_eq!(codes(&deep), [E0105]);
+}
+
+#[test]
+fn a_use_inside_a_function_is_explained() {
+    let source = "fn f() { use a::b; b(); }";
+    let outside = "`use` belongs outside of functions, and works in the whole file";
+    assert_eq!((codes(source), help(source)), (vec![E0100], outside.into()));
+    assert_eq!(parsed(source).tree, "(fn f () (block (call b)))\n(use error)\n");
+    assert_eq!(codes("impl P { use a; fn f() { } }"), [E0100]);
+    // The block is never closed, so the `use` is probably outside.
+    assert_eq!(codes("fn f() {\nuse a::b;\nfn g() { }"), [E0102]);
+}
+
+#[test]
+fn types_can_have_a_path() {
+    assert_eq!(
+        tree("fn f(a: b::C, d: *const e::f::G) { }"),
+        "(fn f ((a b::C) (d *const e::f::G)) (block))\n"
+    );
+    assert_eq!(tree("impl a::B { }"), "(impl a::B)\n");
+    assert_eq!(codes("fn f(a: b::) { } fn g() { }"), [E0100]);
+    assert_eq!(codes("fn f(a: b.C) { } fn g() { }"), [E0100]);
+    assert_eq!(codes("fn f() -> b::match { }"), [E0100]);
 }

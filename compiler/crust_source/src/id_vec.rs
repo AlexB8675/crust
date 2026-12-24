@@ -48,6 +48,16 @@ impl<I: Id, T> IdVec<I, T> {
         id
     }
 
+    /// The id that the next item gets.
+    pub fn next_id(&self) -> I {
+        I::from_index(self.items.len())
+    }
+
+    /// The ids of all items.
+    pub fn ids(&self) -> impl DoubleEndedIterator<Item = I> + ExactSizeIterator + use<I, T> {
+        (0..self.items.len()).map(I::from_index)
+    }
+
     pub fn len(&self) -> usize {
         self.items.len()
     }

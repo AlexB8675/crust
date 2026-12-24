@@ -1,7 +1,6 @@
 use crust_diagnostics::Code::*;
 use crust_diagnostics::{Code, Diagnostic, Diagnostics};
-use crust_expand::expand;
-use crust_resolve::{AdtId, ConstId, PrimitiveType, StaticId, resolve};
+use crust_resolve::{AdtId, ConstId, LibraryId, ModuleTree, PrimitiveType, StaticId, resolve};
 use crust_source::{Id, IdVec, Interner, SourceMap, Span, Symbol};
 use crust_syntax::{lex, parse};
 
@@ -19,9 +18,10 @@ fn lowered(source: &str) -> Lowered {
         (SourceMap::default(), Interner::default(), Diagnostics::default());
     let id = sources.add("test.crust".into(), source.into());
     let tokens = lex(id, &sources, &mut names, &mut out);
-    let expanded = expand(parse(&tokens, &names, &mut out), &mut out);
-    let resolutions = resolve(&expanded.file, &names, &mut out);
-    let program = lower(&expanded, &resolutions, &names, &mut out);
+    let files = IdVec::from_iter([Some(parse(&tokens, &names, &mut out))]);
+    let tree = ModuleTree::single_file(id);
+    let resolutions = resolve(&tree, &files, &names, &mut out);
+    let program = lower(&tree, &files, &resolutions, &names, &mut out);
     assert_eq!(verify(&program), Ok(()), "{source}");
     let errors = out.into_sorted();
     let codes = errors.iter().map(|error| error.code).collect();
@@ -194,15 +194,19 @@ fn program(kinds: Vec<ExprKind>) -> Program {
     let (mut names, mut sources) = (Interner::default(), SourceMap::default());
     let span = Span::new(sources.add("test.crust".into(), String::new()), 0, 0);
     let name = crust_source::Ident { name: names.intern("f"), span };
+    let modules = ModuleTree::single_file(span.file);
+    let module = modules.libraries[LibraryId::PROGRAM].root;
     let mut exprs = IdVec::new();
     let mut root = None;
     for kind in kinds {
         root = Some(exprs.push(Expr { kind, span }));
     }
-    let body = Body { locals: IdVec::new(), exprs, root: root.unwrap() };
+    let body = Body { module, locals: IdVec::new(), exprs, root: root.unwrap() };
     let mut fns = IdVec::new();
     fns.push(Function {
         name,
+        module,
+        is_pub: false,
         owner: None,
         is_extern: false,
         has_receiver: false,
@@ -214,11 +218,11 @@ fn program(kinds: Vec<ExprKind>) -> Program {
     });
     let (mut adts, mut types) = (IdVec::new(), IdVec::new());
     let ty = types.push(TypeRef { kind: TypeRefKind::Unit, span });
-    let field = || Field { name: Some(name), ty };
+    let field = || Field { name: Some(name), ty, is_pub: false };
     let variants = vec![Variant { name, shape: Shape::Named, fields: vec![field(), field()] }];
-    adts.push(Adt { kind: AdtKind::Struct, is_alias: false, name, variants });
+    adts.push(Adt { kind: AdtKind::Struct, is_alias: false, name, module, variants });
     let (consts, statics, lengths) = (IdVec::new(), IdVec::new(), IdVec::new());
-    Program { fns, adts, consts, statics, lengths, types, main: None }
+    Program { modules, fns, adts, consts, statics, lengths, types, main: None }
 }
 
 #[test]

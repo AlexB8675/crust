@@ -2,7 +2,7 @@
 
 use crust_hir::{AdtKind, BinaryOp, UnaryOp};
 use crust_resolve::{ConstId, FnId, StaticId};
-use crust_source::{Id, IdVec, Ident, Interner, Span, Symbol};
+use crust_source::{Id, IdVec, Ident, Span, Symbol};
 use crust_typeck::{ConstValue, Signature, Type, TypeId, Types};
 
 crust_source::define_id!(
@@ -33,6 +33,8 @@ pub struct Program {
 /// A constant or a global variable.
 pub struct Global {
     pub name: Ident,
+    /// Its unique name, like that of a [`Function`].
+    pub path: String,
     /// Whether it is a `static mut`.
     pub mutable: bool,
     pub ty: TypeId,
@@ -49,8 +51,9 @@ pub enum GlobalId {
 
 pub struct Function {
     pub name: Ident,
-    /// The name of the type whose `impl` block it is in.
-    pub owner: Option<Ident>,
+    /// Its unique name, with the program or library, the module and the type that it is in:
+    /// `viewer::shapes::Circle::area`. In a single file, it starts with the type or the function.
+    pub path: String,
     pub is_extern: bool,
     pub signature: Signature,
     /// `None` for `extern` functions.
@@ -100,14 +103,6 @@ impl Program {
             GlobalId::Const(id) => &self.consts[id],
             GlobalId::Static(id) => &self.statics[id],
         }
-    }
-}
-
-impl Function {
-    /// The name with the type it belongs to, such as `Point::length`.
-    pub fn full_name(&self, names: &Interner) -> String {
-        let name = names.get(self.name.name);
-        self.owner.map_or(name.into(), |owner| format!("{}::{name}", names.get(owner.name)))
     }
 }
 

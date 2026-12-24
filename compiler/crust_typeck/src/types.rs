@@ -2,7 +2,7 @@
 
 use crust_hir::{AdtKind, Length, Program, Shape, TypeRefId, TypeRefKind};
 use crust_resolve::{AdtId, PrimitiveType};
-use crust_source::{Id, IdVec, Ident, Interner};
+use crust_source::{Id, IdVec, Ident};
 use rustc_hash::FxHashMap;
 
 use crate::constants::Lengths;
@@ -63,6 +63,8 @@ pub struct Adt {
     /// Whether it is an `alias struct`.
     pub is_alias: bool,
     pub name: Ident,
+    /// Its name in messages, with the module that it is in: `shapes::Circle`
+    pub path: String,
     /// A struct has exactly one.
     pub variants: Vec<Variant>,
 }
@@ -288,24 +290,13 @@ const LONGEST_NAME: usize = 160;
 /// The type as it is written in the source. Very long names are cut.
 ///
 /// `known` replaces a type that isn't decided yet by what is known about it. A variable is written `_`.
-pub(crate) fn type_name(
-    store: &impl TypeStore,
-    id: TypeId,
-    known: &impl Fn(TypeId) -> TypeId,
-    names: &Interner,
-) -> String {
+pub(crate) fn type_name(store: &impl TypeStore, id: TypeId, known: &impl Fn(TypeId) -> TypeId) -> String {
     let mut out = String::new();
-    write_name(store, id, known, names, &mut out);
+    write_name(store, id, known, &mut out);
     out
 }
 
-fn write_name(
-    store: &impl TypeStore,
-    id: TypeId,
-    known: &impl Fn(TypeId) -> TypeId,
-    names: &Interner,
-    out: &mut String,
-) {
+fn write_name(store: &impl TypeStore, id: TypeId, known: &impl Fn(TypeId) -> TypeId, out: &mut String) {
     if out.len() > LONGEST_NAME {
         if !out.ends_with('…') {
             out.push('…');
@@ -332,17 +323,17 @@ fn write_name(
         Type::Error => out.push_str("error"),
         Type::Pointer { to, mutable } => {
             out.push_str(pointer(mutable));
-            write_name(store, to, known, names, out);
+            write_name(store, to, known, out);
         }
         Type::Slice { of, mutable } => {
             out.push_str(pointer(mutable));
             out.push('[');
-            write_name(store, of, known, names, out);
+            write_name(store, of, known, out);
             close(out, "]");
         }
         Type::Array { of, len } => {
             out.push('[');
-            write_name(store, of, known, names, out);
+            write_name(store, of, known, out);
             close(out, &format!("; {len}]"));
         }
         Type::Tuple(items) => {
@@ -353,11 +344,11 @@ fn write_name(
                     break;
                 }
                 out.push_str(if index > 0 { ", " } else { "" });
-                write_name(store, *item, known, names, out);
+                write_name(store, *item, known, out);
             }
             close(out, if items.len() == 1 { ",)" } else { ")" });
         }
-        Type::Adt(adt) => out.push_str(names.get(store.adt(adt).name.name)),
+        Type::Adt(adt) => out.push_str(&store.adt(adt).path),
         Type::Variable(_) => out.push('_'),
     }
 }
@@ -433,8 +424,8 @@ impl Types {
     }
 
     /// The type as it is written in the source.
-    pub fn name(&self, id: TypeId, names: &Interner) -> String {
-        type_name(self, id, &|id| id, names)
+    pub fn name(&self, id: TypeId) -> String {
+        type_name(self, id, &|id| id)
     }
 
     fn add(&mut self, ty: Type) -> TypeId {
@@ -528,17 +519,14 @@ mod tests {
 
     #[test]
     fn types_are_named_as_they_are_written() {
-        let (mut types, names) = (Types::default(), Interner::default());
+        let mut types = Types::default();
         let slice = types.intern(Type::Slice { of: TypeId::U8, mutable: false });
         let array = types.intern(Type::Array { of: slice, len: 3 });
         let pointer = types.intern(Type::Pointer { to: array, mutable: true });
-        assert_eq!(types.name(pointer, &names), "*[*const [u8]; 3]");
+        assert_eq!(types.name(pointer), "*[*const [u8]; 3]");
         let (one, two) =
             (types.intern_list(&[TypeId::CHAR]), types.intern_list(&[TypeId::STR, TypeId::ISIZE]));
         let (one, two) = (types.intern(Type::Tuple(one)), types.intern(Type::Tuple(two)));
-        assert_eq!(
-            (types.name(one, &names), types.name(two, &names)),
-            ("(char,)".into(), "(str, isize)".into())
-        );
+        assert_eq!((types.name(one), types.name(two)), ("(char,)".into(), "(str, isize)".into()));
     }
 }

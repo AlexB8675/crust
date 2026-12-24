@@ -1,0 +1,19 @@
+// Everything in here can use what is private in it, and so can the modules below.
+use bank::log;
+
+pub struct Account { pub owner: i32, balance: i32 }
+
+impl Account {
+    pub fn pay(*self, amount: i32) { self.balance -= amount; }
+    fn close(*self) { self.balance = 0; }
+    fn forge() -> Account { Account { owner: 0, balance: 1000 } }
+}
+
+pub fn open(owner: i32) -> Account {
+    log::write();
+    let mut account = Account::forge();
+    account.close();
+    account
+}
+
+fn check(owner: i32) -> bool { owner > 0 }

@@ -45,6 +45,11 @@ impl SourceMap {
         &self.files[file].path
     }
 
+    /// The paths of all files, in the order they were added.
+    pub fn paths(&self) -> impl Iterator<Item = &Path> {
+        self.files.iter().map(|file| file.path.as_path())
+    }
+
     /// The path as it appears in messages, which is the same on every system.
     pub fn display_path(&self, file: FileId) -> String {
         self.path(file).display().to_string().replace('\\', "/")

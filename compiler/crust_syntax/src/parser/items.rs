@@ -32,6 +32,7 @@ impl Parser<'_> {
                 TokenKind::Extern => self.extern_block().map(Item::Extern),
                 TokenKind::Impl => self.impl_block().map(Item::Impl),
                 TokenKind::Const | TokenKind::Static => self.global(),
+                TokenKind::Use => Some(self.use_item()),
                 _ => {
                     self.eat(TokenKind::Pub);
                     let help = "write `const` for a constant, or `static mut` for a global variable";
@@ -49,8 +50,8 @@ impl Parser<'_> {
         items
     }
 
-    /// Adds the constants that were found inside functions, so that nothing complains about unknown names. Only one of
-    /// each name is needed for that.
+    /// Adds the constants and `use` lines that were found inside functions, so that nothing complains about unknown
+    /// names. Only one of each name is needed for that.
     fn keep_misplaced(&mut self, items: &mut Vec<Item>) {
         let mut known = FxHashSet::default();
         if !self.misplaced.is_empty() {
@@ -62,16 +63,19 @@ impl Parser<'_> {
             known.extend(foreign.flatten().map(|function| function.name.name));
         }
         let misplaced = std::mem::take(&mut self.misplaced).into_iter();
-        items.extend(misplaced.filter(|item| item.name().is_some_and(|name| known.insert(name.name))));
+        items.extend(misplaced.filter(|item| item.name().is_none_or(|name| known.insert(name.name))));
     }
 
-    /// Whether a constant or a global variable starts here, in the block at `open`. If the block is never closed, it
-    /// is probably meant to be outside.
-    pub(super) fn at_constant(&self, open: usize) -> bool {
-        matches!(self.peek().kind, TokenKind::Const | TokenKind::Static)
-            && matches!(self.tokens[self.position + 1].kind, TokenKind::Ident(_) | TokenKind::Mut)
-            && !self.has_error_here()
-            && self.partner(open).is_some()
+    /// Whether a constant, a global variable or a `use` starts here, in the block at `open`. If the block is never
+    /// closed, it is probably meant to be outside.
+    pub(super) fn at_misplaced(&self, open: usize) -> bool {
+        let is_item = match self.peek().kind {
+            TokenKind::Const | TokenKind::Static => {
+                matches!(self.tokens[self.position + 1].kind, TokenKind::Ident(_) | TokenKind::Mut)
+            }
+            kind => kind == TokenKind::Use,
+        };
+        is_item && !self.has_error_here() && self.partner(open).is_some()
     }
 
     /// Reads and reports a constant or a global variable inside a function.

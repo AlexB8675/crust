@@ -1,0 +1,17 @@
+use shapes::round::precise::PI;
+
+pub struct Circle { pub radius: i32, grown: i32 }
+
+pub fn circle(radius: i32) -> Circle { Circle { radius: radius, grown: 0 } }
+
+impl Circle {
+    pub fn area(*const self) -> i32 { area(self) }
+
+    pub fn grow(*self, by: i32) {
+        self.radius += by;
+        self.grown += 1;
+    }
+}
+
+// This is another function than the one in the module above, or the one below.
+fn area(circle: *const Circle) -> i32 { (PI * (circle.radius * circle.radius) as f64) as i32 }

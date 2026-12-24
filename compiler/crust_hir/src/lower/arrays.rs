@@ -52,7 +52,7 @@ impl<'p> TypeLowerer<'p> {
         {
             return Length::Known(value);
         }
-        self.lengths.push(len);
+        self.lengths.push((self.module, len));
         Length::Calculated(LengthId::from_index(self.lengths.len() - 1))
     }
 }

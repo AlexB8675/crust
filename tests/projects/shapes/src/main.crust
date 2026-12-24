@@ -1,0 +1,28 @@
+// Structs, enums, constants and functions from several modules, three levels deep.
+use shapes::{Shape, area as area_of, round::{Circle, circle, precise}};
+use shapes::round::precise::PI;
+use text;
+
+static mut SHOWN: i32 = 0;
+
+fn main() -> i32 {
+    let shapes = [Shape::Square(3), Shape::Round(circle(2)), Shape::Nothing];
+    let mut index = 0usize;
+    while index < shapes.len() {
+        show(area_of(&shapes[index]));
+        index += 1;
+    }
+    show(precise::area(1.0) as i32);
+    show((PI * 1000.0) as i32);
+    let mut large = circle(1);
+    large.grow(4);
+    show(large.radius);
+    show(Circle::area(&large));
+    SHOWN
+}
+
+pub fn show(number: i32) {
+    text::number(number);
+    text::end_line();
+    SHOWN += 1;
+}

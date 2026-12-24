@@ -1,0 +1,17 @@
+use shapes::round::Circle;
+use show;
+
+pub enum Shape { Nothing, Square(i32), Round(Circle) }
+
+pub fn area(shape: *const Shape) -> i32 {
+    match shape {
+        Shape::Nothing => 0,
+        Shape::Square(side) => {
+            // The function in the main file, which this one is below.
+            show(*side);
+            *side * *side
+        }
+        // The address of what is in the variant, and a method from another module.
+        Shape::Round(circle) => circle.area(),
+    }
+}

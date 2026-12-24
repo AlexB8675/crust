@@ -79,9 +79,7 @@ pub(crate) fn needs_itself(program: &Program, names: &Interner, steps: &[(Item, 
             Item::StaticType(id) => {
                 named.push((of_type(names.get(program.statics[id].name.name)), *needs_next))
             }
-            Item::Adt(id) => {
-                named.push((format!("`{}`", names.get(program.adts[id].name.name)), *needs_next))
-            }
+            Item::Adt(id) => named.push((format!("`{}`", program.adt_name(id, names)), *needs_next)),
             Item::Length(_) => {
                 if let Some(last) = named.last_mut() {
                     last.1 = *needs_next;
@@ -134,7 +132,7 @@ impl Evaluator<'_> {
     }
 
     fn name_of(&self, ty: TypeId) -> String {
-        self.types.name(ty, self.names)
+        self.types.name(ty)
     }
 
     pub fn reads_static(&mut self, id: ExprId, of: StaticId) {

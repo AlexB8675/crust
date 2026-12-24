@@ -8,13 +8,13 @@ use crust_source::{Ident, Span};
 use super::arrays::instead_in_c;
 use crate::check::Checker;
 use crate::infer::Look;
-use crate::members::{Builtin, FoundFunction, Separator};
+use crate::members::{Builtin, FoundFunction, Member, Separator};
 use crate::types::{Adt, Type, TypeId, TypeStore};
 
 impl Checker<'_> {
     pub fn no_such_field(&mut self, ty: TypeId, name: Ident) {
         let shown = self.names.get(name.name);
-        let help = match self.find_function(ty, name.name) {
+        let help = match self.find_visible_function(ty, name) {
             _ if self.find_builtin(ty, name.name).is_some() => Some(format!("call it with `{shown}()`")),
             FoundFunction::Usable(function) if self.program.fns[function].has_receiver => {
                 Some(format!("call it with `{shown}()`"))
@@ -36,9 +36,9 @@ impl Checker<'_> {
     }
 
     pub fn no_such_method(&mut self, ty: TypeId, name: Ident) {
-        let help = match self.find_function(ty, name.name) {
+        let help = match self.find_visible_function(ty, name) {
             FoundFunction::Usable(function) => Some(self.how_to_call(function)),
-            _ if self.find_field(ty, name.name).is_some() => {
+            _ if self.has_visible_field(ty, name) => {
                 Some("it is a field: write it without parentheses".into())
             }
             _ => self.similar_member(ty, name, Separator::Dot),
@@ -47,11 +47,10 @@ impl Checker<'_> {
     }
 
     pub fn no_such_function(&mut self, ty: TypeId, name: Ident) {
-        let help = match self.find_field(ty, name.name) {
-            Some(_) => {
-                Some(format!("it is a field: use it on a value, as in `a.{}`", self.names.get(name.name)))
-            }
-            None => self.similar_member(ty, name, Separator::Colons),
+        let help = if self.has_visible_field(ty, name) {
+            Some(format!("it is a field: use it on a value, as in `a.{}`", self.names.get(name.name)))
+        } else {
+            self.similar_member(ty, name, Separator::Colons)
         };
         let what = match self.infer.look(ty) {
             Look::Known(Type::Adt(adt)) if self.infer.types.adt(adt).kind == AdtKind::Enum => {
@@ -60,6 +59,21 @@ impl Checker<'_> {
             _ => "function",
         };
         self.missing_member(ty, what, name, help);
+    }
+
+    fn has_visible_field(&mut self, ty: TypeId, name: Ident) -> bool {
+        let field = self.find_field(ty, name.name);
+        field.is_some_and(|(index, _)| self.can_use(ty, Member::Field(index)))
+    }
+
+    /// Finds a function to suggest, so one that can't be used here doesn't count.
+    fn find_visible_function(&mut self, ty: TypeId, name: Ident) -> FoundFunction {
+        match self.find_function(ty, name.name) {
+            FoundFunction::Usable(function) if !self.can_use(ty, Member::Function(function)) => {
+                FoundFunction::Missing
+            }
+            found => found,
+        }
     }
 
     fn missing_member(&mut self, ty: TypeId, what: &str, name: Ident, help: Option<String>) {
@@ -80,7 +94,8 @@ impl Checker<'_> {
         let written = names.get(name.name);
         let meant = match self.infer.look(ty) {
             Look::Known(Type::Adt(adt)) => {
-                let known = members.names(adt, after).map(|name| names.get(name));
+                let visible = members.visible(self.program, self.body.module, adt, after);
+                let known = visible.map(|name| names.get(name));
                 let meant = self.suggester.closest(written, known)?;
                 let definition = self.infer.types.adt(adt);
                 if after == Separator::Colons && definition.kind == AdtKind::Enum {

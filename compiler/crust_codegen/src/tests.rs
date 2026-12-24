@@ -41,13 +41,15 @@ fn compile(source: &str, profile: Profile) -> Compiled {
         (SourceMap::default(), Interner::default(), Diagnostics::default());
     let id = sources.add("test.crust".into(), source.into());
     let tokens = crust_syntax::lex(id, &sources, &mut names, &mut out);
-    let expanded = crust_expand::expand(crust_syntax::parse(&tokens, &names, &mut out), &mut out);
-    let resolutions = crust_resolve::resolve(&expanded.file, &names, &mut out);
-    let hir = crust_hir::lower(&expanded, &resolutions, &names, &mut out);
+    let files = crust_source::IdVec::from_iter([Some(crust_syntax::parse(&tokens, &names, &mut out))]);
+    let tree = crust_resolve::ModuleTree::single_file(id);
+    let resolutions = crust_resolve::resolve(&tree, &files, &names, &mut out);
+    let hir = crust_hir::lower(&tree, &files, &resolutions, &names, &mut out);
     let typed = crust_typeck::check(&hir, &names, &mut out);
     let errors = out.into_sorted();
     assert!(errors.is_empty(), "{source}: {errors:?}");
-    let mut program = crust_mir::build(&hir, &typed, BuildOptions { overflow_checks: profile == Debug });
+    let mut program =
+        crust_mir::build(&hir, &typed, &names, BuildOptions { overflow_checks: profile == Debug });
     program.fns.iter_mut().filter_map(|function| function.body.as_mut()).for_each(crust_mir::simplify);
     assert_eq!(crust_mir::verify(&program, &typed.types), Ok(()));
     let reachable = crust_mono::reachable(&program, program.main.unwrap());

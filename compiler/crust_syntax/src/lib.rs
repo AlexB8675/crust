@@ -9,7 +9,7 @@ mod primitive;
 mod print;
 mod token;
 
-pub use lexer::lex;
+pub use lexer::{lex, name_problem};
 pub use parser::{MAX_DEPTH, parse, with_deep_stack};
 pub use primitive::{PrimitiveType, primitive};
 pub use print::print_ast;

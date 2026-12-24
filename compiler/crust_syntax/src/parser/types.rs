@@ -106,8 +106,8 @@ impl Parser<'_> {
         let start = self.position;
         let token = self.advance();
         match token.kind {
-            TokenKind::Ident(name) => self.type_name(Ident { name, span: token.span }),
-            TokenKind::SelfType => self.type_name(Ident { name: Symbol::SELF_TYPE, span: token.span }),
+            TokenKind::Ident(name) => self.named_type(Ident { name, span: token.span }),
+            TokenKind::SelfType => self.named_type(Ident { name: Symbol::SELF_TYPE, span: token.span }),
             TokenKind::LeftParen => {
                 let errors_before = self.recovery.count;
                 let mut types = self.list(start, "a type", starts_type, Self::ty);
@@ -195,8 +195,12 @@ impl Parser<'_> {
         len
     }
 
-    fn type_name(&mut self, name: Ident) -> TypeExpr {
-        TypeExpr::Name { id: self.node(), name }
+    /// Reads the rest of a path to a type.
+    fn named_type(&mut self, first: Ident) -> TypeExpr {
+        match self.path_after(first, "the name of a type") {
+            Some(path) => TypeExpr::Name { id: self.node(), path },
+            None => TypeExpr::Error(self.span_from(first.span)),
+        }
     }
 
     /// Reports a type that is nested too deeply, and skips the rest of it.

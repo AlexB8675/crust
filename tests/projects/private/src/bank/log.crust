@@ -1,0 +1,8 @@
+use bank::{Account, check};
+
+pub fn write() {
+    let account = Account { owner: 1, balance: 0 };
+    if check(account.balance) { entries(); }
+}
+
+fn entries() { }

@@ -1,15 +1,15 @@
 use crust_diagnostics::Code::*;
 use crust_diagnostics::{Code, Diagnostic, Diagnostics};
-use crust_expand::expand;
 use crust_hir::{Program, lower, verify};
-use crust_resolve::resolve;
-use crust_source::{Interner, SourceMap};
+use crust_resolve::{ModuleId, ModuleTree, resolve};
+use crust_source::{Id, IdVec, Interner, SourceMap, Symbol};
 use crust_syntax::{lex, parse};
 
 use crate::{Typed, check};
 
 mod aliasing;
 mod constants;
+mod modules;
 
 struct Checked {
     /// The name and final type of every variable, in order.
@@ -18,13 +18,28 @@ struct Checked {
 }
 
 fn check_source(source: &str) -> (Program, Typed, Interner, Diagnostics) {
+    check_files(&[("", source)])
+}
+
+/// Checks a program with several modules. Each but the first has a path such as `a/b`, and comes after `a`.
+fn check_files(modules: &[(&str, &str)]) -> (Program, Typed, Interner, Diagnostics) {
     let (mut sources, mut names, mut out) =
         (SourceMap::default(), Interner::default(), Diagnostics::default());
-    let id = sources.add("test.crust".into(), source.into());
-    let tokens = lex(id, &sources, &mut names, &mut out);
-    let expanded = expand(parse(&tokens, &names, &mut out), &mut out);
-    let resolutions = resolve(&expanded.file, &names, &mut out);
-    let program = lower(&expanded, &resolutions, &names, &mut out);
+    let (mut tree, mut files) = (ModuleTree::default(), IdVec::new());
+    for (path, source) in modules {
+        let file = sources.add(path.into(), (*source).into());
+        let tokens = lex(file, &sources, &mut names, &mut out);
+        let id = files.push(Some(parse(&tokens, &names, &mut out)));
+        if path.is_empty() {
+            tree.add_library(Symbol::EMPTY, Some(file));
+            continue;
+        }
+        let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let parent = modules.iter().position(|(path, _)| *path == folder).unwrap();
+        assert_eq!(tree.add_module(ModuleId::from_index(parent), names.intern(name), Some(file)), id);
+    }
+    let resolutions = resolve(&tree, &files, &names, &mut out);
+    let program = lower(&tree, &files, &resolutions, &names, &mut out);
     verify(&program).unwrap();
     let typed = check(&program, &names, &mut out);
     (program, typed, names, out)
@@ -43,7 +58,7 @@ fn checked(source: &str) -> Checked {
     for (id, function) in program.fns.iter_enumerated() {
         let (Some(body), Some(types)) = (&function.body, &typed.bodies[id]) else { continue };
         for (local, ty) in types.locals.iter_enumerated() {
-            locals.push((names.get(body.locals[local].name.name).to_string(), typed.types.name(*ty, &names)));
+            locals.push((names.get(body.locals[local].name.name).to_string(), typed.types.name(*ty)));
         }
     }
     Checked { locals, errors: out.into_sorted() }

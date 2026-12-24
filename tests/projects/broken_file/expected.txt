@@ -1,0 +1,19 @@
+exit code: 1
+
+output:
+
+errors:
+error[E0209]: can't read this file: line 3 is not UTF-8 text
+ --> src/notes.crust:3:12
+  |
+3 | // grün: gr
+  |            ^
+
+error[E0300]: expected `i32`, found `bool`
+ --> src/numbers.crust:3:46
+  |
+3 | pub fn double(number: i32) -> i32 { number * true }
+  |                                     ------ this is `i32`
+  |                                              ^^^^ this is `bool`
+
+2 errors

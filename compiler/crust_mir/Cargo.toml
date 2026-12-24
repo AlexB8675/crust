@@ -17,5 +17,4 @@ crust_typeck.workspace = true
 rustc-hash.workspace = true
 
 [dev-dependencies]
-crust_expand.workspace = true
 insta.workspace = true

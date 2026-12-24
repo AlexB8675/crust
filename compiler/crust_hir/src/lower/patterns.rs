@@ -30,11 +30,13 @@ impl<'p> Lowerer<'_, 'p> {
         let span = pattern.span;
         let kind = match &pattern.kind {
             ast::PatternKind::Any => PatternKind::Any,
-            ast::PatternKind::Bind { id, mutable, name } => match self.resolutions.names.get(id) {
-                Some(Resolution::Const(id)) => PatternKind::Literal(self.push(ExprKind::Const(*id), span)),
-                Some(Resolution::Adt(adt)) => PatternKind::Adt { adt: *adt, variant: 0, fields: Vec::new() },
+            ast::PatternKind::Bind { id, mutable, name } => match self.types.resolution(*id) {
+                Some(Resolution::Const(id)) => PatternKind::Literal(self.push(ExprKind::Const(id), span)),
+                Some(Resolution::Adt(_) | Resolution::Variant(..)) => {
+                    self.unit_pattern(self.known_variant(*id), span)
+                }
                 // An alternative before this one has the same variable.
-                Some(Resolution::Local(first)) => match self.local_ids.get(first) {
+                Some(Resolution::Local(first)) => match self.local_ids.get(&first) {
                     Some(&local) => {
                         self.local_ids.insert(*id, local);
                         self.locals[local].mutable |= mutable;
@@ -54,8 +56,12 @@ impl<'p> Lowerer<'_, 'p> {
             ast::PatternKind::Tuple(parts) => PatternKind::Tuple(self.patterns(parts)),
             ast::PatternKind::Or(alternatives) => PatternKind::Or(self.patterns(alternatives)),
             ast::PatternKind::Path { id, path } => {
-                let variant = self.variant(*id, path, "pattern");
-                self.unit_pattern(variant, span)
+                if let Some(Resolution::Const(id)) = self.types.resolution(*id) {
+                    PatternKind::Literal(self.push(ExprKind::Const(id), span))
+                } else {
+                    let variant = self.variant(*id, path.name, "pattern");
+                    self.unit_pattern(variant, span)
+                }
             }
             ast::PatternKind::TupleStruct { id, path, fields } => {
                 self.tuple_struct_pattern(*id, path, fields, span)
@@ -91,6 +97,9 @@ impl<'p> Lowerer<'_, 'p> {
     /// Reports the pattern of a `let` without a value if its name turned out not to be a variable.
     pub(super) fn check_is_variable(&mut self, pattern: &mut Pattern) {
         let what = match pattern.kind {
+            PatternKind::Adt { adt, .. } if self.adts.all[adt].kind == AdtKind::Enum => {
+                "the name of a variant"
+            }
             PatternKind::Adt { .. } => "the name of a struct without fields",
             PatternKind::Literal(_) => "the name of a constant",
             _ => return,
@@ -128,12 +137,16 @@ impl<'p> Lowerer<'_, 'p> {
         fields: &'p [ast::Pattern],
         span: Span,
     ) -> PatternKind {
-        let variant = self.variant(id, path, "pattern");
+        let variant = self.variant(id, path.name, "pattern");
         let fields = self.patterns(fields);
         let Some((adt, variant)) = variant else { return PatternKind::Error(fields) };
         let definition = &self.adts.all[adt].variants[variant as usize];
         if definition.shape != Shape::Tuple {
             self.wrong_shape((adt, variant), span);
+            return PatternKind::Error(fields);
+        }
+        if let Some(field) = self.private_field((adt, variant)) {
+            self.has_private_fields((adt, variant), field, span);
             return PatternKind::Error(fields);
         }
         if fields.len() != definition.fields.len() {
@@ -151,7 +164,7 @@ impl<'p> Lowerer<'_, 'p> {
         fields: &'p [ast::FieldPattern],
         rest: bool,
     ) -> PatternKind {
-        let variant = self.variant(id, path, "pattern");
+        let variant = self.variant(id, path.name, "pattern");
         let patterns: Vec<_> = fields.iter().map(|field| self.pattern(&field.pattern)).collect();
         let Some((adt, variant)) = variant else { return PatternKind::Error(patterns) };
         let at = path.name.span;
@@ -163,6 +176,10 @@ impl<'p> Lowerer<'_, 'p> {
         match self.field_indexes((adt, variant), names) {
             Ok((indexes, missing)) if missing.is_empty() || rest => {
                 PatternKind::Adt { adt, variant, fields: indexes.into_iter().zip(patterns).collect() }
+            }
+            Ok(_) if let Some(field) = self.private_field((adt, variant)) => {
+                self.has_private_fields((adt, variant), field, at);
+                PatternKind::Error(patterns)
             }
             Ok((_, missing)) => {
                 self.missing_patterns(&missing, at);

@@ -247,7 +247,7 @@ pub(super) fn closing(open: TokenKind) -> TokenKind {
 
 fn starts_item(kind: TokenKind) -> bool {
     use TokenKind::*;
-    matches!(kind, Fn | Pub | Extern | Struct | Enum | Impl | Const | Static)
+    matches!(kind, Use | Fn | Pub | Extern | Struct | Enum | Impl | Const | Static)
 }
 
 /// Whether no statement can continue past this token.

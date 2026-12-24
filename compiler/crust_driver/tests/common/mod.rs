@@ -41,6 +41,29 @@ pub fn sources(folder: &str) -> Vec<PathBuf> {
     sources
 }
 
+/// Writes the files that a text consists of to a new folder. Each starts after a line with its path, such as
+/// `// src/shapes.crust`. Without such lines, the text is a single file.
+///
+/// Returns what `crust` needs to build them: the folder or the file.
+pub fn write_files(folder: &Path, text: &str) -> PathBuf {
+    let is_start = |line: &str| line.starts_with("// ") && line.trim_end().ends_with(".crust");
+    let mut files: Vec<(&str, String)> = Vec::new();
+    for line in text.split_inclusive('\n') {
+        match files.last_mut() {
+            _ if is_start(line) => files.push((line[3..].trim_end(), String::new())),
+            Some((_, text)) => *text += line,
+            None => files.push(("", line.into())),
+        }
+    }
+    let is_single = matches!(files[..], [("", _)]);
+    for (path, text) in files {
+        let path = folder.join(if is_single { "example.crust" } else { path });
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    if is_single { folder.join("example.crust") } else { folder.into() }
+}
+
 pub fn text(bytes: &[u8]) -> String {
     String::from_utf8(bytes.to_vec()).unwrap().replace("\r\n", "\n")
 }

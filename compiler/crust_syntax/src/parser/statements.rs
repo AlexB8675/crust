@@ -23,12 +23,13 @@ impl Parser<'_> {
         let mut stmts = Vec::new();
         let mut tail = None;
         let mut last_is_broken = false;
-        while tail.is_none() && (self.at_constant(open) || !self.at_end_of_statements()) {
+        while tail.is_none() && (self.at_misplaced(open) || !self.at_end_of_statements()) {
             let (start, errors_before) = (self.position, self.recovery.count);
             match self.peek().kind {
                 TokenKind::Semicolon => _ = self.advance(),
                 TokenKind::Let => stmts.extend(self.let_statement()),
                 TokenKind::Const | TokenKind::Static => self.constant_in_block(),
+                TokenKind::Use => self.use_in_block(),
                 _ => {
                     let (expr, needs_semicolon) = self.statement_expression();
                     if self.at(TokenKind::RightBrace) && !self.has_error_here() {

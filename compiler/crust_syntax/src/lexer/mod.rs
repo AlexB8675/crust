@@ -9,6 +9,7 @@ use crust_diagnostics::{Code, Diagnostic, Diagnostics};
 use crust_source::{FileId, Interner, SourceMap, Span, Symbol};
 use rustc_hash::FxHashSet;
 
+use crate::primitive;
 use crate::token::{LONGEST_SYMBOL, Token, TokenKind};
 
 /// Turns a file into tokens. The last one is always [`TokenKind::Eof`].
@@ -168,6 +169,20 @@ impl<'a> Lexer<'a> {
         diagnostic.help = lookalike(run).map(|real| format!("did you mean `{real}`?"));
         self.out.push(diagnostic);
         TokenKind::Error
+    }
+}
+
+/// Why nothing in a program can have a name like `text`. `None` if that is possible.
+pub fn name_problem(text: &str) -> Option<&'static str> {
+    let is_word = text.chars().all(|c| c == '_' || c.is_ascii_alphanumeric());
+    if !is_word || text == "_" || !text.starts_with(starts_name) {
+        Some("names use the letters a to z, digits and `_`, and don't start with a digit")
+    } else if TokenKind::fixed(text).is_some() {
+        Some("it is a keyword")
+    } else if primitive(text).is_some() {
+        Some("it is a built-in type")
+    } else {
+        None
     }
 }
 

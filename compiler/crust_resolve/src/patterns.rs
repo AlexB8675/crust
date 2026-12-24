@@ -5,7 +5,9 @@ use crust_source::{Ident, Symbol};
 use crust_syntax::ast::{NodeId, Pattern, PatternKind};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::{Resolution, Resolver};
+use crate::Resolution;
+use crate::bodies::Resolver;
+use crate::names::Wanted;
 
 /// The variables that a pattern defines.
 #[derive(Default)]
@@ -50,18 +52,21 @@ impl Resolver<'_> {
     fn variables(&mut self, pattern: &Pattern, found: &mut Variables) {
         match &pattern.kind {
             PatternKind::Bind { id, mutable, name } => {
-                let item = self.items.get(&name.name).map(|item| item.resolution);
+                let item = self.entry(name.name).map(|entry| entry.target.resolution);
+                let is_unit_struct = |adt| self.known.unit_structs.contains(&adt);
                 match item {
-                    Some(item @ Resolution::Adt(adt)) if !mutable && self.unit_structs.contains(&adt) => {
+                    Some(item @ Resolution::Adt(adt)) if !mutable && is_unit_struct(adt) => {
                         self.result.names.insert(*id, item);
                     }
-                    Some(item @ Resolution::Const(_)) if !mutable => _ = self.result.names.insert(*id, item),
+                    Some(item @ (Resolution::Const(_) | Resolution::Variant(..))) if !mutable => {
+                        self.result.names.insert(*id, item);
+                    }
                     Some(Resolution::Static(_)) if !mutable => {
                         self.global_as_pattern(*name);
                         self.result.names.insert(*id, Resolution::Error);
                     }
                     _ => {
-                        if !mutable && self.variants.contains_key(&name.name) {
+                        if !mutable && self.owner_of_variant(name.name).is_some() {
                             found.like_variants.push((*name, *id));
                         }
                         self.variable(*name, *id, found);
@@ -72,13 +77,13 @@ impl Resolver<'_> {
             PatternKind::Tuple(patterns) => {
                 patterns.iter().for_each(|pattern| self.variables(pattern, found));
             }
-            PatternKind::Path { id, path } => self.constructed_type(*id, path),
+            PatternKind::Path { id, path } => self.path(*id, path, Wanted::Pattern),
             PatternKind::TupleStruct { id, path, fields } => {
-                self.constructed_type(*id, path);
+                self.path(*id, path, Wanted::Shape);
                 fields.iter().for_each(|field| self.variables(field, found));
             }
             PatternKind::Struct { id, path, fields, .. } => {
-                self.constructed_type(*id, path);
+                self.path(*id, path, Wanted::Shape);
                 fields.iter().for_each(|field| self.variables(&field.pattern, found));
             }
             PatternKind::Or(alternatives) => self.alternatives(alternatives, found),
@@ -133,7 +138,8 @@ impl Resolver<'_> {
         if let Some((name, alternative)) = missing
             && !first.is_incomplete
         {
-            let message = format!("the variable `{}` isn't in every alternative", self.names.get(name.name));
+            let message =
+                format!("the variable `{}` isn't in every alternative", self.known.names.get(name.name));
             let error = Diagnostic::error(Code::E0321, alternative, message).label("missing here");
             self.out
                 .push(error.also(name.span, "defined here").help("write `_` for a value that isn't needed"));
@@ -142,18 +148,19 @@ impl Resolver<'_> {
         first.all.into_iter().for_each(|(name, id)| self.variable(name, id, found));
     }
 
-    fn global_as_pattern(&mut self, name: Ident) {
-        let message = format!("the global variable `{}` can't be a pattern", self.names.get(name.name));
+    pub(super) fn global_as_pattern(&mut self, name: Ident) {
+        let message = format!("the global variable `{}` can't be a pattern", self.known.names.get(name.name));
         let error = Diagnostic::error(Code::E0310, name.span, message).label("not a constant");
         self.out.push(error.help("compare it with `==`"));
     }
 
     /// Reports a new variable that has the name of a variant.
     fn variant_as_variable(&mut self, name: Ident) {
-        let shown = self.names.get(name.name);
+        let owner =
+            self.owner_of_variant(name.name).map(|owner| self.enum_path(owner)).expect("it was found");
+        let shown = self.known.names.get(name.name);
         let message = format!("`{shown}` is a new variable here, not a variant");
         let error = Diagnostic::error(Code::E0320, name.span, message).label("this fits every value");
-        let owner = self.names.get(self.variants[&name.name].name);
         self.out.push(error.help(format!("write `{owner}::{shown}`")));
     }
 }

@@ -198,8 +198,7 @@ mod tests {
             for (added, id) in added.into_iter().zip(ids) {
                 new.push(types.absorb(added).id(id));
             }
-            let names = Default::default();
-            (new.clone(), new.iter().map(|id| types.name(*id, &names)).collect::<Vec<_>>())
+            (new.clone(), new.iter().map(|id| types.name(*id)).collect::<Vec<_>>())
         });
         assert_eq!(results[0], results[1]);
         assert_eq!(results[0].1, ["*(*i32, bool)", "*(*u8, bool)"]);

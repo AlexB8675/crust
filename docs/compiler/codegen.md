@@ -72,9 +72,10 @@ full of zeros is `zeroinitializer`, which takes no space in the file.
 **Addresses.** Only where a program reads or writes memory is LLVM told that it exists (`inbounds`). The address
 `&p.x` alone promises nothing about `p`, which may dangle.
 
-**Names.** Functions written in Crust are called `crust.name` or `crust.Type::name`, and those of the runtime
-`crust_rt.name`, so a function called `exit`, `memcpy` or `panic` doesn't clash with either. C functions keep their
-names.
+**Names.** Functions written in Crust are called `crust.` and their path, which starts with the name of the project:
+`crust.viewer::shapes::Circle::area`. In a program that is a single file it is only `crust.Circle::area`. Global
+variables have the same kind of names. Functions of the runtime are called `crust_rt.name`, so a function called
+`exit`, `memcpy` or `panic` doesn't clash with either. C functions keep their names.
 
 **C functions** follow the Windows x64 rules. For the types of this milestone, only `bool` needs care: it is
 passed as a whole byte that is 0 or 1.

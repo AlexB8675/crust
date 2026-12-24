@@ -330,3 +330,26 @@ fn a_character_with_several_escapes_is_reported_once() {
         assert_eq!(errors[0].message, "a character literal holds one character, but this has 2", "{source}");
     }
 }
+
+#[test]
+fn some_texts_cannot_be_names() {
+    for text in ["a", "_a", "__", "x2", "shapes", "Self_", "I32"] {
+        assert_eq!(name_problem(text), None, "{text}");
+        assert_eq!(lexed(text).kinds, [format!("name `{text}`")]);
+    }
+    for (text, problem) in [
+        ("", "names use"),
+        ("_", "names use"),
+        ("2d", "don't start with a digit"),
+        ("a b", "names use"),
+        ("a-b", "names use"),
+        ("größe", "the letters a to z"),
+        ("match", "keyword"),
+        ("super", "keyword"),
+        ("Self", "keyword"),
+        ("i32", "built-in type"),
+        ("str", "built-in type"),
+    ] {
+        assert!(name_problem(text).is_some_and(|found| found.contains(problem)), "{text}");
+    }
+}

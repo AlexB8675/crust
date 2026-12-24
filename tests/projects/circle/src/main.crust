@@ -1,0 +1,7 @@
+use a::x;
+use b::thing;
+
+fn main() {
+    x();
+    thing();
+}

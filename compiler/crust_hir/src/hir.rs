@@ -1,6 +1,6 @@
 //! The data structures of the HIR.
 
-use crust_resolve::{AdtId, ConstId, FnId, PrimitiveType, StaticId};
+use crust_resolve::{AdtId, ConstId, FnId, ModuleId, ModuleTree, PrimitiveType, StaticId};
 use crust_source::{IdVec, Ident, Interner, Span, Symbol};
 pub use crust_syntax::ast::{BinaryOp, Shape, UnaryOp};
 
@@ -25,6 +25,7 @@ crust_source::define_id!(
 );
 
 pub struct Program {
+    pub modules: ModuleTree,
     pub fns: IdVec<FnId, Function>,
     pub adts: IdVec<AdtId, Adt>,
     pub consts: IdVec<ConstId, Global>,
@@ -42,6 +43,7 @@ pub struct Adt {
     /// Whether it is an `alias struct`.
     pub is_alias: bool,
     pub name: Ident,
+    pub module: ModuleId,
     /// A struct has exactly one.
     pub variants: Vec<Variant>,
 }
@@ -64,10 +66,14 @@ pub struct Field {
     /// `None` in a [`Shape::Tuple`].
     pub name: Option<Ident>,
     pub ty: TypeRefId,
+    /// Whether every module that can use the type can use the field. In a variant of an enum, that is always so.
+    pub is_pub: bool,
 }
 
 pub struct Function {
     pub name: Ident,
+    pub module: ModuleId,
+    pub is_pub: bool,
     /// The type of the `impl` block it is in.
     pub owner: Option<AdtId>,
     pub is_extern: bool,
@@ -140,6 +146,8 @@ pub enum TypeRefKind {
 }
 
 pub struct Body {
+    /// The module it is written in, which decides what it can use.
+    pub module: ModuleId,
     pub locals: IdVec<LocalId, Local>,
     pub exprs: IdVec<ExprId, Expr>,
     /// The block of a function, or the value of a constant.
@@ -347,7 +355,7 @@ impl AdtKind {
 }
 
 impl Adt {
-    /// The name of a variant as it is used in the source: `Value::Null`, or only `Point` for a struct.
+    /// The name of a variant as it is used in the module of the enum: `Value::Null`, or only `Point` for a struct.
     pub fn variant_name(&self, variant: u32, names: &Interner) -> String {
         let name = names.get(self.name.name);
         match self.kind {

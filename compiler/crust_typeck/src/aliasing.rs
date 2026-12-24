@@ -3,7 +3,7 @@
 use crust_diagnostics::{Code, Diagnostic, Diagnostics};
 use crust_hir::Program;
 use crust_resolve::FnId;
-use crust_source::{IdVec, Interner};
+use crust_source::IdVec;
 
 use crate::check::Signature;
 use crate::layout::Layouts;
@@ -14,7 +14,6 @@ pub(crate) fn find_alias(
     program: &Program,
     types: &Types,
     layouts: &Layouts,
-    names: &Interner,
     signatures: &mut IdVec<FnId, Signature>,
     out: &mut Diagnostics,
 ) {
@@ -30,7 +29,7 @@ pub(crate) fn find_alias(
                     if let Some(at) = written.alias
                         && *ty != TypeId::ERROR
                     {
-                        let message = format!("`alias` has no meaning for `{}`", types.name(*ty, names));
+                        let message = format!("`alias` has no meaning for `{}`", types.name(*ty));
                         let help = if function.has_receiver && index == 0 {
                             "write `*alias self` to get a pointer to the value"
                         } else {

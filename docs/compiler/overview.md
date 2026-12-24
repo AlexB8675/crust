@@ -4,6 +4,7 @@ A program goes through these stages. Each one is a crate in `compiler/` with a p
 
 | Stage | Crate | Input | Output |
 |---|---|---|---|
+| [Finding the files](projects.md) | `crust_driver` | A folder or a file | Text, and which module each file is |
 | [Lexing and parsing](syntax.md) | `crust_syntax` | Text | Tokens, then the syntax tree (AST) |
 | [Expanding](expand.md) | `crust_expand` | AST | AST without macros |
 | [Resolving names](resolve.md) | `crust_resolve` | AST | What each name stands for |

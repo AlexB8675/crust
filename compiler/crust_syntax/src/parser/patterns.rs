@@ -161,11 +161,8 @@ impl Parser<'_> {
     /// Reads a pattern that starts with a name: a new variable, or something with a path.
     fn path_pattern(&mut self, first: Symbol) -> PatternKind {
         let span = self.advance().span;
-        let mut path = Path { prefix: Vec::new(), name: Ident { name: first, span } };
-        while self.eat(TokenKind::ColonColon) {
-            let Some(name) = self.name("a name") else { return PatternKind::Error };
-            path.prefix.push(std::mem::replace(&mut path.name, name));
-        }
+        let first = Ident { name: first, span };
+        let Some(path) = self.path_after(first, "a name") else { return PatternKind::Error };
         let id = self.node();
         match self.peek().kind {
             TokenKind::LeftParen => match self.pattern_list() {
@@ -173,7 +170,7 @@ impl Parser<'_> {
                 None => PatternKind::Error,
             },
             TokenKind::LeftBrace => self.struct_pattern(path),
-            _ if path.prefix.is_empty() && first != Symbol::SELF_TYPE => {
+            _ if path.prefix.is_empty() && first.name != Symbol::SELF_TYPE => {
                 PatternKind::Bind { id, mutable: false, name: path.name }
             }
             _ => PatternKind::Path { id, path },
@@ -217,9 +214,15 @@ impl Parser<'_> {
         Some(FieldPattern { name, pattern })
     }
 
-    /// Whether the name that is next is the first value of a range.
+    /// Whether the name or path that is next is the first value of a range.
     fn starts_range(&self) -> bool {
-        matches!(self.tokens[self.position + 1].kind, TokenKind::DotDot | TokenKind::DotDotEqual)
+        let mut after = self.position + 1;
+        while self.tokens[after].kind == TokenKind::ColonColon
+            && matches!(self.tokens[after + 1].kind, TokenKind::Ident(_))
+        {
+            after += 2;
+        }
+        matches!(self.tokens[after].kind, TokenKind::DotDot | TokenKind::DotDotEqual)
     }
 
     /// Reads a literal, or a range between two of them. The ends of a range can also be names of constants.
@@ -259,7 +262,9 @@ impl Parser<'_> {
             TokenKind::Str(text) => ExprKind::Str(text),
             TokenKind::True => ExprKind::Bool(true),
             TokenKind::False => ExprKind::Bool(false),
-            TokenKind::Ident(name) => ExprKind::Path(Path { prefix: Vec::new(), name: Ident { name, span } }),
+            TokenKind::Ident(name) => {
+                ExprKind::Path(self.path_after(Ident { name, span }, "the name of a constant")?)
+            }
             TokenKind::CStr(text) => {
                 let help = format!("write `{:?}`, and match a `str`", self.names.get(text));
                 self.report(span, "text for C can't be a pattern", &help);

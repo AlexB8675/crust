@@ -386,17 +386,23 @@ impl Parser<'_> {
         cond
     }
 
+    /// Reads the rest of a path, or returns `None` if a name is missing. `what` says what the names are.
+    pub(super) fn path_after(&mut self, first: Ident, what: &str) -> Option<Path> {
+        let mut path = Path { prefix: Vec::new(), name: first };
+        while self.eat(TokenKind::ColonColon) {
+            let name = self.name(what)?;
+            path.prefix.push(std::mem::replace(&mut path.name, name));
+        }
+        Some(path)
+    }
+
     /// Reads a name, and a struct literal if it is the start of one.
     fn path(&mut self, first: Symbol) -> Expr {
         let start = self.advance().span;
-        let mut path = Path { prefix: Vec::new(), name: Ident { name: first, span: start } };
-        while self.eat(TokenKind::ColonColon) {
-            let Some(name) = self.name("a name") else {
-                let span = self.span_from(start);
-                return self.expr(ExprKind::Error, span);
-            };
-            path.prefix.push(std::mem::replace(&mut path.name, name));
-        }
+        let Some(path) = self.path_after(Ident { name: first, span: start }, "a name") else {
+            let span = self.span_from(start);
+            return self.expr(ExprKind::Error, span);
+        };
         if self.at_macro() && path.prefix.is_empty() {
             return self.macro_call(path.name);
         }

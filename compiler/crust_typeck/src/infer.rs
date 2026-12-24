@@ -1,6 +1,6 @@
 //! Types that aren't known yet, and making two types equal (union-find).
 
-use crust_source::{IdVec, Interner};
+use crust_source::IdVec;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::overlay::Overlay;
@@ -248,12 +248,12 @@ impl<'a> Inference<'a> {
     }
 
     /// The type as it is written in the source, as far as it is known. Decides nothing.
-    pub fn name(&self, ty: TypeId, names: &Interner) -> String {
+    pub fn name(&self, ty: TypeId) -> String {
         let known = |ty| match self.find(ty) {
             Found::Known(ty) => ty,
             Found::Open(_, kind) => kind.fallback().unwrap_or(ty),
         };
-        type_name(&self.types, ty, &known, names)
+        type_name(&self.types, ty, &known)
     }
 
     /// The final type. Numbers that nothing else decided become `i32` and `f64`.
@@ -474,7 +474,7 @@ mod tests {
             let number = all.fresh(Kind::Int);
             let inner = tuple(all, &[known, open, number]);
             let all_types = pointer(all, inner, false);
-            assert_eq!(all.name(all_types, &Default::default()), "*const (u8, _, i32)");
+            assert_eq!(all.name(all_types), "*const (u8, _, i32)");
             assert!(all.unify(number, TypeId::U16), "a name decides nothing");
         });
     }
@@ -495,7 +495,7 @@ mod tests {
             assert!(all.unify(b, TypeId::U8));
             let want = double(all, TypeId::U8);
             assert_eq!(all.finish(left), Some(want));
-            assert!(all.name(want, &Default::default()).len() < 500);
+            assert!(all.name(want).len() < 500);
         });
     }
 }

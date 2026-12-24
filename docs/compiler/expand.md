@@ -10,12 +10,12 @@ say which macro call produced it.
 
 | Type | What it is |
 |---|---|
-| `Expanded` | The file, and the list of macro calls that were replaced. |
-| `Expansion` | One macro call: where it was, and the call whose result contained it. |
+| `Expansion` | One macro call that was replaced: where it was, and the call whose result contained it. |
+| `Expansions` | All of them, from every file. |
 
 ## Invariants
 
-- Entry 0 of `expansions` is `None` and belongs to `ExpansionId::ROOT`, the code that no macro produced.
+- Entry 0 of `Expansions` is `None` and belongs to `ExpansionId::ROOT`, the code that no macro produced.
 - Following `parent` from any expansion ends at the root.
 
 ## Algorithms
@@ -24,4 +24,4 @@ None yet. The file is moved, not copied.
 
 ## Example
 
-`fn main() { }` comes out unchanged, with one entry in `expansions`.
+`fn main() { }` comes out unchanged, and `Expansions` still has one entry.

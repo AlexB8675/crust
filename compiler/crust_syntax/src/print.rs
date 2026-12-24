@@ -6,7 +6,7 @@ use crust_source::{Interner, Symbol};
 
 use crate::ast::{
     Block, Expr, ExprKind, FieldItem, File, FnItem, GlobalItem, Item, Path, Pattern, PatternKind,
-    ReceiverKind, Stmt, TypeExpr, UnaryOp,
+    ReceiverKind, Stmt, TypeExpr, UnaryOp, UseTree,
 };
 
 /// Prints every item of a file. The order of the parentheses shows how operators were grouped.
@@ -41,6 +41,14 @@ impl Printer<'_> {
 
     fn item(&mut self, item: &Item) {
         match item {
+            Item::Use(item) => {
+                self.text(if item.is_pub { "(pub use " } else { "(use " });
+                match &item.tree {
+                    Some(tree) => self.use_tree(tree),
+                    None => self.text("error"),
+                }
+                self.text(")");
+            }
             Item::Fn(function) => self.function(function),
             Item::Extern(block) => {
                 self.text("(extern \"C\"");
@@ -76,6 +84,27 @@ impl Printer<'_> {
                 self.text(")");
             }
             Item::Error(_) => self.text("error"),
+        }
+    }
+
+    fn use_tree(&mut self, tree: &UseTree) {
+        match tree {
+            UseTree::Name { path, rename } => {
+                self.path(path);
+                if let Some(name) = rename {
+                    self.text(" as ");
+                    self.name(name.name);
+                }
+            }
+            UseTree::Group { prefix, trees } => {
+                self.path(prefix);
+                self.text("::{");
+                for (index, tree) in trees.iter().enumerate() {
+                    self.text(if index == 0 { "" } else { ", " });
+                    self.use_tree(tree);
+                }
+                self.text("}");
+            }
         }
     }
 
@@ -127,7 +156,7 @@ impl Printer<'_> {
 
     fn ty(&mut self, ty: &TypeExpr) {
         match ty {
-            TypeExpr::Name { name, .. } => self.name(name.name),
+            TypeExpr::Name { path, .. } => self.path(path),
             TypeExpr::Unit(_) => self.text("()"),
             TypeExpr::Tuple(types, _) => {
                 for (index, ty) in types.iter().enumerate() {
