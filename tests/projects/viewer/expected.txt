@@ -1,0 +1,9 @@
+exit code: 4
+
+output:
+46
+nothing
+a ] is missing
+unknown character
+
+errors:

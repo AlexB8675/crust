@@ -12,11 +12,14 @@ pub const USAGE: &str = "\
 Usage: crust <command>
 
 Commands:
-  build FILE      Build a program
-  run FILE        Build a program and run it
-  check FILE      Look for errors without building
+  build [PATH]    Build a program
+  run [PATH]      Build a program and run it
+  check [PATH]    Look for errors without building
   explain CODE    Explain an error, such as E0300
   help            Show this text
+
+PATH is a `.crust` file or the folder of a project, which has a `crust.toml`. Without it, crust takes
+the project that the current folder is in.
 
 Options for build, run and check:
   --release       Optimize the program, and let integers wrap instead of panic
@@ -25,8 +28,8 @@ Options for build, run and check:
                   If that makes a wrong result disappear, an `alias` is missing
   --dump STAGE    Print what the compiler made of the program, and stop:
                   ast, hir, mir, mir-graph or llvm-ir
-  -o PATH         Where to put the program (default: build/debug or build/release,
-                  beside the source file)
+  -o PATH         Where to put the program: a file, or a folder. The default is build/debug or
+                  build/release, in the project or beside the source file
 ";
 
 #[derive(Debug)]
@@ -40,7 +43,8 @@ pub enum Command {
 #[derive(Debug)]
 pub struct Compile {
     pub action: Action,
-    pub file: PathBuf,
+    /// The file or the folder of the program, if one is given.
+    pub path: Option<PathBuf>,
     pub dump: Option<Dump>,
     pub request: BuildRequest,
 }
@@ -75,7 +79,7 @@ fn explain(code: Option<OsString>) -> Result<Command, String> {
 }
 
 fn compile(action: Action, mut args: impl Iterator<Item = OsString>) -> Result<Command, String> {
-    let mut file = None;
+    let mut path = None;
     let mut dump = None;
     let mut request =
         BuildRequest { profile: Profile::Debug, cpu: DEFAULT_CPU.into(), assume_alias: false, output: None };
@@ -98,14 +102,13 @@ fn compile(action: Action, mut args: impl Iterator<Item = OsString>) -> Result<C
             "-o" => request.output = Some(value("a path")?.into()),
             "--help" | "-h" => return Ok(Command::Help),
             _ if name.starts_with('-') => return Err(format!("unknown option `{text}`")),
-            _ if file.is_some() => {
-                return Err(format!("only one file can be given, but `{text}` is another"));
+            _ if path.is_some() => {
+                return Err(format!("only one program can be given, but `{text}` is another"));
             }
-            _ => file = Some(PathBuf::from(&arg)),
+            _ => path = Some(PathBuf::from(&arg)),
         }
     }
-    let file = file.ok_or("a source file is missing")?;
-    Ok(Command::Compile(Compile { action, file, dump, request }))
+    Ok(Command::Compile(Compile { action, path, dump, request }))
 }
 
 fn stage(name: &OsString) -> Result<Dump, String> {
@@ -140,7 +143,7 @@ mod tests {
         let second = compiled("build -o out/a.exe --cpu=native --release a.crust");
         for compile in [first, second] {
             assert_eq!((compile.action, compile.dump), (Action::Build, None));
-            assert_eq!(compile.file, PathBuf::from("a.crust"));
+            assert_eq!(compile.path, Some("a.crust".into()));
             assert_eq!(compile.request.profile, Profile::Release);
             assert_eq!(compile.request.cpu, "native");
             assert_eq!(compile.request.output, Some("out/a.exe".into()));
@@ -150,7 +153,7 @@ mod tests {
     #[test]
     fn defaults() {
         let compile = compiled("run a=b.crust");
-        assert_eq!((compile.action, compile.file), (Action::Run, "a=b.crust".into()));
+        assert_eq!((compile.action, compile.path), (Action::Run, Some("a=b.crust".into())));
         assert_eq!((compile.request.profile, compile.request.output), (Profile::Debug, None));
         assert_eq!((compile.request.cpu.as_str(), compile.request.assume_alias), ("x86-64-v3", false));
         assert!(compiled("run a.crust --assume-alias").request.assume_alias);
@@ -158,11 +161,18 @@ mod tests {
     }
 
     #[test]
+    fn the_path_can_be_left_out() {
+        for args in ["build", "run --release", "check --dump=mir"] {
+            assert_eq!(compiled(args).path, None);
+        }
+        assert_eq!(compiled("check ../viewer").path, Some("../viewer".into()));
+    }
+
+    #[test]
     fn mistakes() {
         for (args, problem) in [
             ("", "a command is missing"),
-            ("build", "a source file is missing"),
-            ("build a.crust b.crust", "only one file can be given, but `b.crust` is another"),
+            ("build a.crust b.crust", "only one program can be given, but `b.crust` is another"),
             ("build a.crust --cpu", "`--cpu` needs the name of a processor"),
             ("build a.crust -o", "`-o` needs a path"),
             ("check a.crust --dump=all", "unknown stage `all`; use ast, hir, mir, mir-graph or llvm-ir"),

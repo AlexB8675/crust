@@ -1,0 +1,36 @@
+// Reads lists of numbers in brackets, such as `[1, [2, 3], 40]`.
+use reader::Reader;
+
+pub enum Value { Null, Number(i32), Wrong(Problem) }
+
+pub struct Problem { pub at: usize, code: i32 }
+
+impl Problem {
+    pub fn code(*const self) -> i32 { self.code }
+}
+
+/// Adds up all numbers in a text.
+pub fn total(text: str) -> Value {
+    let mut reader = Reader::new(text);
+    let mut depth = 0;
+    let mut sum = 0;
+    let mut has_numbers = false;
+    while !reader.is_done() {
+        match reader.next() {
+            '[' => depth += 1,
+            ']' => depth -= 1,
+            '0'..='9' => {
+                sum += reader.number();
+                has_numbers = true;
+            }
+            ',' | ' ' => { }
+            _ => return Value::Wrong(problem(&reader, 1)),
+        }
+        if depth < 0 {
+            return Value::Wrong(problem(&reader, 2));
+        }
+    }
+    if depth != 0 { Value::Wrong(problem(&reader, 3)) } else if has_numbers { Value::Number(sum) } else { Value::Null }
+}
+
+fn problem(reader: *const Reader, code: i32) -> Problem { Problem { at: reader.position(), code: code } }

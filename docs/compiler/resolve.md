@@ -26,6 +26,8 @@ meant.
   items, fields, and functions of types, which belong to the module with their `impl` block. Variants and their fields
   are as visible as the enum. Modules are never private.
 - **`pub use`** passes a name on to other modules. It has to be `pub` itself.
+- **A library** is named like the project that it is, and `use` finds it beside the modules at the top. So that a name
+  never means two things there, no module and no item at the top can have the name of a library that is listed (E0210).
 - **`impl`** works for every type of the same project, in any of its modules (E0211).
 
 ## Data structures

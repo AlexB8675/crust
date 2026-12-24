@@ -1,0 +1,29 @@
+pub struct Reader { bytes: *const [u8], next: usize }
+
+impl Reader {
+    pub fn new(text: str) -> Reader { Reader { bytes: text.as_bytes(), next: 0 } }
+
+    pub fn is_done(*const self) -> bool { self.next >= self.bytes.len() }
+
+    pub fn position(*const self) -> usize { self.next }
+
+    pub fn next(*self) -> char {
+        self.next += 1;
+        self.bytes[self.next - 1] as char
+    }
+
+    /// Reads a number whose first digit has been read already.
+    pub fn number(*self) -> i32 {
+        self.next -= 1;
+        let mut value = 0;
+        while !self.is_done() && is_digit(self.bytes[self.next]) {
+            value = value * 10 + (self.bytes[self.next] - ZERO) as i32;
+            self.next += 1;
+        }
+        value
+    }
+}
+
+const ZERO: u8 = 48;
+
+fn is_digit(byte: u8) -> bool { byte >= ZERO && byte < ZERO + 10 }

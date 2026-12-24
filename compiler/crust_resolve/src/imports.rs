@@ -170,6 +170,9 @@ impl Imports {
     fn first(&self, step: StepId, known: &Definitions, out: &mut Diagnostics) -> Found {
         let Step { module, name, .. } = self.steps[step];
         let root = known.tree.root_of(module);
+        if known.library_clashes.contains(&(root, name.name)) {
+            return Found::Target(Target::ERROR);
+        }
         if let Some(child) = known.tree.child(root, name.name) {
             return Found::Target(Target::module(child));
         }
@@ -281,6 +284,8 @@ impl Imports {
     /// The help for a path whose first name doesn't exist.
     fn start_help(&mut self, module: ModuleId, name: Symbol, known: &Definitions) -> Option<String> {
         const START: &str = "paths in `use` start at the top of the project";
+        const SINGLE: &str = "a file that is built on its own has no other modules; \
+                              give the folder with the `crust.toml` instead";
         let names = known.names;
         let shown = names.get(name);
         let library = &known.tree.libraries[known.library(module)];
@@ -292,11 +297,16 @@ impl Imports {
         if is_here {
             return Some(format!("write `{}`; {START}", known.use_path(module, module, name)));
         }
-        let libraries = library.uses.iter().map(|library| known.tree.libraries[*library].name);
+        let libraries = library.uses.iter().map(|(library, _)| known.tree.libraries[*library].name);
         let visible = visible_names(known, module, library.root).chain(libraries);
         // A `use` of the same name only leads to itself.
         let visible = visible.filter(|other| *other != name);
-        did_you_mean(self.suggester.closest(shown, visible.map(|name| names.get(name))))
+        let meant = self.suggester.closest(shown, visible.map(|name| names.get(name)));
+        if meant.is_none() && library.name == Symbol::EMPTY {
+            // The most likely reason for a `use` in such a program.
+            return Some(SINGLE.into());
+        }
+        did_you_mean(meant)
     }
 }
 

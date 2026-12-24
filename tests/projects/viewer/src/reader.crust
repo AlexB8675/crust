@@ -1,0 +1,17 @@
+// The library has a module with this name too, and that is no problem.
+extern "C" { fn putchar(c: i32) -> i32; }
+
+static mut SHOWN: i32 = 0;
+
+pub fn put(text: str) {
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        putchar(bytes[index] as i32);
+        index += 1;
+    }
+    putchar('\n' as i32);
+    SHOWN += 1;
+}
+
+pub fn shown() -> i32 { SHOWN }

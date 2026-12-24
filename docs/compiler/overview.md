@@ -162,6 +162,9 @@ cargo test --release -p crust_driver --test speed -- --ignored --nocapture
 | `src/tests.rs` or a `tests` module in each crate | One stage at a time. The printed results in `snapshots/` are compared with `insta`. |
 | `tests/ui` | Programs with mistakes, and the exact text of their errors in `.stderr` files. |
 | `tests/run` | Programs that are run in both builds. Comments at the top say what must happen. |
+| `tests/projects/` | Projects with several files, and what `crust run` prints for each, in `expected.txt`. |
+| `compiler/crust_driver/tests/projects.rs` | These projects, and files and folders with unusual names. |
+| `compiler/crust_driver/tests/libraries.rs` | `crust.toml`, libraries and C libraries. |
 | `compiler/crust_driver/tests/commands.rs` | The `crust` command. |
 | `compiler/crust_driver/tests/robustness.rs` | 20,000 broken programs and 7,000 generated ones. None may crash the compiler. |
 | `compiler/crust_driver/tests/results.rs` | 960 random functions with numbers. They must compute the same in Crust and in Rust. |

@@ -1,0 +1,32 @@
+exit code: 1
+
+output:
+
+errors:
+error[E0210]: `bad manifest` can't be the name of a project
+ --> crust.toml:1:8
+  |
+1 | name = "bad manifest"
+  |        ^^^^^^^^^^^^^^
+  |
+  = help: names use the letters a to z, digits and `_`, and don't start with a digit
+
+error[E0210]: there is no folder `../nowhere`
+ --> crust.toml:2:14
+  |
+2 | libraries = ["../nowhere", "../shapes"]
+  |              ^^^^^^^^^^^^
+
+error[E0210]: the project `shapes` has no `src/lib.crust`, so it isn't a library
+ --> crust.toml:2:28
+  |
+2 | libraries = ["../nowhere", "../shapes"]
+  |                            ^^^^^^^^^^^
+
+error[E0210]: there is no file `lib/nothing.lib`
+ --> crust.toml:3:9
+  |
+3 | link = ["lib/nothing.lib"]
+  |         ^^^^^^^^^^^^^^^^^
+
+4 errors

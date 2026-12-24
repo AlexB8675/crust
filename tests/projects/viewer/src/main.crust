@@ -1,0 +1,23 @@
+use json_like;
+use json_like::Value;
+use reader;
+
+fn main() -> i32 {
+    show("[1, [2, 3], 40]");
+    show("[]");
+    show("[1, 2");
+    show("[1; 2]");
+    reader::shown()
+}
+
+fn show(text: str) {
+    match json_like::total(text) {
+        Value::Null => reader::put("nothing"),
+        Value::Number(sum) => reader::put(if sum == 46 { "46" } else { "another number" }),
+        Value::Wrong(problem) => reader::put(match problem.code() {
+            1 => "unknown character",
+            2 => "too many ]",
+            _ => "a ] is missing",
+        }),
+    }
+}

@@ -9,5 +9,5 @@ mod span;
 
 pub use id_vec::{Id, IdVec};
 pub use interner::{Interner, Symbol};
-pub use source_map::{Location, SourceMap};
+pub use source_map::{Location, SourceMap, display_path};
 pub use span::{ExpansionId, FileId, Ident, Span};

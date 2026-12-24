@@ -1,6 +1,6 @@
 //! The modules of a program and of the libraries that it uses.
 
-use crust_source::{FileId, IdVec, Interner, Symbol};
+use crust_source::{FileId, IdVec, Interner, Span, Symbol};
 use rustc_hash::FxHashMap;
 
 crust_source::define_id!(
@@ -37,8 +37,8 @@ pub struct Library {
     pub name: Symbol,
     /// The module at the top.
     pub root: ModuleId,
-    /// The libraries whose names can be used in it.
-    pub uses: Vec<LibraryId>,
+    /// The libraries whose names can be used in it, each with the place in its `crust.toml` that lists it.
+    pub uses: Vec<(LibraryId, Span)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -89,7 +89,12 @@ impl ModuleTree {
     /// The library with this name that can be used in a module.
     pub fn used_library(&self, module: ModuleId, name: Symbol) -> Option<&Library> {
         let uses = &self.libraries[self.modules[module].library].uses;
-        uses.iter().map(|library| &self.libraries[*library]).find(|library| library.name == name)
+        uses.iter().map(|(library, _)| &self.libraries[*library]).find(|library| library.name == name)
+    }
+
+    /// Whether `library` can use the names of `other`.
+    pub fn lists(&self, library: LibraryId, other: LibraryId) -> bool {
+        self.libraries[library].uses.iter().any(|(listed, _)| *listed == other)
     }
 
     /// Whether a module is `outer`, or somewhere below it.

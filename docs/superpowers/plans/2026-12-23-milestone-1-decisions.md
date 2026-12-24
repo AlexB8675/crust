@@ -98,9 +98,3 @@ design nor the plan gave an answer, or the plan had to change. "If wrong" says w
 - Programs need a processor with AVX2 unless `--cpu` says otherwise. Why: the spec's default. *If wrong:* one constant.
 - `if true { x = 1; } x` is accepted. Why: follows from not building unreachable code. *If wrong:* a stricter check would refuse programs accepted today.
 - LLVM's own compile time isn't measured. Why: not Crust's code. *If wrong:* none now.
-
-## Known problems, not fixed yet
-
-- `--release=false` turns release on.
-- `-o outdir/` writes `outdir.exe` beside the folder, and an existing folder gives "it may still be running".
-- `built PATH` mixes `/` and `\` when the source path has `/`.

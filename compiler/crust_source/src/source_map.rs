@@ -18,6 +18,11 @@ struct SourceFile {
     line_starts: Vec<u32>,
 }
 
+/// A path as it is printed: with `/` between folders on every system.
+pub fn display_path(path: &Path) -> String {
+    path.display().to_string().replace('\\', "/")
+}
+
 #[derive(Default)]
 pub struct SourceMap {
     files: IdVec<FileId, SourceFile>,
@@ -45,14 +50,9 @@ impl SourceMap {
         &self.files[file].path
     }
 
-    /// The paths of all files, in the order they were added.
-    pub fn paths(&self) -> impl Iterator<Item = &Path> {
-        self.files.iter().map(|file| file.path.as_path())
-    }
-
     /// The path as it appears in messages, which is the same on every system.
     pub fn display_path(&self, file: FileId) -> String {
-        self.path(file).display().to_string().replace('\\', "/")
+        display_path(self.path(file))
     }
 
     /// The line and column of a byte offset, found by binary search.

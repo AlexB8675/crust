@@ -1,6 +1,6 @@
 //! The stages in order, from a source file to a program.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::{fs, io};
 
 use crust_codegen::{Input, Options, Profile, emit_ir, emit_object};
@@ -9,11 +9,11 @@ use crust_expand::Expansions;
 use crust_mir::{self as mir, BuildOptions, GlobalId};
 use crust_mono::Reachable;
 use crust_resolve::{FnId, ModuleId};
-use crust_source::{FileId, IdVec, Interner, SourceMap, Span};
+use crust_source::{FileId, IdVec, Interner, SourceMap, Span, display_path};
 use crust_syntax::ast::File;
 use crust_typeck::{Layouts, TypeId, Typed, Types};
 
-use crate::link;
+use crate::link::{LinkError, link};
 use crate::project::Project;
 
 /// How many errors and warnings are printed. Nobody reads more at once, and a broken file can have thousands.
@@ -189,12 +189,20 @@ pub fn build(
     let object = temporary.0.join("program.obj");
     generate(session, project, &checked, request, |input, options| emit_object(input, options, &object))?;
 
-    let output = output_path(project, &session.sources, request)?;
-    link(&object, &output).map_err(tool)?;
-    Ok(output)
+    let output = output_path(project, request)?;
+    match link(&object, &output, &project.linked) {
+        Ok(()) => Ok(output),
+        Err(LinkError::Library { listed, name, problem }) => {
+            let error = Diagnostic::error(Code::E0210, listed, format!("can't link with `{name}`"));
+            session.diagnostics.push(error.label(problem));
+            Err(BuildError::Program)
+        }
+        Err(LinkError::Other(problem)) => Err(tool(problem)),
+    }
 }
 
-fn tool(problem: impl ToString) -> BuildError {
+/// An error that isn't in the program.
+pub fn tool(problem: impl ToString) -> BuildError {
     BuildError::Tool(problem.to_string())
 }
 
@@ -206,6 +214,10 @@ fn generate<T>(
     request: &BuildRequest,
     emit: impl FnOnce(&Input, &Options) -> Result<T, crust_codegen::CodegenError>,
 ) -> Result<T, BuildError> {
+    if project.is_library {
+        let name = project.name.display();
+        return Err(tool(format!("`{name}` is a library, which can only be checked")));
+    }
     let Checked { program, types, layouts } = checked;
     let main =
         find_main(checked, project.main_file(), &mut session.diagnostics).ok_or(BuildError::Program)?;
@@ -256,30 +268,29 @@ fn check_size(checked: &Checked, globals: &[GlobalId], out: &mut Diagnostics) ->
 }
 
 /// Decides where the program goes, and makes the folder for it.
-fn output_path(
-    project: &Project,
-    sources: &SourceMap,
-    request: &BuildRequest,
-) -> Result<PathBuf, BuildError> {
-    let mut output = request.output.clone().unwrap_or_else(|| {
-        let folder = if request.profile == Profile::Debug { "debug" } else { "release" };
-        let mut name = project.name.clone();
-        name.push(".exe");
-        project.build.join(folder).join(name)
-    });
+fn output_path(project: &Project, request: &BuildRequest) -> Result<PathBuf, BuildError> {
+    let mut name = project.name.clone();
+    name.push(".exe");
+    let mut output = match &request.output {
+        None => {
+            let folder = if request.profile == Profile::Debug { "debug" } else { "release" };
+            project.build.join(folder).join(name)
+        }
+        Some(path) if path.is_dir() || display_path(path).ends_with('/') => path.join(name),
+        Some(path) => path.clone(),
+    };
     if output.extension().is_none() {
         output.set_extension("exe");
     }
     if let Ok(found) = fs::canonicalize(&output) {
-        let is_found =
-            |path: &Path| fs::canonicalize(project.root.join(path)).is_ok_and(|path| path == found);
-        if sources.paths().any(is_found) {
-            return Err(tool(format!("`{}` would replace the source file", output.display())));
+        let is_found = |path: &PathBuf| fs::canonicalize(path).is_ok_and(|path| path == found);
+        if project.paths.iter().any(is_found) {
+            return Err(tool(format!("`{}` would replace the source file", display_path(&output))));
         }
     }
     if let Some(folder) = output.parent() {
         fs::create_dir_all(folder)
-            .map_err(|error| tool(format!("can't make the folder `{}`: {error}", folder.display())))?;
+            .map_err(|error| tool(format!("can't make the folder `{}`: {error}", display_path(folder))))?;
     }
     Ok(output)
 }

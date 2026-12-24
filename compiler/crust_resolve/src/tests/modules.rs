@@ -2,7 +2,7 @@
 
 use crust_diagnostics::Code::*;
 use crust_diagnostics::{Code, Diagnostic, Diagnostics, render};
-use crust_source::{IdVec, Interner, SourceMap};
+use crust_source::{FileId, Id, IdVec, Interner, SourceMap, Span};
 use crust_syntax::ast::File;
 use crust_syntax::{lex, parse, with_deep_stack};
 
@@ -247,8 +247,9 @@ fn libraries_see_only_what_they_use() {
         let app = project.library("app", &[("main", main), ("util", "pub fn u() { }")]);
         let json = project.library("json", &[("lib", json), ("lexer", "pub fn lex() { } fn hidden() { }")]);
         let text = project.library("text", &[("lib", "pub fn trim() { } pub struct T { pub x: i32 }")]);
-        project.tree.libraries[app].uses = vec![json];
-        project.tree.libraries[json].uses = vec![text];
+        let listed = Span::new(FileId::from_index(0), 0, 0);
+        project.tree.libraries[app].uses = vec![(json, listed)];
+        project.tree.libraries[json].uses = vec![(text, listed)];
         project.errors().iter().map(|error| error.code).collect::<Vec<_>>()
     };
     let json = "use text; use lexer::lex; pub fn parse() { text::trim(); lex(); }";
@@ -260,6 +261,41 @@ fn libraries_see_only_what_they_use() {
     assert_eq!(build("", "use app::util;"), [E0208]);
     assert_eq!(build("use json::T; fn f(t: T) { }", "pub use text::T;"), []);
     assert_eq!(build("fn f() { json::parse(); }", json), [E0200]);
+}
+
+#[test]
+fn nothing_at_the_top_is_named_like_a_library() {
+    let errors = |files: &[(&str, &str)]| {
+        let mut project = Project::new();
+        let app = project.library("app", files);
+        let json = project.library("json", &[("lib", "pub fn parse() { }"), ("inner", "fn json() { }")]);
+        let listed = Span::new(FileId::from_index(0), 0, 0);
+        project.tree.libraries[app].uses = vec![(json, listed)];
+        project.errors().iter().map(|error| (error.code, error.message.clone())).collect::<Vec<_>>()
+    };
+    for (main, what) in [
+        ("enum json { A }", "enum"),
+        ("fn json() { }", "function"),
+        ("use json::parse; fn json() { parse(); }", "function"),
+        ("use json; fn json() { }", "function"),
+        ("struct json; use json::nothing;", "struct"),
+    ] {
+        let message = format!("the library `json` and the {what} `json` of this project have the same name");
+        assert_eq!(errors(&[("main", main)]), [(E0210, message)], "{main}");
+    }
+    let message = "the library `json` and the module `json` of this project have the same name".to_string();
+    assert_eq!(errors(&[("main", "use json::parse; use json;"), ("json", "")]), [(E0210, message)]);
+    // Only `use` looks for libraries, and that starts at the top.
+    let elsewhere = "use json as j; pub fn json() { j::parse(); }";
+    assert_eq!(
+        errors(&[
+            ("main", "use json; fn f() { json::parse(); }"),
+            ("a", elsewhere),
+            ("b", ""),
+            ("b/json", "")
+        ]),
+        []
+    );
 }
 
 #[test]

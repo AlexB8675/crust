@@ -60,13 +60,15 @@ fn every_code_is_tested() {
 /// The codes of the errors in a program, which is written to `folder` first.
 fn codes(folder: &Path, source: &str) -> Vec<Code> {
     let mut session = Session::default();
-    let project = crust_driver::open(&mut session, &common::write_files(folder, source)).unwrap();
+    let project = crust_driver::open(&mut session, Some(&common::write_files(folder, source)));
     let cpu = "x86-64".into();
     let request =
         crust_driver::BuildRequest { profile: Profile::Debug, cpu, assume_alias: false, output: None };
     // Generating code finds the errors about `main` too, without needing the linker.
     let stage = crust_driver::Dump::LlvmIr;
-    let _ = crust_syntax::with_deep_stack(|| crust_driver::dump(&mut session, &project, &request, stage));
+    let _ = crust_syntax::with_deep_stack(|| {
+        project.and_then(|project| crust_driver::dump(&mut session, &project, &request, stage))
+    });
     std::mem::take(&mut session.diagnostics).into_sorted().iter().map(|error| error.code).collect()
 }
 

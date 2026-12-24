@@ -3,16 +3,21 @@
 //! See `docs/compiler/overview.md`.
 
 mod cli;
+mod libraries;
 mod link;
+mod manifest;
 mod pipeline;
 mod project;
 
 use std::ffi::OsString;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command as Process;
 
+use crust_source::display_path;
+
 pub use cli::{Action, Command, Compile, USAGE};
+pub use libraries::LinkedLibrary;
 pub use link::{LinkError, link};
 pub use pipeline::{BuildError, BuildRequest, Checked, Dump, Session, build, check, dump};
 pub use project::{Project, open};
@@ -36,22 +41,8 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
 
 fn run_compiler(compile: &Compile) -> i32 {
     let mut session = Session::default();
-    let project = match open(&mut session, &compile.file) {
-        Ok(project) => project,
-        Err(problem) => return fail(&problem),
-    };
-    let request = &compile.request;
-    let program = match (compile.dump, compile.action) {
-        (Some(stage), _) => dump(&mut session, &project, request, stage).map(|text| {
-            print(&text);
-            None
-        }),
-        (None, Action::Check) => {
-            check(&mut session, &project, request.profile);
-            Ok(None)
-        }
-        (None, Action::Build | Action::Run) => build(&mut session, &project, request).map(Some),
-    };
+    let program = open(&mut session, compile.path.as_deref())
+        .and_then(|project| run_stages(&mut session, &project, compile));
     let has_errors = session.diagnostics.has_errors();
     print_error(&session.take_messages());
     match program {
@@ -59,11 +50,29 @@ fn run_compiler(compile: &Compile) -> i32 {
         _ if has_errors => EXIT_ERRORS,
         Ok(Some(program)) if compile.action == Action::Run => start(&program),
         Ok(Some(program)) => {
-            print_error(&format!("built {}\n", program.display()));
+            print_error(&format!("built {}\n", display_path(&program)));
             0
         }
         _ => 0,
     }
+}
+
+/// Does what the command says, and returns the program that was built, if that was wanted.
+fn run_stages(
+    session: &mut Session,
+    project: &Project,
+    compile: &Compile,
+) -> Result<Option<PathBuf>, BuildError> {
+    let request = &compile.request;
+    match (compile.dump, compile.action) {
+        (Some(stage), _) => print(&dump(session, project, request, stage)?),
+        (None, Action::Check) => {
+            // What it finds is in the session.
+            check(session, project, request.profile);
+        }
+        (None, Action::Build | Action::Run) => return build(session, project, request).map(Some),
+    }
+    Ok(None)
 }
 
 /// Runs a program that was built, and returns its exit code.
@@ -72,7 +81,7 @@ fn start(program: &Path) -> i32 {
     match std::path::absolute(program).and_then(|path| Process::new(path).status()) {
         // Only a signal ends a program without a code, which Windows doesn't have.
         Ok(status) => status.code().unwrap_or(EXIT_FAILURE),
-        Err(error) => fail(&format!("can't run `{}`: {error}", program.display())),
+        Err(error) => fail(&format!("can't run `{}`: {error}", display_path(program))),
     }
 }
 

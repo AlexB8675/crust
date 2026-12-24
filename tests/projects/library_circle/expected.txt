@@ -1,0 +1,19 @@
+exit code: 1
+
+output:
+
+errors:
+error[E0210]: these projects use each other in a circle
+ --> two/crust.toml:3:5
+  |
+3 |     "../one", # leads back
+  |     ^^^^^^^^ leads back to the first one
+  |
+ ::: one/crust.toml:2:14
+  |
+2 | libraries = ["../two"]
+  |              -------- goes on here
+  |
+  = help: move what they share into another library
+
+1 error

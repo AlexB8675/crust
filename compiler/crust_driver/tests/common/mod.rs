@@ -42,11 +42,14 @@ pub fn sources(folder: &str) -> Vec<PathBuf> {
 }
 
 /// Writes the files that a text consists of to a new folder. Each starts after a line with its path, such as
-/// `// src/shapes.crust`. Without such lines, the text is a single file.
+/// `// src/shapes.crust` or `// crust.toml`. Without such lines, the text is a single file. If there is only the
+/// `crust.toml` missing, it is added.
 ///
 /// Returns what `crust` needs to build them: the folder or the file.
 pub fn write_files(folder: &Path, text: &str) -> PathBuf {
-    let is_start = |line: &str| line.starts_with("// ") && line.trim_end().ends_with(".crust");
+    let is_start = |line: &str| {
+        line.starts_with("// ") && [".crust", "crust.toml"].iter().any(|end| line.trim_end().ends_with(end))
+    };
     let mut files: Vec<(&str, String)> = Vec::new();
     for line in text.split_inclusive('\n') {
         match files.last_mut() {
@@ -56,6 +59,11 @@ pub fn write_files(folder: &Path, text: &str) -> PathBuf {
         }
     }
     let is_single = matches!(files[..], [("", _)]);
+    if files.iter().any(|(path, _)| path.starts_with("src/"))
+        && !files.iter().any(|(path, _)| *path == "crust.toml")
+    {
+        files.push(("crust.toml", "name = \"example\"\n".into()));
+    }
     for (path, text) in files {
         let path = folder.join(if is_single { "example.crust" } else { path });
         fs::create_dir_all(path.parent().unwrap()).unwrap();

@@ -88,6 +88,8 @@ pub(crate) struct Definitions<'a> {
     pub members: FxHashMap<(AdtId, Symbol), Member>,
     /// The enums that have a variant of this name.
     pub variants: FxHashMap<Symbol, Vec<AdtId>>,
+    /// The names that stand for a library and also for something in the module at the top, which was reported.
+    pub library_clashes: FxHashSet<(ModuleId, Symbol)>,
     by_name: OnceLock<ByName>,
 }
 
@@ -99,6 +101,7 @@ struct ByName {
 
 /// Two definitions of the same name in one module.
 struct Clash {
+    module: ModuleId,
     first: Entry,
     second: Entry,
 }
@@ -127,6 +130,7 @@ pub(crate) fn collect<'a>(
         unit_structs: FxHashSet::default(),
         members: FxHashMap::default(),
         variants: FxHashMap::default(),
+        library_clashes: FxHashSet::default(),
         by_name: OnceLock::new(),
     };
     let result = Resolutions {
@@ -260,7 +264,7 @@ impl<'a> Collector<'a, '_> {
     fn define(&mut self, entry: Entry) {
         let contents = &mut self.known.contents[self.module];
         if let Some(first) = contents.entries.get_mut(&entry.name.name) {
-            self.clashes.push(Clash { first: *first, second: entry });
+            self.clashes.push(Clash { module: self.module, first: *first, second: entry });
             first.is_clash = true;
             return;
         }
@@ -270,6 +274,7 @@ impl<'a> Collector<'a, '_> {
 
     /// Follows every `use`, and checks what depends on where they lead.
     fn finish(mut self) -> (Definitions<'a>, Resolutions) {
+        self.check_libraries();
         self.imports.follow_all(&self.known, self.out);
         for module in self.known.contents.ids() {
             self.module = module;
@@ -278,14 +283,53 @@ impl<'a> Collector<'a, '_> {
                 self.finish_entry(name);
             }
         }
-        for Clash { mut first, mut second } in std::mem::take(&mut self.clashes) {
+        for Clash { module, mut first, mut second } in std::mem::take(&mut self.clashes) {
             for entry in [&mut first, &mut second] {
                 entry.target = entry.import.map_or(entry.target, |step| self.imports.target(step));
+            }
+            // `use json;` and a function `json`: this is the mistake that was reported for the library.
+            if self.known.library_clashes.contains(&(module, first.name.name)) {
+                continue;
             }
             let error = clash(self.known.names, first, second);
             self.out.push(error);
         }
         (self.known, self.result)
+    }
+
+    /// Reports each library with the name of something at the top of the project that uses it. A `use` could mean
+    /// either.
+    fn check_libraries(&mut self) {
+        let Definitions { tree, names, .. } = self.known;
+        for library in tree.libraries.iter() {
+            for (used, listed) in &library.uses {
+                let name = tree.libraries[*used].name;
+                let shown = names.get(name);
+                let module = tree.child(library.root, name);
+                let first = self.known.contents[library.root].entries.get(&name);
+                let clashes = self.clashes.iter().map(|clash| (clash.module, &clash.second));
+                let others = clashes.filter(|(module, _)| *module == library.root).map(|(_, second)| second);
+                // A `use` of the library itself has the same name too.
+                let mut items = first.into_iter().chain(others).filter(|entry| entry.import.is_none());
+                let item = items.find(|entry| entry.name.name == name);
+                let (what, place) = match (module, item) {
+                    (Some(module), _) => {
+                        ("module", tree.modules[module].file.map(|file| Span::new(file, 0, 0)))
+                    }
+                    (None, Some(item)) => (item.target.what, Some(item.name.span)),
+                    (None, None) => continue,
+                };
+                let message = format!(
+                    "the library `{shown}` and the {what} `{shown}` of this project have the same name"
+                );
+                let mut error = Diagnostic::error(Code::E0210, *listed, message);
+                if let Some(place) = place {
+                    error = error.also(place, format!("the {what} `{shown}`"));
+                }
+                self.out.push(error.help(format!("give the {what} another name")));
+                self.known.library_clashes.insert((library.root, name));
+            }
+        }
     }
 
     fn finish_entry(&mut self, name: Symbol) {
@@ -383,7 +427,7 @@ impl Definitions<'_> {
     /// Whether `module` could have a `use` for a type.
     pub fn can_bring_in(&self, module: ModuleId, adt: &KnownAdt) -> bool {
         let (library, owner) = (self.library(module), self.library(adt.module));
-        let is_near = library == owner || self.tree.libraries[library].uses.contains(&owner);
+        let is_near = library == owner || self.tree.lists(library, owner);
         is_near && self.tree.can_use(module, adt.module, adt.is_pub)
     }
 
@@ -433,11 +477,10 @@ impl Definitions<'_> {
     /// The first module of the same library, or else of one that can be used in it.
     fn nearest(&self, module: ModuleId, mut all: impl Iterator<Item = ModuleId>) -> Option<ModuleId> {
         let library = self.library(module);
-        let uses = &self.tree.libraries[library].uses;
         let mut other = None;
         let own = all.find(|found| {
             let found_library = self.library(*found);
-            if other.is_none() && uses.contains(&found_library) {
+            if other.is_none() && self.tree.lists(library, found_library) {
                 other = Some(*found);
             }
             found_library == library

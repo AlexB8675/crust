@@ -4,8 +4,8 @@ Crust is a low-level language between C and Rust. It has Rust's syntax and moder
 there is no borrow checker and there are no lifetimes. Programs are compiled to fast machine code with LLVM.
 
 This is an early version. It has functions, structs, enums, `match`, methods, arrays, slices, text, pointers,
-constants, global variables, and calls to C. Modules, generics, destructors and a standard library are still
-missing. The full language is described in the [design](docs/superpowers/specs/2026-12-22-crust-design.md).
+constants, global variables, calls to C, modules and libraries. Generics, destructors and a standard library are
+still missing. The full language is described in the [design](docs/superpowers/specs/2026-12-22-crust-design.md).
 
 ```crust
 extern "C" {
@@ -63,12 +63,34 @@ This builds `crust` itself as `target/release/crust.exe`, which has these comman
 
 | Command | What it does |
 |---|---|
-| `crust build FILE` | Builds `build/debug/NAME.exe` beside the source file. |
-| `crust run FILE` | Builds the program and runs it. |
-| `crust check FILE` | Only looks for errors. |
+| `crust build` | Builds `build/debug/NAME.exe`. |
+| `crust run` | Builds the program and runs it. |
+| `crust check` | Only looks for errors. |
 | `crust explain E0300` | Explains an error. |
 
-`--release` optimizes the program. `--dump=mir` and similar options show what the compiler makes of it.
+The first three take a file such as `hmm.crust`, the folder of a project, or nothing: then it is the project that the
+current folder is in. `--release` optimizes the program. `--dump=mir` and similar options show what the compiler makes
+of it.
+
+### Projects
+
+A project is a folder with a `crust.toml`, which has its name and what it needs:
+
+```toml
+name = "viewer"
+libraries = ["../json"]     # folders of other projects, with src/lib.crust
+link = ["user32.lib"]       # C libraries
+```
+
+The program starts in `src/main.crust`. Every other file in `src` is a module with the name of the file, and folders
+have modules inside them. `pub` makes something available to other modules, and `use` brings it in:
+
+```
+use shapes::round::{Circle, area};      // from src/shapes/round.crust
+use json;                               // the library, for json::parse(text)
+```
+
+More about this is in the page on [projects](docs/compiler/projects.md).
 
 ## Working on the compiler
 

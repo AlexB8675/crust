@@ -69,7 +69,7 @@ fn a_project_can_be_anywhere() {
         let output = command.current_dir(project.join(current)).args(["run", path]).output().unwrap();
         assert_eq!(output.status.code(), Some(7), "{current}, {path}: {}", text(&output.stderr));
     }
-    assert!(project.join("build/debug/mein prögramm.exe").exists());
+    assert!(project.join("build/debug/example.exe").exists());
 }
 
 #[test]
@@ -155,7 +155,7 @@ fn folders_without_a_project() {
     let empty = folder("projects_empty");
     let (code, _, errors) = run(&["check"], &empty);
     assert_eq!(code, Some(2));
-    assert!(errors.contains("src/main.crust"), "{errors}");
+    assert!(errors.starts_with("error: there is no `crust.toml` in `"), "{errors}");
 }
 
 #[test]

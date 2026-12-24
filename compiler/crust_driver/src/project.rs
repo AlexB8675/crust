@@ -9,15 +9,15 @@ use std::{fs, io};
 
 use crust_diagnostics::{Code, Diagnostic};
 use crust_resolve::{LibraryId, ModuleId, ModuleTree};
-use crust_source::{FileId, IdVec, SourceMap, Span};
+use crust_source::{FileId, IdVec, SourceMap, Span, display_path};
 use crust_syntax::name_problem;
 
-use crate::pipeline::Session;
+use crate::libraries::{self, LinkedLibrary, Package, Packages, TOP_FILES};
+use crate::manifest;
+use crate::pipeline::{BuildError, Session, tool};
 
-/// A program with all its files, which have been read but not parsed.
+/// A program, or a library that is checked on its own, with all its files, which have been read but not parsed.
 pub struct Project {
-    /// The folder that the paths of its files start from. Empty for a single file.
-    pub root: PathBuf,
     /// The name of the program that is built, without `.exe`.
     pub name: OsString,
     /// Where built programs go, each in a folder for its profile.
@@ -25,6 +25,10 @@ pub struct Project {
     pub tree: ModuleTree,
     /// The file of each module, if it has one that can be parsed. `tree` also has the files that can't be read.
     pub files: IdVec<ModuleId, Option<FileId>>,
+    /// Where every file is that was read. The paths in messages are different ones.
+    pub paths: Vec<PathBuf>,
+    pub is_library: bool,
+    pub linked: Vec<LinkedLibrary>,
 }
 
 impl Project {
@@ -32,11 +36,13 @@ impl Project {
     pub fn single_file(file: FileId, sources: &SourceMap) -> Self {
         let path = sources.path(file);
         Self {
-            root: PathBuf::new(),
             name: path.file_stem().unwrap_or_default().into(),
             build: path.with_file_name("build"),
             tree: ModuleTree::single_file(file),
             files: IdVec::from_iter([Some(file)]),
+            paths: vec![path.into()],
+            is_library: false,
+            linked: Vec::new(),
         }
     }
 
@@ -47,35 +53,64 @@ impl Project {
     }
 }
 
-/// Finds the program at a path, which is a file or the folder of a project, and reads all its files. The error says
-/// why there is none. Problems with single files of a project go to the session.
-pub fn open(session: &mut Session, path: &Path) -> Result<Project, String> {
-    if !path.is_dir() {
-        let text =
-            read(path).map_err(|error| format!("can't read `{}`: {}", path.display(), error.problem))?;
-        let file = session.sources.add(path.into(), text);
-        return Ok(Project::single_file(file, &session.sources));
+/// Finds the program or library at a path, and reads all its files. The path is that of a file, or of the folder of a
+/// project. Without one, it is the project that the current folder is in.
+///
+/// If only some of its files can't be read, that is reported, and the others can still be checked.
+pub fn open(session: &mut Session, path: Option<&Path>) -> Result<Project, BuildError> {
+    let folder = match path {
+        None => nearest_project().ok_or_else(|| {
+            tool("there is no `crust.toml` here or in a folder above; name a file or the folder of a project")
+        })?,
+        Some(path) if path.file_name().is_some_and(|name| name == manifest::FILE_NAME) => {
+            path.parent().unwrap_or(Path::new("")).into()
+        }
+        Some(path) if path.is_dir() => path.into(),
+        Some(path) => {
+            let unreadable =
+                |error: Unreadable| tool(format!("can't read `{}`: {}", display_path(path), error.problem));
+            let file = session.sources.add(path.into(), read(path).map_err(unreadable)?);
+            return Ok(Project::single_file(file, &session.sources));
+        }
+    };
+    if !folder.join(manifest::FILE_NAME).is_file() {
+        return Err(tool(format!("there is no `crust.toml` in `{}`", display_path(&folder))));
     }
-    let main = Path::new(SOURCES).join("main.crust");
-    if !path.join(&main).exists() {
-        return Err(format!("there is no program in `{}`: it has no `src/main.crust`", path.display()));
+
+    let Packages { all, linked, manifests } = libraries::find(session, &folder).ok_or(BuildError::Program)?;
+    let (tree, files) = (ModuleTree::default(), IdVec::new());
+    let mut loader = Loader { session, package: &all[LibraryId::PROGRAM], tree, files, paths: manifests };
+    all.iter().for_each(|package| loader.library(package));
+    let Loader { mut tree, files, paths, .. } = loader;
+    for (id, package) in all.iter_enumerated() {
+        tree.libraries[id].uses.clone_from(&package.uses);
     }
-    let name = fs::canonicalize(path).ok().and_then(|path| path.file_name().map(OsString::from));
-    let name = name.unwrap_or_else(|| "program".into());
-    let mut loader = Loader { session, root: path, tree: ModuleTree::default(), files: IdVec::new() };
-    loader.library(&name.to_string_lossy(), &main);
-    let Loader { tree, files, .. } = loader;
-    Ok(Project { root: path.into(), name, build: path.join("build"), tree, files })
+    let Package { name, is_library, .. } = &all[LibraryId::PROGRAM];
+    let (name, build) = (name.text.clone().into(), folder.join("build"));
+    Ok(Project { name, build, tree, files, paths, is_library: *is_library, linked })
+}
+
+/// The way up to the nearest folder with a `crust.toml`.
+fn nearest_project() -> Option<PathBuf> {
+    let current = std::env::current_dir().ok()?;
+    let mut folders = current.ancestors();
+    let up = folders.position(|folder| folder.join(manifest::FILE_NAME).is_file())?;
+    Some(std::iter::repeat_n("..", up).collect())
+}
+
+/// Follows links and `..`. An empty path stands for the current folder.
+pub fn real_path(path: &Path) -> io::Result<PathBuf> {
+    fs::canonicalize(if path.as_os_str().is_empty() { Path::new(".") } else { path })
 }
 
 /// Why a source file can't be used.
-struct Unreadable {
-    problem: String,
+pub struct Unreadable {
+    pub problem: String,
     /// What is in the file before the problem.
-    text: String,
+    pub text: String,
 }
 
-fn read(path: &Path) -> Result<String, Unreadable> {
+pub fn read(path: &Path) -> Result<String, Unreadable> {
     let unreadable = |problem| Unreadable { problem, text: String::new() };
     let bytes = fs::read(path).map_err(|error| unreadable(error.to_string()))?;
     if u32::try_from(bytes.len()).is_err() {
@@ -90,9 +125,6 @@ fn read(path: &Path) -> Result<String, Unreadable> {
         Unreadable { problem: format!("line {line} is not UTF-8 text"), text }
     })
 }
-
-/// The folder in a project with everything that is compiled.
-const SOURCES: &str = "src";
 
 /// The names in a folder that stand for modules, sorted.
 type Entries = BTreeMap<OsString, Entry>;
@@ -110,7 +142,7 @@ struct Entry {
 /// `parents` are the real paths of the folders on the way here.
 fn find_modules(folder: &Path, parents: &mut Vec<PathBuf>) -> Result<Entries, String> {
     let unreadable = |error: io::Error| format!("can't read this folder: {error}");
-    let real = fs::canonicalize(folder).map_err(unreadable)?;
+    let real = real_path(folder).map_err(unreadable)?;
     if parents.iter().any(|parent| parent.starts_with(&real)) {
         return Err("this link leads back to a folder that it is in".into());
     }
@@ -135,22 +167,26 @@ fn find_modules(folder: &Path, parents: &mut Vec<PathBuf>) -> Result<Entries, St
     Ok(found)
 }
 
-/// Reads the files of a project and builds the tree of its modules.
+/// Reads the files of a program and its libraries, and builds the tree of their modules.
 struct Loader<'a> {
     session: &'a mut Session,
-    root: &'a Path,
+    /// The program or library whose files are being read.
+    package: &'a Package,
     tree: ModuleTree,
     files: IdVec<ModuleId, Option<FileId>>,
+    paths: Vec<PathBuf>,
 }
 
-impl Loader<'_> {
-    /// Adds a program or a library. `main` is the file of the module at its top.
-    fn library(&mut self, name: &str, main: &Path) {
+impl<'a> Loader<'a> {
+    /// Adds a program or a library.
+    fn library(&mut self, package: &'a Package) {
+        self.package = package;
+        let main = Path::new(TOP_FILES[usize::from(package.is_library)]);
         let (file, is_readable) = self.read(main);
-        let library = self.tree.add_library(self.session.names.intern(name), Some(file));
+        let library = self.tree.add_library(self.session.names.intern(&package.name.text), Some(file));
         self.files.push(is_readable.then_some(file));
         let sources = main.parent().expect("it is in a folder");
-        match find_modules(&self.root.join(sources), &mut Vec::new()) {
+        match find_modules(&package.folder.join(sources), &mut Vec::new()) {
             Ok(mut entries) => {
                 if let Some(entry) = main.file_stem().and_then(|name| entries.get_mut(name)) {
                     entry.has_file = false;
@@ -199,13 +235,15 @@ impl Loader<'_> {
             }
         }
     }
-    /// Reads a file, given by its path in the project. If that isn't possible, this reports it, and adds the file
+    /// Reads a file, given by its path in the package. If that isn't possible, this reports it, and adds the file
     /// with what is in it before the problem.
     fn read(&mut self, path: &Path) -> (FileId, bool) {
-        match read(&self.root.join(path)) {
-            Ok(text) => (self.session.sources.add(path.into(), text), true),
+        self.paths.push(self.package.folder.join(path));
+        let shown = self.package.shown.join(path);
+        match read(&self.package.folder.join(path)) {
+            Ok(text) => (self.session.sources.add(shown, text), true),
             Err(Unreadable { problem, text }) => {
-                let file = self.session.sources.add(path.into(), text);
+                let file = self.session.sources.add(shown, text);
                 let end = self.session.sources.text(file).len() as u32;
                 let message = format!("can't read this file: {problem}");
                 let error = Diagnostic::error(Code::E0209, Span::new(file, end, end), message);
@@ -218,7 +256,7 @@ impl Loader<'_> {
     /// Reports a file or a folder as a whole.
     fn report(&mut self, path: &Path, message: String, help: Option<&str>) {
         // Errors are about files, so it counts as one without text.
-        let file = self.session.sources.add(path.into(), String::new());
+        let file = self.session.sources.add(self.package.shown.join(path), String::new());
         let mut error = Diagnostic::error(Code::E0209, Span::new(file, 0, 0), message);
         error.help = help.map(String::from);
         self.session.diagnostics.push(error);
