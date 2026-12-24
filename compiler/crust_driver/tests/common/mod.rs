@@ -83,8 +83,10 @@ pub fn side_by_side<T: Send>(count: usize, work: impl Fn(usize) -> T + Sync) -> 
     results.into_iter().map(|(_, result)| result).collect()
 }
 
+/// Builds a program. Each profile gets its own copy of the source, so that both can be built at the same time.
 pub fn build(folder: &Path, name: &str, source: &str, release: bool) -> PathBuf {
-    let (path, exe) = (folder.join(format!("{name}.crust")), folder.join(format!("{name}{release}.exe")));
+    let (path, exe) =
+        (folder.join(format!("{name}{release}.crust")), folder.join(format!("{name}{release}.exe")));
     fs::write(&path, source).unwrap();
     let mut args = vec!["build".as_ref(), path.as_os_str(), "-o".as_ref(), exe.as_os_str()];
     if release {

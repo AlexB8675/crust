@@ -191,6 +191,13 @@ fn add(to: *alias V, a: *const V, b: *const V) {
     to.z = a.z + b.y;
 }
 
+// All three can lead to the same memory.
+fn add_any(to: *alias V, a: *const alias V, b: *const V) {
+    to.x = a.x + b.x;
+    to.y = a.y + b.x;
+    to.z = a.z + b.y;
+}
+
 fn dot(a: *const V, b: *const V) -> f64 {
     a.x * b.x + a.y * b.y + a.z * b.z
 }
@@ -201,8 +208,13 @@ fn vectors() {
     check(x == 1, 50);
     let mut v = V { x: 1.0, y: 2.0, z: 3.0 };
     check(dot(&v, &v) == 14.0, 51);
-    add(&v, &v, &v);
+    add_any(&v, &v, &v);
     check(v.x == 2.0 && v.y == 4.0 && v.z == 7.0, 52);
+    let w = V { x: 10.0, y: 20.0, z: 30.0 };
+    add(&v, &v, &w);
+    check(v.x == 12.0 && v.y == 14.0 && v.z == 27.0, 53);
+    add(&v, &w, &w);
+    check(v.x == 20.0 && v.y == 30.0 && v.z == 50.0, 54);
 }
 
 // Functions that are copied into others. The promises of one call must not be mixed up with those of another one.

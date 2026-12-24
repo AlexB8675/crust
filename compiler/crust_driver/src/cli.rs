@@ -21,7 +21,7 @@ Commands:
 Options for build, run and check:
   --release       Optimize the program, and let integers wrap instead of panic
   --cpu NAME      Build for x86-64, x86-64-v2, x86-64-v3 (default), x86-64-v4 or native
-  --assume-alias  Switch the aliasing rule off, as if every parameter had an `alias`.
+  --assume-alias  Optimize without the aliasing rule, as if every parameter had an `alias`.
                   If that makes a wrong result disappear, an `alias` is missing
   --dump STAGE    Print what the compiler made of the program, and stop:
                   ast, hir, mir, mir-graph or llvm-ir
@@ -86,6 +86,9 @@ fn compile(action: Action, mut args: impl Iterator<Item = OsString>) -> Result<C
             Some((name, value)) if name.starts_with("--") => (name, Some(OsString::from(value))),
             _ => (text, None),
         };
+        if given.is_some() && matches!(name, "--release" | "--assume-alias" | "--help") {
+            return Err(format!("`{name}` takes no value"));
+        }
         let value = |what| given.or_else(|| args.next()).ok_or(format!("`{name}` needs {what}"));
         match name {
             "--release" => request.profile = Profile::Release,
@@ -163,6 +166,9 @@ mod tests {
             ("build a.crust --cpu", "`--cpu` needs the name of a processor"),
             ("build a.crust -o", "`-o` needs a path"),
             ("check a.crust --dump=all", "unknown stage `all`; use ast, hir, mir, mir-graph or llvm-ir"),
+            ("build a.crust --release=false", "`--release` takes no value"),
+            ("run a.crust --assume-alias=no", "`--assume-alias` takes no value"),
+            ("check a.crust --help=build", "`--help` takes no value"),
             ("explain", "`crust explain` needs an error code, such as E0300"),
         ] {
             assert_eq!(parsed(args).unwrap_err(), problem, "{args}");

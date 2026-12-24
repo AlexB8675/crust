@@ -12,6 +12,7 @@ fn add(to: *V, by: *const V) { }
 fn copy(to: *[i32], from: *const [i32]) { }
 fn dot(a: *const V, b: *const V) { }
 fn free(a: *i32, b: *alias i32) { }
+fn sum(to: *alias V, a: *const V, b: *const V) { }
 
 impl V {
     fn absorb(*self, other: *const V) { }
@@ -35,6 +36,8 @@ fn main() {
     // One is a part of the other.
     v.grow(&v.x);
     p.grow(&p.all[2]);
+    // Changed through the first one.
+    sum(p, p, p);
 
     // The pointer comes out of the memory that the other one leads to.
     v.grow(v.at);

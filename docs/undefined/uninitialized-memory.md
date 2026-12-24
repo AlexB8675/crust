@@ -2,7 +2,7 @@
 
 Memory has no value until something was written to it. That goes for memory from `malloc`, and for the unused bytes
 between and after the fields of a struct, called padding. Variables are no problem: the compiler doesn't let you
-read one that may have no value ([E0316](../errors/E0316.md)).
+read one that may have no value ([E0303](../errors/E0303.md)).
 
 ## Example
 

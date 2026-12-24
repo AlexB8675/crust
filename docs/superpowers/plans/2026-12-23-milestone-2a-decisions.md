@@ -13,6 +13,7 @@ design nor the plan gave an answer, or the plan had to change. "If wrong" says w
 - `Types` and `Overlay` share a trait, `TypeStore`, instead of having the same methods twice. *If wrong:* an import.
 - Types deeper than 2,000 levels are E0105, also when they only arise from many `let`s. Why: walking them would crash the compiler. *If wrong:* none in practice.
 - Types that are too large are E0312 even behind a pointer, and only the smallest one is reported. Why: `p + 1` needs the size. *If wrong:* none known.
+- A `let` with a pattern only gives E0316 for what its variables keep, so `let &x = &1;` is fine. *If wrong:* none.
 - An `if` whose branches are tuples converts `*T` to `*const T` inside them only when the first branch has the `*const T`. Why: the type of a finished tuple can't change. *If wrong:* the order of the branches can matter; the error says how to fix it.
 - `x as *const [u8]` decides the type of numbers only in `&[1, 2]` and `&[0; 3]`, as `300 as u8` does. Why: a cast must not change the types of variables. *If wrong:* `&[-1, 2] as *const [i8]` needs `-1i8`.
 - Every slice type is stored together with the type of a pointer to its first value. Why: building the MIR can't add types. *If wrong:* a few unused types.
@@ -27,6 +28,8 @@ design nor the plan gave an answer, or the plan had to change. "If wrong" says w
 - Text over several lines is reported once and skipped as a whole, if nothing at the ends of its lines looks like code. Why: one mistake gave four errors. *If wrong:* rarely, code is skipped after a forgotten quote.
 - Swapping two neighbouring letters counts as one mistake in suggestions. *If wrong:* none.
 - `ast::Path` has a `prefix` and a `name` instead of a list. Why: a plain name then needs no allocation. *If wrong:* one type.
+
+- In the lengths of a signature, a name means a constant even if a parameter has the same name, whatever the order. Why: before, `fn f(N: usize, a: [i32; N])` failed and the other order worked. *If wrong:* none.
 
 ## Patterns
 
@@ -43,6 +46,7 @@ design nor the plan gave an answer, or the plan had to change. "If wrong" says w
 - Constants can't follow pointers or read global variables, not even in a part that is left out. Why: the rule is then about the form alone and easy to explain. *If wrong:* some harmless constants are refused.
 - E0319, for calculations that are known to fail, is an error in release builds too. Why: whether a program compiles must not depend on the build. *If wrong:* whoever wants wrapping needs values that aren't known.
 - `&CONST` counts as the address of a temporary value (E0316), even when the constant is in memory. Why: whether it is depends on its type, and a rule shouldn't. *If wrong:* a `static` is needed for an address that stays.
+- A constant with an error in it has no value, even if the error is in a part that isn't needed. Why: one mistake is one error. *If wrong:* none.
 - Constants inside functions are an error, but keep their names. *If wrong:* a later change if they are wanted.
 - A wrong length such as `2.0` or `-1` is a type error, not E0310. Why: lengths are ordinary constant values of type `usize`. *If wrong:* messages.
 - Values of constants can be repeated or shared parts (`Repeat`, `Slice`), and global values are always used through their address. Why: `[0; 1000000]` would otherwise be a million values. *If wrong:* one more load in debug builds.
@@ -56,6 +60,8 @@ design nor the plan gave an answer, or the plan had to change. "If wrong" says w
 - An enum that is a pointer or null is a kind of value of its own, `NullablePointer`. What is beside it in a pair gets no `noundef`. Why: the empty variant has no value there. *If wrong:* LLVM knows a little less.
 - Array elements have two forms in the MIR, `Element(u32)` and `Index(Slot)`; slices go through a pointer and an offset. *If wrong:* two more steps for each access to a slice.
 
+- All used global variables together can have at most 2,147,483,647 bytes; more is E0312. Why: the linker can't handle it, and LLVM ran out of memory. *If wrong:* one number.
+
 ## The aliasing rule
 
 - Calls get scopes too, against the plan. Why: the plan's own test wants the loop to stay fast with `self.len()` in it. *If wrong:* a mistake in the summaries of functions would let LLVM reorder calls wrongly, which is what the random programs look for.
@@ -64,6 +70,9 @@ design nor the plan gave an answer, or the plan had to change. "If wrong" says w
 - `q + (p - q)` is reached from `q`, and a pointer made from a number from everything that the number was made from. The design says so now. *If wrong:* one more kind of undefined program.
 - Parameters from number 1,023 on count as ones with an `alias`. *If wrong:* such functions are slower.
 - E0317 and W0002 are left out if the call has another error. *If wrong:* an overlap shows up only after the other error is fixed.
+
+- E0317 also covers two arguments whose memory a third one with an `alias` can change, as in `add(&v, &v, &v)`. Why: a test program of this very compiler had the mistake. *If wrong:* one condition.
+- `--assume-alias` doesn't switch E0317 and W0002 off. Why: whether a program compiles must not depend on the build, and they show where an `alias` is missing. *If wrong:* one condition.
 
 ## Tests
 

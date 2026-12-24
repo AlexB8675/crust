@@ -1,7 +1,8 @@
 # Null pointers
 
-A `*T` or `*const T` always leads to something. One that is null is undefined, even if nobody follows it: the
-optimizer relies on pointers not being null and removes checks for it, and an enum uses null for its empty variant.
+A `*T` or `*const T` always leads to something, and so does the pointer in a slice or a `str`. One that is null is
+undefined, even if nobody follows it: the optimizer relies on pointers not being null and removes checks for it, and an
+enum uses null for its empty variant.
 
 ## Example
 

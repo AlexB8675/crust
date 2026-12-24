@@ -21,6 +21,10 @@ const ITEMS: &str = "
     fn maybe(a: Maybe, b: *V) { }
     fn change() -> i32 { P = &G; 1 }
     fn chain(a: *N, b: *N, c: *N) { }
+    fn sum(to: *alias V, a: *const V, b: *const V) { }
+    fn sum_later(to: *alias V, n: i32, a: *const V, b: *const V) { }
+    fn sum_first(a: *const V, b: *const i32, to: *alias i32) { }
+    fn read(from: *const alias V, a: *const V, b: *const V) { }
     impl Maybe {
         fn store(self, to: *Maybe) { }
         fn both(self, other: Maybe) { }
@@ -88,6 +92,13 @@ fn the_same_memory_passed_twice() {
         "n.grow(&n.all[1])",
         "n.grow(&n.all[1] as *const i32)",
         "m.both(m)",
+        // Changed through a third argument.
+        "sum(&v, &v, &v)",
+        "sum(q, q, q)",
+        "sum(P, P, P)",
+        "sum_later(&v, change(), &v, &v)",
+        "sum_first(&v, &v.x, &v.x)",
+        "sum_first(q, &q.x, &q.x)",
     ] {
         assert_eq!(call(same), [E0317], "{same}");
     }
@@ -131,11 +142,19 @@ fn calls_that_follow_the_aliasing_rule_or_may_do_so() {
         "n.grow_alias(n.at)",
         "n.grow_alias(&n.v.x)",
         "nothing(&z, &z)",
+        "sum(&v, &two[0], &two[0])",
+        "sum(&v, &v, &two[0])",
+        "sum(&v, q, q)",
+        "sum_first(&v, &v.x, &v.y)",
+        "sum_first(q, &q.x, &x)",
+        "sum_first(&v, &v.x, n.at)",
+        "read(&v, &v, &v)",
         "maybe(Maybe::None, q)",
         "maybe(Maybe::Some(q), &v)",
         // The second `P` can be another one.
         "three(P, change(), P)",
         "three(r, { r = q; 1 }, r)",
+        "sum_later(P, change(), P, P)",
     ] {
         assert_eq!(call(fine), [], "{fine}");
     }

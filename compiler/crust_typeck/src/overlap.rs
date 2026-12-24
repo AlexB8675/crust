@@ -12,8 +12,8 @@ use crate::constants::ConstValue;
 use crate::members::Member;
 use crate::types::{Type, TypeId};
 
-/// Reports the arguments of every call that lead to the same memory, if the function can change it and neither of the
-/// two parameters has an `alias`.
+/// Reports the arguments of every call that lead to the same memory, if neither of the two parameters has an `alias` and
+/// the function can change this memory, through one of them or a third one.
 pub(crate) fn check_overlap(program: &Program, typed: &Typed, names: &Interner, out: &mut Diagnostics) {
     for (function, known) in program.fns.iter().zip(typed.bodies.iter()) {
         let (Some(body), Some(known)) = (&function.body, known) else { continue };
@@ -43,6 +43,7 @@ struct Checker<'a> {
 struct Memory {
     /// The index of its parameter.
     param: usize,
+    has_alias: bool,
     /// Whether the function can change it.
     can_change: bool,
     path: Path,
@@ -129,32 +130,45 @@ impl Checker<'_> {
     fn call(&mut self, function: FnId, receiver: Option<ExprId>, args: &[ExprId]) {
         let signature = &self.typed.signatures[function];
         let params = signature.params.iter().zip(&signature.alias).enumerate();
-        // Those that the rule is about, and whether they can change their memory.
-        let params =
-            params.filter_map(|(index, (ty, alias))| (!alias).then_some((index, self.pointer(*ty)?)));
+        let params = params.filter_map(|(index, (ty, alias))| Some((index, *alias, self.pointer(*ty)?)));
         let params: Vec<_> = params.collect();
-        if params.len() < 2 || params.iter().all(|(_, can_change)| !can_change) {
+        let without_alias = params.iter().filter(|(_, has_alias, _)| !has_alias).count();
+        if without_alias < 2 || params.iter().all(|(.., can_change)| !can_change) {
             return;
         }
         let args: Vec<_> = receiver.into_iter().chain(args.iter().copied()).collect();
-        let mut found: Vec<Memory> = Vec::new();
-        for (param, can_change) in params {
-            let Some(&arg) = args.get(param) else { return };
-            let path = if receiver == Some(arg) { self.receiver(arg) } else { self.behind(arg) };
-            let Some(path) = path else { continue };
-            let memory = Memory { param, can_change, path };
-            let overlaps = found.iter().filter_map(|first| {
+        let memories = params.into_iter().filter_map(|(param, has_alias, can_change)| {
+            let arg = *args.get(param)?;
+            let path = if receiver == Some(arg) { self.receiver(arg) } else { self.behind(arg) }?;
+            Some(Memory { param, has_alias, can_change, path })
+        });
+        // The rule is about those without an `alias`, but the others can change the same memory too.
+        let (others, memories): (Vec<_>, Vec<_>) = memories.partition(|memory| memory.has_alias);
+        let is_changed_by_others = |memory: &Memory| {
+            others.iter().any(|other| {
+                let overlap = other.path.overlap(&memory.path);
+                other.can_change
+                    && matches!(overlap, Some(Overlap::Same | Overlap::Part))
+                    && self.still_leads_there(&args, other, memory)
+            })
+        };
+        let is_changed_by_others: Vec<_> = memories.iter().map(is_changed_by_others).collect();
+        for (index, memory) in memories.iter().enumerate() {
+            let overlaps = memories[..index].iter().enumerate().filter_map(|(first_index, first)| {
                 let overlap = first.path.overlap(&memory.path)?;
-                let matters = first.can_change || can_change;
-                (matters && self.still_leads_there(&args, first, &memory)).then_some((first, overlap))
+                // What both lead to is the memory with the longer path.
+                let is_first = first.path.steps.len() > memory.path.steps.len();
+                let is_changed = first.can_change
+                    || memory.can_change
+                    || overlap != Overlap::Loaded
+                        && is_changed_by_others[if is_first { first_index } else { index }];
+                (is_changed && self.still_leads_there(&args, first, memory)).then_some((first, overlap))
             });
             // An error counts more than a warning.
             let worst = overlaps.min_by_key(|(_, overlap)| *overlap == Overlap::Loaded);
             if let Some((first, overlap)) = worst {
-                let diagnostic = self.describe(function, &args, first, &memory, overlap);
-                self.found.push(diagnostic);
+                self.found.push(self.describe(function, &args, first, memory, overlap));
             }
-            found.push(memory);
         }
     }
 
@@ -172,7 +186,8 @@ impl Checker<'_> {
     /// Whether nothing between two arguments can make the same path lead to something else.
     fn still_leads_there(&self, args: &[ExprId], first: &Memory, second: &Memory) -> bool {
         let follows_pointer = first.path.follows_pointer() || second.path.follows_pointer();
-        !follows_pointer || args[first.param + 1..second.param].iter().all(|arg| self.only_reads(*arg))
+        let (start, end) = (first.param.min(second.param), first.param.max(second.param));
+        !follows_pointer || args[start + 1..end].iter().all(|arg| self.only_reads(*arg))
     }
 
     fn only_reads(&self, id: ExprId) -> bool {

@@ -94,7 +94,8 @@ still double with each part of the value. After a million steps the search gives
 then needs an arm with `_` (E0313), and patterns that are never reached aren't reported.
 
 **Overlap.** After everything else, `overlap.rs` looks at all calls where two parameters are pointers without an
-`alias`, and at least one of them can be written through. It describes the memory that each argument leads to as a
+`alias`, and the function can change the memory behind them: through one of them, or through a third argument that
+leads to the same memory. It describes the memory that each argument leads to as a
 variable and the steps from there: fields, constant indexes, and pointers that are followed. If the steps of both
 are equal, or one has only more fields and indexes than the other, both lead to the same memory (E0317). If it also
 follows a pointer, that pointer comes out of the other argument's memory, and probably leads back into it (W0002).

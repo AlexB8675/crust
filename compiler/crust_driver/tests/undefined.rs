@@ -3,11 +3,12 @@
 
 mod common;
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use common::{build, folder, side_by_side};
+use common::{build, crust, folder, side_by_side, text};
 
 /// The names and texts of all pages, in order.
 fn pages() -> Vec<(String, String)> {
@@ -54,4 +55,18 @@ fn examples_on_the_pages_about_undefined_behaviour() {
     });
     let problems = problems.concat();
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+}
+
+/// The page about the aliasing rule says how to find a missing `alias`.
+#[test]
+fn assume_alias_makes_a_wrong_result_disappear() {
+    let folder = folder("assume-alias");
+    let (_, page) = pages().into_iter().find(|(name, _)| name == "aliasing").unwrap();
+    let example = page.split("```crust\n").nth(1).unwrap().split("```").next().unwrap();
+    let (path, exe) = (folder.join("example.crust"), folder.join("example.exe"));
+    fs::write(&path, example).unwrap();
+    let args = ["build", "--release", "--assume-alias", "-o"].map(OsStr::new);
+    let built = crust(args.into_iter().chain([exe.as_os_str(), path.as_os_str()]));
+    assert!(built.status.success(), "{}", text(&built.stderr));
+    assert_eq!(Command::new(exe).status().unwrap().code(), Some(16));
 }

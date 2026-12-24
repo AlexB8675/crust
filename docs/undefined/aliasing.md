@@ -86,5 +86,5 @@ of `p`.
 
 The compiler reports the obvious cases: the same variable passed twice is an [error](../errors/E0317.md), and an
 argument that was reached through another one is a [warning](../errors/W0002.md). For the others, build with
-`--assume-alias`, which switches the rule off. If a mistake in the release build disappears with it, an `alias` is
-missing somewhere.
+`--release --assume-alias`: the optimizer then doesn't use the rule, and the example returns 16 again. If a mistake in
+the release build disappears like that, an `alias` is missing somewhere.
