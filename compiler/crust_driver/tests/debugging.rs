@@ -65,12 +65,15 @@ fn the_pdb_describes_the_program() {
         &["S_GPROC32 [size = 44] `main`", "`shapes::Circle::area`", "`CALLS`", "`LIMITS`"],
     );
     assert_contains(&types, &["`shapes::Circle`", "`const_slice<shapes::Circle>`", "`shapes::Shape::Round`"]);
-    // The larger field comes first in memory.
-    let field = |name: &str| {
-        let line = types.lines().find(|line| line.contains(&format!("LF_MEMBER [name = `{name}`")));
-        line.unwrap_or_else(|| panic!("no field {name}")).split("offset = ").nth(1).unwrap().to_string()
+    // The larger field comes first in memory. The C library has a struct with an `id` too, and the linker writes the
+    // types in another order each time, so only the fields of `Circle` count.
+    let circle =
+        types.split(" | LF_").find(|entry| entry.contains("[name = `radius`")).expect("a list of fields");
+    let has_field = |name: &str, offset: u32| {
+        let mut lines = circle.lines().filter(|line| line.contains(&format!("[name = `{name}`")));
+        lines.any(|line| line.contains(&format!("offset = {offset},")))
     };
-    assert!(field("radius").starts_with('0') && field("id").starts_with('8'), "{}", field("id"));
+    assert!(has_field("radius", 0) && has_field("id", 8), "{circle}");
     // Visual Studio opens these files.
     let path = |file: &str| {
         project().join("src").join(file).to_str().unwrap().trim_start_matches(r"\\?\").to_string()
