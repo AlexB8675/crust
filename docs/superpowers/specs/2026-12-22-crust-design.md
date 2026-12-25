@@ -158,7 +158,9 @@ fn main() -> Result<(), Error> {
 - Types are inferred inside functions. Signatures are always written out. **[proposed]**
 - A parameter has one name, for its function and for callers. **[decided]** v1 has no named arguments, but
   they can be added later: `f(size: n)` and two functions with the same name are errors until then. Functions
-  would then be chosen by the names of their arguments, never by types or `restrict`. **[proposed]**
+  would then be chosen by the names of their arguments, never by types or `restrict`. Calls would only need
+  the names where several functions share one, and a trait's method would have the names that the trait
+  gives it. **[proposed]**
 
 ### 3.5 Loops and patterns
 
@@ -281,7 +283,7 @@ Details **[proposed]**:
 
 - It stands before the name: `restrict out: *T`, `restrict text: str`, `restrict *self`. **[decided]** Its
   type must be a pointer, a slice, `str`, a `dyn` pointer or an `Option` of one of them. Declarations of C
-  functions can have it too.
+  functions can have it too, for the errors and warnings in 4.4.
 - "Through that parameter" means the object itself, and elements reached from the parameter by arithmetic
   or indexing. It does not extend through pointers stored inside the object: `restrict *self` covers a
   list's pointer and length, not its elements.
@@ -298,6 +300,9 @@ Details **[proposed]**:
 - An implementation of a trait's method may leave out a `restrict` that the trait has, but not add one,
   since callers only see the trait. For the same reason, a function with a `restrict` parameter can't be
   passed as an `Fn` itself, only called from a closure.
+- Who calls a trait's method doesn't know where a type keeps its data: a list has its elements elsewhere, a
+  buffer may have them inside. So if the trait says `restrict *self`, memory that was obtained from the object
+  must not be passed along, unless nobody modifies it.
 - There are no rules based on types. Reading memory as a different type is allowed, as long as the memory
   is initialized and the value is valid for that type (section 5). This may change, see 4.5.
 
@@ -310,8 +315,8 @@ input. `restrict` belongs on the parameter through which those are read.
 **Useful:**
 
 ```
-// Each byte could change `self.used` and `self.bytes`. With `restrict`, the loop becomes a `memcpy`:
-// 12 ns instead of 846 for 1,000 bytes.
+// Each byte could change `self.used` and `self.bytes`. With `restrict`, the loop copies many
+// bytes at once: 12 ns instead of 846 for 1,000. LLVM checks before it whether the bytes overlap `text`.
 fn put_all(restrict *self, text: *const [u8]) {
     let mut i = 0;
     while i < text.len() { self.bytes[self.used] = text[i]; self.used += 1; i += 1; }
@@ -385,7 +390,7 @@ functions were kept from being inlined:
 | Add to a list of `u64` | 346 | 53 | 53 |
 | Move particles, one list for each coordinate | 1,290 | 247 | 254 |
 | Multiply matrices that store their size | 251,000 | 21,000 to 27,000 | 21,000 to 27,000 |
-| Escape a text into a buffer | 3,760 | 1,350 | |
+| Escape a text into a buffer | 3,720 | 1,430 | 1,410 |
 | Minimum, maximum and sum into a struct | 493 | 326 | 150 |
 | Multiply 4 x 4 matrices | 13.5 | 3.3 | 4.5 |
 
@@ -394,8 +399,7 @@ Differences up to 1.4 times can also be chance. Sorting became exactly the same 
 `restrict`, and took between 4,460 and 6,110, depending on where the code is in memory.
 
 If a function is inlined, LLVM often sees that nothing overlaps, and needs no mark. If it can't see that,
-the `restrict` of the inlined function still helps, because the function is optimized before (6.6). Only
-escaping text was slower then (1,870), for another reason: it stayed like that when LLVM kept the promise.
+the `restrict` of the inlined function still helps, because the function is optimized before (6.6).
 
 Five small whole programs without a mark took between 0.84 and 1.01 times as long as with every pointer
 parameter restrict, which was the rule before.
@@ -403,10 +407,13 @@ parameter restrict, which was the rule before.
 ### 4.4 Safeguards **[proposed]**
 
 1. Error: two arguments that lead to the same variable, as in `scale(&color, &color.red)`, if one of the
-   two parameters is `restrict` and the function can modify the memory through its parameters. Two
-   different fields are fine.
-2. Warning: an argument reached through another argument, as in `canvas.grow_all(canvas.selected)`, if its
-   own parameter is `restrict`. A `restrict *self` alone doesn't cover what the canvas points to.
+   two parameters is `restrict` and one of the two isn't `*const`. Two different fields are fine, and so is
+   `multiply(&out, &m, &m)`.
+2. Warning: an argument that is a pointer stored in what another argument leads to, as in
+   `canvas.grow_all(canvas.selected)`, if one of the two isn't `*const`, and
+   - its own parameter is `restrict`, or
+   - the other one is, and has a value of that type inside. With `restrict *self`, `selected` may lead to a
+     radius that is stored in the canvas itself. The elements of a list are elsewhere, so there is no warning.
 3. `--ignore-restrict` builds the program as if there were none. If a mistake disappears with it, one of
    the promises is wrong. It replaces `--assume-alias`.
 4. After v1: a checked build that stops when a promise is broken, and a report of the loops that read the
@@ -570,10 +577,16 @@ error[E0302]: `text` was moved and can't be used again
   later. **[proposed]**
 - `restrict` parameters become LLVM `noalias`, which promises the same. If the pointer may get into memory
   or a number, LLVM isn't told: it can mix up equal numbers that come from different pointers, which gave
-  wrong results in a test. Slices, `str` and `dyn` pointers are passed as two separate values. **[proposed]**
-- A call from a function without `restrict` to one with it is only inlined after a first round of
-  optimization, which includes the vectorization of code without loops. Functions with it are inlined into
-  each other at once, since the promise of the outer one still holds. LLVM's own way is to keep the promise as
+  wrong results in a test. This follows the pointer into the functions that are called. C functions, and
+  those called through `dyn` or `Fn`, may do anything with it. Slices, `str` and `dyn` pointers are passed as
+  two separate values, and only the pointer to the data is `noalias`. Declarations of C functions get
+  nothing. **[proposed]**
+- A call of a function with `restrict` is only inlined after a first round of optimization, which includes the
+  vectorization of code without loops. This holds for `inline(always)` too. It is inlined at once if each of
+  its `restrict` parameters gets another `restrict` parameter of the caller, or something reached from it, since
+  the promise of the caller then says the same. If the caller's `restrict` is on something else, inlining at
+  once loses the promise: a small calculation with four numbers wasn't vectorized and took 1.8 instead of 1.6
+  ns. LLVM's own way is to keep the promise as
   notes on the inlined code, but LLVM 23 takes those for a promise about all rounds of a loop around it, which
   gives wrong results, in C too. So the notes are off. Inlined 4 x 4 matrices took 2.9 ns this way and 9.2
   without the first round, which made building a large program 6 % slower. Only a loop that calls a small
