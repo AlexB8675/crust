@@ -379,14 +379,18 @@ functions were kept from being inlined:
 | Scale a list of `f64` | 347 | 53 | 53 |
 | Add to a list of `u64` | 346 | 53 | 53 |
 | Move particles, one list for each coordinate | 1,290 | 247 | 254 |
-| Multiply matrices that store their size | 251,000 | 21,000 to 27,000 | 21,700 |
+| Multiply matrices that store their size | 251,000 | 21,000 to 27,000 | 21,000 to 27,000 |
 | Escape a text into a buffer | 3,760 | 1,350 | |
 | Minimum, maximum and sum into a struct | 493 | 326 | 150 |
-| Multiply 4 x 4 matrices | 13.5 | 3.3 | |
+| Multiply 4 x 4 matrices | 13.5 | 3.3 | 4.5 |
+
+In one of 31 loops, `restrict` made things worse: the 4 x 4 matrices with local variables took 5.4 with it.
+Differences up to 1.4 times can also be chance. Sorting became exactly the same code with and without
+`restrict`, and took between 4,460 and 6,110, depending on where the code is in memory.
 
 If a function is inlined, LLVM often sees that nothing overlaps, and needs no mark. If it can't see that,
-the `restrict` of the inlined function still helps: all of these loops stayed as fast, except escaping text
-(1,870) and the 4 x 4 matrices (9.2).
+the `restrict` of the inlined function still helps, because the function is optimized before (6.6). Only
+escaping text was slower then (1,870), for another reason: it stayed like that when LLVM kept the promise.
 
 Five small whole programs without a mark took between 0.84 and 1.01 times as long as with every pointer
 parameter restrict, which was the rule before.
@@ -555,11 +559,14 @@ error[E0302]: `text` was moved and can't be used again
 - Release builds put the whole program, libraries included, into one LLVM module and run the
   `-O3` pipeline over it. This gives LTO by construction. Splitting it up for faster builds comes
   later. **[proposed]**
-- `restrict` parameters become LLVM `noalias`, which promises the same, with two exceptions. If the pointer
-  may get into memory or a number, LLVM isn't told: it can mix up equal numbers that come from different
-  pointers, which gave wrong results in a test. And when LLVM inlines a function, the promise is dropped,
-  because LLVM 23 misreads it in loops. By then, it has mostly been used (4.3). Slices, `str` and `dyn`
-  pointers are passed as two separate values. **[proposed]**
+- `restrict` parameters become LLVM `noalias`, which promises the same. If the pointer may get into memory
+  or a number, LLVM isn't told: it can mix up equal numbers that come from different pointers, which gave
+  wrong results in a test. Slices, `str` and `dyn` pointers are passed as two separate values. **[proposed]**
+- Functions with a `restrict` parameter are optimized by themselves first, including the vectorization of
+  code without loops, and only then inlined. LLVM's own way is to keep the promise as notes on the inlined
+  code, but LLVM 23 takes those for a promise about all rounds of a loop around it, which gives wrong
+  results, in C too. So the notes are off. Inlined 4 x 4 matrices took 2.9 ns this way, 3.3 with LLVM's
+  notes and 9.3 with neither. **[proposed]**
 - `for` loops and slice operations read the pointer and length once. **[proposed]**
 - `List` has `extend`, which makes room and writes the length only once. Appending 1,000 `u64` that way took
   51 ns, and 440 ns with a `push` for each. Calling `reserve` before the loop isn't enough: each value could
