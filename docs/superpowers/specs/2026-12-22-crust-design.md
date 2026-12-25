@@ -550,4 +550,5 @@ as a whole, and are built. Smaller ones are on the pages with decisions beside t
 
 **Debugging**
 
-- Every build writes a `.pdb` beside the program, release builds too.
+- `crust build` writes a `.pdb` beside the program, with `--release` too. `crust run` leaves debug information out, and
+  its program is in `build/run`.

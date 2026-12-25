@@ -88,8 +88,8 @@ Small things that were found and left:
 
 ## What debug information costs
 
-The plan allowed 40 % more time for LLVM's part. It takes more, so whether every debug build has it is still to be
-decided:
+The plan allowed 40 % more time for LLVM's part. It takes more, so the owner decided on 2026-12-25 that `crust run`
+leaves it out and `crust build` keeps it. This was measured before that:
 
 | | Without | With |
 |---|---|---|
@@ -102,6 +102,12 @@ decided:
 | `crust run` of a small program | 48 ms | 89 ms |
 
 With one line for each function and no variables, a third of the growth is still there, so most of it is inside LLVM.
+
+Measured after it, `crust build` and starting the program against `crust run`: 113 and 67 ms for a small program, 2.5 and
+1.6 s for 99,000 lines. Two things follow from the decision:
+
+- Programs of `crust run` are in `build/run/debug` and `build/run/release`. Why: in the same place, they would replace the one that somebody is debugging. *If wrong:* one line in `output_path`.
+- `crust run -o x.exe` never changes an `x.pdb`. Why: the new program doesn't name one, so debuggers don't look for it, and it could belong to another program. *If wrong:* an old `.pdb` lies there until the next `crust build`.
 
 ## Known problems
 

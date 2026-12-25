@@ -59,6 +59,9 @@ pub struct BuildRequest {
     pub cpu: String,
     /// Whether the aliasing rule is switched off.
     pub assume_alias: bool,
+    /// Whether debuggers can show the program. One without this has another place, unless `output` says where, so that
+    /// it doesn't replace the one that somebody is debugging.
+    pub debug_info: bool,
     /// `None` puts the program in a `build` folder, in the project or beside the source file.
     pub output: Option<PathBuf>,
 }
@@ -217,9 +220,12 @@ pub fn build(
     let temporary =
         TemporaryFolder::new().map_err(|error| tool(format!("can't make a temporary folder: {error}")))?;
     let [object, rules] = ["program.obj", "program.natvis"].map(|name| temporary.path.join(name));
+    let debug_info = request.debug_info;
     generate(session, project, &checked, request, |input, options| {
-        fs::write(&rules, visualizers(input)).map_err(tool)?;
-        emit_object(input, &Options { debug_info: true, ..options }, &object).map_err(tool)
+        if debug_info {
+            fs::write(&rules, visualizers(input)).map_err(tool)?;
+        }
+        emit_object(input, &Options { debug_info, ..options }, &object).map_err(tool)
     })?;
 
     let output = output_path(project, &session.sources, request)?;
@@ -227,13 +233,13 @@ pub fn build(
     let functions = functions.map(|function| (session.names.get(function.name.name), function.name.span));
     let parts = Parts {
         object: &object,
-        visualizers: &rules,
+        visualizers: debug_info.then_some(&rules),
         is_optimized: request.profile == Profile::Release,
         libraries: &project.linked,
         functions: functions.collect(),
     };
     match link(&parts, &temporary.path, output.file_name().unwrap_or_default()) {
-        Ok(program) => replace(&program, &output).map(|()| output).map_err(tool),
+        Ok(program) => replace(&program, &output, debug_info).map(|()| output).map_err(tool),
         Err(LinkError::Program(errors)) => {
             errors.into_iter().for_each(|error| session.diagnostics.push(error));
             Err(BuildError::Program)
@@ -334,7 +340,8 @@ fn output_path(
     let mut output = match &request.output {
         None => {
             let folder = if request.profile == Profile::Debug { "debug" } else { "release" };
-            project.build.join(folder).join(name)
+            let build = if request.debug_info { project.build.clone() } else { project.build.join("run") };
+            build.join(folder).join(name)
         }
         Some(path) if path.is_dir() || display_path(path).ends_with('/') => path.join(name),
         Some(path) => path.clone(),
@@ -347,16 +354,15 @@ fn output_path(
     if output.extension().is_none() {
         output.set_extension("exe");
     }
-    let info = output.with_extension("pdb");
     if output.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("pdb")) {
         let shown = display_path(&output);
         return Err(tool(format!(
-            "can't call the program `{shown}`, since its debug information gets that name"
+            "can't call the program `{shown}`, since debug information gets that name"
         )));
     }
-    for (file, what, start) in
-        [(&output, "program", START_OF_PROGRAM), (&info, "debug information", START_OF_INFO)]
-    {
+    let info = request.debug_info.then(|| output.with_extension("pdb"));
+    let info = info.as_ref().map(|info| (info, "debug information", START_OF_INFO));
+    for (file, what, start) in [(&output, "program", START_OF_PROGRAM)].into_iter().chain(info) {
         let Ok(found) = fs::canonicalize(file) else { continue };
         let is_found = |path: &Path| fs::canonicalize(path).is_ok_and(|path| path == found);
         let shown = display_path(file);

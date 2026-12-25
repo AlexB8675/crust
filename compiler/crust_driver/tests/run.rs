@@ -6,13 +6,15 @@
 //! - `// stderr: TEXT` is a part of what it prints to the error stream. Without it, nothing may be printed.
 //!
 //! With `debug` or `release` in front, as in `// debug exit: 101`, a line is for that build only.
+//!
+//! `crust run` leaves debug information out, so each program is also built with it.
 
 mod common;
 
 use std::path::Path;
 
 /// What is wrong with one program in one build, if anything.
-fn problem(source: &Path, build: &str) -> Option<String> {
+fn problem(source: &Path, build: &str, command: &str) -> Option<String> {
     let content = std::fs::read_to_string(source).unwrap();
     let expected = |key: &str| -> Vec<&str> {
         let comments = content.lines().map_while(|line| line.strip_prefix("// "));
@@ -21,12 +23,14 @@ fn problem(source: &Path, build: &str) -> Option<String> {
     };
 
     let name = source.file_stem().unwrap().to_str().unwrap();
-    let exe = common::output_folder().join(format!("run-{name}-{build}.exe"));
-    let mut args = vec!["run".as_ref(), source.as_os_str(), "-o".as_ref(), exe.as_os_str()];
-    if build == "release" {
-        args.push("--release".as_ref());
-    }
-    let output = common::crust(args);
+    let exe = common::output_folder().join(format!("{command}-{name}-{build}.exe"));
+    let release = build == "release";
+    let output = if command == "run" {
+        let args = ["run".as_ref(), source.as_os_str(), "-o".as_ref(), exe.as_os_str()];
+        common::crust(args.into_iter().chain(release.then_some("--release".as_ref())))
+    } else {
+        common::build_and_start(source, &exe, release)
+    };
     let (stdout, stderr) = (common::text(&output.stdout), common::text(&output.stderr));
 
     let exit = expected("exit").first().map_or(0, |code| code.parse().unwrap());
@@ -35,8 +39,10 @@ fn problem(source: &Path, build: &str) -> Option<String> {
         && stdout.trim_end() == expected("stdout").join("\n").trim_end()
         && wanted.iter().all(|text| stderr.contains(text))
         && stderr.is_empty() == wanted.is_empty();
-    let found =
-        || format!("{name} ({build}): exit {:?}\nstdout: {stdout}\nstderr: {stderr}", output.status.code());
+    let found = || {
+        let code = output.status.code();
+        format!("{name} (crust {command}, {build}): exit {code:?}\nstdout: {stdout}\nstderr: {stderr}")
+    };
     (!is_right).then(found)
 }
 
@@ -44,10 +50,11 @@ fn problem(source: &Path, build: &str) -> Option<String> {
 fn programs_do_what_their_comments_say() {
     let sources = common::sources("run");
     std::fs::create_dir_all(common::output_folder()).unwrap();
-    let runs: Vec<_> = sources.iter().flat_map(|source| [(source, "debug"), (source, "release")]).collect();
+    let ways = [("debug", "run"), ("release", "run"), ("debug", "build"), ("release", "build")];
+    let runs: Vec<_> = sources.iter().flat_map(|source| ways.map(|way| (source, way))).collect();
     let problems: Vec<_> = std::thread::scope(|scope| {
         let running: Vec<_> =
-            runs.iter().map(|(source, build)| scope.spawn(move || problem(source, build))).collect();
+            runs.iter().map(|(source, way)| scope.spawn(move || problem(source, way.0, way.1))).collect();
         running.into_iter().filter_map(|run| run.join().unwrap()).collect()
     });
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));

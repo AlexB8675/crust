@@ -15,6 +15,14 @@ pub fn crust<A: AsRef<OsStr>>(args: impl IntoIterator<Item = A>) -> Output {
     Command::new(env!("CARGO_BIN_EXE_crust")).args(args).output().expect("`crust` starts")
 }
 
+/// Builds a program with debug information and starts it, which must do the same as `crust run`. If it can't be built,
+/// this returns what the compiler says.
+pub fn build_and_start(source: &Path, program: &Path, release: bool) -> Output {
+    let args = ["build".as_ref(), source.as_os_str(), "-o".as_ref(), program.as_os_str()];
+    let built = crust(args.into_iter().chain(release.then_some("--release".as_ref())));
+    if built.status.success() { Command::new(program).output().expect("the program starts") } else { built }
+}
+
 /// Where the tests write their files. `cargo test` and `cargo test --release` can run at the same time.
 pub fn output_folder() -> PathBuf {
     let folder = if cfg!(debug_assertions) { "debug" } else { "release" };

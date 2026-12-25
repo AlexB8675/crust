@@ -12,9 +12,12 @@ use crate::temporary::{self, SHARING_VIOLATION};
 /// Replaces an old program and its `.pdb` by new ones. If that fails, the old ones stay, and still belong to each other.
 /// Somebody who starts the program meanwhile gets a whole one.
 ///
+/// A program without debug information has no `.pdb`. If there is one from before, it stays: debuggers don't look for it,
+/// since the program doesn't name one, and it could belong to another program.
+///
 /// Until the end, there are more files beside them: `NAME.exe.crust-new`, `NAME.pdb.crust-new`, and the old
 /// `NAME.pdb.crust-old`. A build that is stopped in between leaves them there, and the next one undoes what it did.
-pub fn replace(new: &Path, output: &Path) -> Result<(), String> {
+pub fn replace(new: &Path, output: &Path, has_info: bool) -> Result<(), String> {
     let [info, made_info] = [output, new].map(|program| program.with_extension("pdb"));
     let _lock = wait_for_lock(&beside(&info, "lock")).map_err(|error| {
         let is_busy = error.raw_os_error() == Some(SHARING_VIOLATION);
@@ -33,6 +36,11 @@ pub fn replace(new: &Path, output: &Path) -> Result<(), String> {
         // Moving a file from another folder isn't enough. It would keep the rights of that folder, and it can't leave
         // its drive.
         fs::copy(new, &new_output).map_err(failed(output, ""))?;
+        let move_program =
+            || fs::rename(&new_output, output).map_err(failed(output, ", it may still be running"));
+        if !has_info {
+            return move_program();
+        }
         fs::copy(&made_info, &new_info).map_err(failed(&info, ""))?;
         let had_info = match fs::rename(&info, &old_info) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
@@ -40,14 +48,11 @@ pub fn replace(new: &Path, output: &Path) -> Result<(), String> {
             }
             result => result.is_ok(),
         };
-        fs::rename(&new_info, &info)
-            .map_err(failed(&info, IN_USE))
-            .and_then(|()| {
-                fs::rename(&new_output, output).map_err(failed(output, ", it may still be running"))
-            })
-            .inspect_err(|_| {
+        fs::rename(&new_info, &info).map_err(failed(&info, IN_USE)).and_then(|()| move_program()).inspect_err(
+            |_| {
                 _ = if had_info { fs::rename(&old_info, &info) } else { fs::remove_file(&info) };
-            })
+            },
+        )
     };
     let result = swap();
     if result.is_err() && old_info.exists() {

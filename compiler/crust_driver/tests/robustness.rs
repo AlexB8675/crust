@@ -160,7 +160,13 @@ fn compile(source: &str, profile: Profile) -> bool {
 
 /// The same for a project. The error is a problem outside of the program.
 fn compile_project(mut session: Session, project: &Project, profile: Profile) -> Result<bool, String> {
-    let request = BuildRequest { profile, cpu: "x86-64-v3".into(), assume_alias: false, output: None };
+    let request = BuildRequest {
+        profile,
+        cpu: "x86-64-v3".into(),
+        assume_alias: false,
+        debug_info: true,
+        output: None,
+    };
     let result = dump(&mut session, project, &request, Dump::LlvmIr);
     let has_errors = session.diagnostics.has_errors();
     let messages = session.take_messages();

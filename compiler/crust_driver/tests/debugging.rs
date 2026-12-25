@@ -255,6 +255,81 @@ fn programs_are_small() {
     }
 }
 
+/// Whether a program says which `.pdb` it has. If not, debuggers don't look for one.
+fn names_a_pdb(program: &Path) -> bool {
+    fs::read(program).unwrap().windows(4).any(|bytes| bytes == b"RSDS")
+}
+
+/// Runs `crust run` with a source file and, if one is given, the place of the program.
+fn run_there(source: &Path, options: &[&OsStr]) -> Output {
+    crust([OsStr::new("run"), source.as_os_str()].into_iter().chain(options.iter().copied()))
+}
+
+/// Nobody debugs a program that `crust run` starts, and debug information takes long.
+#[test]
+fn run_leaves_debug_information_out() {
+    let folder = folder("debugging_run");
+    let source = folder.join("a.crust");
+    for (option, profile) in [(None, "debug"), (Some(OsStr::new("--release")), "release")] {
+        fs::write(&source, ENDLESS).unwrap();
+        let built = folder.join("build").join(profile).join("a.exe");
+        build(&source, &built, option.is_some());
+        let before = files(&built);
+        // Somebody may be debugging the other one meanwhile.
+        let running = Running::start(&built);
+        fs::write(&source, CHANGED).unwrap();
+        let output = run_there(&source, option.as_slice());
+        assert_eq!(output.status.code(), Some(5), "{}", text(&output.stderr));
+        assert!(files(&built) == before && names_a_pdb(&built));
+        let place = folder.join("build/run").join(profile);
+        assert_eq!(names(&place), ["a.exe"]);
+        assert!(!names_a_pdb(&place.join("a.exe")));
+        drop(running);
+    }
+}
+
+/// With `-o`, the program can take the place of one that has a `.pdb`.
+#[test]
+fn run_never_changes_a_pdb() {
+    let (folder, source, program) = endless("debugging_run_output");
+    let run = |program: &Path| {
+        let output = run_there(&source, &["-o".as_ref(), program.as_os_str()]);
+        (output.status.code(), text(&output.stderr))
+    };
+    let old = files(&program);
+    fs::write(&source, CHANGED).unwrap();
+    let running = Running::start(&program);
+    let (code, message) = run(&program);
+    assert_eq!(code, Some(2));
+    assert_contains(&message, &["endless.exe`, it may still be running"]);
+    assert!(files(&program) == old);
+    drop(running);
+
+    // A debugger that still has the `.pdb` open isn't in the way.
+    let busy = in_debugger(&program.with_extension("pdb"));
+    assert_eq!(run(&program), (Some(5), String::new()));
+    drop(busy);
+    assert!(!names_a_pdb(&program) && files(&program)[1] == old[1]);
+    fs::write(folder.join("notes.pdb"), "my notes").unwrap();
+    assert_eq!(run(&folder.join("notes.exe")), (Some(5), String::new()));
+    assert_eq!(fs::read(folder.join("notes.pdb")).unwrap(), b"my notes");
+    fs::remove_file(folder.join("notes.pdb")).unwrap();
+    fs::remove_file(folder.join("notes.exe")).unwrap();
+
+    // After a build that was stopped, the old `.pdb` gets its place back.
+    build(&source, &program, false);
+    let info = program.with_extension("pdb");
+    let built = files(&program);
+    fs::rename(&info, folder.join("endless.pdb.crust-old")).unwrap();
+    fs::write(&info, &built[1][..5000]).unwrap();
+    fs::write(folder.join("endless.exe.crust-new"), "new").unwrap();
+    assert_eq!(run(&program), (Some(5), String::new()));
+    assert!(files(&program)[1] == built[1]);
+    assert_eq!(names(&folder), ["endless.crust", "endless.exe", "endless.pdb"]);
+    build(&source, &program, false);
+    assert!(belong_together(&program));
+}
+
 /// Whether the `.pdb` was made for this program. Both have the same random number, behind these letters in the program.
 fn belong_together(program: &Path) -> bool {
     let [program, info] = files(program);

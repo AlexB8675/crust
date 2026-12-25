@@ -198,9 +198,9 @@ has AVX2. Other names are refused here, because LLVM would end the compiler.
 
 ## Debugging
 
-Every build has debug information in CodeView, the format of Microsoft's tools. The linker collects it in a `.pdb`
-beside the program, which only has the name of that file in it. `--dump=llvm-ir` leaves it out, because it would hide
-the code.
+`crust build` adds debug information in CodeView, the format of Microsoft's tools. The linker collects it in a `.pdb`
+beside the program, which only has the name of that file in it. `crust run` leaves it out, because it takes long and
+nobody debugs a program that is started right away. `--dump=llvm-ir` leaves it out too, because it would hide the code.
 
 **Steps.** Each instruction has the line and the [scope](mir.md#scopes) of the MIR that it comes from. There are no
 columns: with them, Visual Studio stops several times in one line. What a function does before its first line has no

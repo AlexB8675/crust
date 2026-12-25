@@ -24,8 +24,9 @@ pub enum LinkError {
 /// What goes into a program.
 pub struct Parts<'a> {
     pub object: &'a Path,
-    /// How Visual Studio shows the values of the program, as a `.natvis` file.
-    pub visualizers: &'a Path,
+    /// How Visual Studio shows the values of the program, as a `.natvis` file. Without it, the program gets no debug
+    /// information.
+    pub visualizers: Option<&'a Path>,
     pub is_optimized: bool,
     pub libraries: &'a [LinkedLibrary],
     /// The C functions that the program declares, and where.
@@ -33,8 +34,8 @@ pub struct Parts<'a> {
 }
 
 /// Links an object file with C libraries, the standard one included. The program is made in `folder`, which is for
-/// temporary files, and gets the name `name`. Returns where it is. What debuggers need is beside it, in a file whose name
-/// ends with `.pdb`.
+/// temporary files, and gets the name `name`. Returns where it is. If debuggers need something, it is beside it, in a
+/// file whose name ends with `.pdb`.
 pub fn link(parts: &Parts, folder: &Path, name: &OsStr) -> Result<PathBuf, LinkError> {
     let Some(tool) = find_msvc_tools::find_tool("x86_64", "link.exe") else {
         let problem = "the linker of Visual Studio was not found; install its C++ build tools";
@@ -45,17 +46,17 @@ pub fn link(parts: &Parts, folder: &Path, name: &OsStr) -> Result<PathBuf, LinkE
     let start = folder.join("linked");
     fs::create_dir(&start).map_err(failed)?;
     let program = start.join(name);
-    let paths = [
-        ("/out:", &*program),
-        ("/pdb:", &program.with_extension("pdb")),
-        ("/natvis:", parts.visualizers),
-        ("", parts.object),
-    ];
-    let paths = paths.map(|(option, path)| {
+    let info = program.with_extension("pdb");
+    let mut paths = vec![("/out:", &*program), ("", parts.object)];
+    if let Some(visualizers) = parts.visualizers {
+        paths.extend([("/pdb:", &*info), ("/natvis:", visualizers)]);
+    }
+    let paths = paths.into_iter().map(|(option, path)| {
         let mut argument = OsString::from(option);
         argument.push(path);
         argument
     });
+    let paths: Vec<OsString> = paths.collect();
     // There can be more libraries than a command line has room for.
     let libraries = parts.libraries.iter().map(|library| &*library.argument);
     let arguments: Vec<&OsStr> = paths.iter().map(|path| &**path).chain(libraries).collect();
@@ -63,16 +64,19 @@ pub fn link(parts: &Parts, folder: &Path, name: &OsStr) -> Result<PathBuf, LinkE
     fs::write(&list, argument_file(&arguments)).map_err(failed)?;
     let mut list_argument = OsString::from("@");
     list_argument.push(list);
-    let result = tool
-        .to_command()
+    let mut linker = tool.to_command();
+    if parts.visualizers.is_some() {
+        // The program only has the name of the `.pdb`, which debuggers look for beside it.
+        linker.args(["/debug", "/pdbaltpath:%_PDB%"]);
+    }
+    let result = linker
         .current_dir(&start)
         // They have options for the linker, and the program shouldn't depend on where it is built.
         .env_remove("LINK")
         .env_remove("_LINK_")
         // `/Brepro` keeps the time out of the program, so that every build gives the same file.
         .args(["/nologo", "/Brepro", "/subsystem:console", "/defaultlib:libcmt"])
-        // The program only has the name of the `.pdb`, which debuggers look for beside it.
-        .args(["/debug", "/pdbaltpath:%_PDB%", "/incremental:no", "/opt:ref"])
+        .args(["/incremental:no", "/opt:ref"])
         .arg(if parts.is_optimized { "/opt:icf" } else { "/opt:noicf" })
         .arg(list_argument)
         .output()
@@ -259,8 +263,9 @@ mod tests {
         // Some have names that are in the linker's own text.
         let functions = ["first", "second", "obj", "error", "symbol", "external", "function"];
         let functions = (10..).zip(functions).map(|(index, name)| (name, span(index))).collect();
-        let (object, visualizers) = (Path::new("program.obj"), Path::new("program.natvis"));
-        let parts = Parts { object, visualizers, is_optimized: false, libraries: &libraries, functions };
+        let object = Path::new("program.obj");
+        let parts =
+            Parts { object, visualizers: None, is_optimized: false, libraries: &libraries, functions };
         for (line, want) in [
             ("LINK : fatal error LNK1181: cannot open input file 'my_user32.lib'", Some(1)),
             ("LINK : fatal error LNK1181: cannot open input file 'USER32.LIB'", Some(0)),

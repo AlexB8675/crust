@@ -270,7 +270,7 @@ fn a_failed_build_changes_nothing() {
     assert_eq!(fs::read(&info).unwrap().len(), 26);
     assert!(fs::read(&library).unwrap() == before);
 
-    assert_eq!(run_in(&project, &["run"]).0, Some(5));
+    assert_eq!(run_in(&project, &["build"]).0, Some(0));
     fs::write(project.join("crust.toml"), "name = \"app\"\nlink = [\"no_such.lib\"]").unwrap();
     assert_eq!(run_in(&project, &["build"]).0, Some(1));
     let status = std::process::Command::new(project.join("build/debug/app.exe")).status();

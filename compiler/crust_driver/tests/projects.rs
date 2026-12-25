@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use common::{crust, folder, junction, output_folder, text, write_files};
+use common::{build_and_start, crust, folder, junction, output_folder, text, write_files};
 
 /// Runs `crust` with a path as its last argument. Returns the exit code, the output and the errors.
 fn run(args: &[&str], path: &Path) -> (Option<i32>, String, String) {
@@ -49,6 +49,11 @@ fn projects_do_what_is_expected() {
                 let name = project.display();
                 problems.push(format!("{name}, release: {release}\nexpected:\n{expected}\nfound:\n{found}"));
             }
+            let built = build_and_start(&project, &exe, release);
+            if (built.status.code(), text(&built.stdout), text(&built.stderr)) != (Some(code), output, errors)
+            {
+                problems.push(format!("{}, release: {release}: `crust build` differs", project.display()));
+            }
         }
     }
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
@@ -69,7 +74,7 @@ fn a_project_can_be_anywhere() {
         let output = command.current_dir(project.join(current)).args(["run", path]).output().unwrap();
         assert_eq!(output.status.code(), Some(7), "{current}, {path}: {}", text(&output.stderr));
     }
-    assert!(project.join("build/debug/example.exe").exists());
+    assert!(project.join("build/run/debug/example.exe").exists());
 }
 
 #[test]

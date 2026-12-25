@@ -63,8 +63,13 @@ fn codes(folder: &Path, source: &str, is_linked: bool) -> Vec<Code> {
     let mut session = Session::default();
     let project = crust_driver::open(&mut session, Some(&common::write_files(folder, source)));
     let cpu = "x86-64".into();
-    let request =
-        crust_driver::BuildRequest { profile: Profile::Debug, cpu, assume_alias: false, output: None };
+    let request = crust_driver::BuildRequest {
+        profile: Profile::Debug,
+        cpu,
+        assume_alias: false,
+        debug_info: true,
+        output: None,
+    };
     // Generating code finds the errors about `main` too, without needing the linker.
     let stage = crust_driver::Dump::LlvmIr;
     let _ = crust_syntax::with_deep_stack(|| {

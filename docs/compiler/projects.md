@@ -15,6 +15,7 @@ viewer/
   src/shapes/round.crust   module `shapes::round`
   build/debug/viewer.exe
   build/debug/viewer.pdb   what debuggers need, see the page on code generation
+  build/run/debug/viewer.exe    what `crust run` starts, without a .pdb
 ```
 
 `crust build`, `run` and `check` take the folder of a project, or a single `.crust` file, which is a program with one
@@ -106,6 +107,9 @@ At the end, `link.rs` starts the linker and explains its errors.
   the same program do this one after another. Windows deletes that file even if the build is stopped. The other files
   have fixed names, so if a build was stopped in between, the next one finds them. If the new program is still waiting
   there, it takes the steps back, and otherwise it only removes the old `.pdb`.
+- **`crust run`** leaves debug information out, because it takes long. Its programs have a folder of their own, so the
+  one that `crust build` made can still be debugged. With `-o`, it only replaces the program. A `.pdb` that is there
+  stays, and debuggers ignore it, because the new program doesn't name one.
 - **Only a program replaces a program**, and only a `.pdb` a `.pdb`: `-o notes.txt` doesn't overwrite notes. An empty
   file can be replaced.
 - **Temporary files** are in a folder of their own for each build, `crust-builds\PROCESS-NUMBER` in the temporary folder

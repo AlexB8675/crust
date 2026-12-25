@@ -12,8 +12,8 @@ pub const USAGE: &str = "\
 Usage: crust <command>
 
 Commands:
-  build [PATH]    Build a program
-  run [PATH]      Build a program and run it
+  build [PATH]    Build a program, with debug information
+  run [PATH]      Build a program without debug information, and run it
   check [PATH]    Look for errors without building
   explain CODE    Explain an error, such as E0300
   help            Show this text
@@ -29,7 +29,8 @@ Options for build, run and check:
   --dump STAGE    Print what the compiler made of the program, and stop:
                   ast, hir, mir, mir-graph or llvm-ir
   -o PATH         Where to put the program: a file, or a folder. The default is build/debug or
-                  build/release, in the project or beside the source file
+                  build/release, in the project or beside the source file. For `run`, it is
+                  build/run/debug or build/run/release
 ";
 
 #[derive(Debug)]
@@ -81,8 +82,14 @@ fn explain(code: Option<OsString>) -> Result<Command, String> {
 fn compile(action: Action, mut args: impl Iterator<Item = OsString>) -> Result<Command, String> {
     let mut path = None;
     let mut dump = None;
-    let mut request =
-        BuildRequest { profile: Profile::Debug, cpu: DEFAULT_CPU.into(), assume_alias: false, output: None };
+    let mut request = BuildRequest {
+        profile: Profile::Debug,
+        cpu: DEFAULT_CPU.into(),
+        assume_alias: false,
+        // It takes long, and nobody debugs a program that is started right away.
+        debug_info: action != Action::Run,
+        output: None,
+    };
     while let Some(arg) = args.next() {
         // A path may contain anything, but options are plain text: `--name`, `--name value` or `--name=value`.
         let text = arg.to_str().unwrap_or_default();
@@ -160,6 +167,7 @@ mod tests {
         assert_eq!((compile.request.profile, compile.request.output), (Profile::Debug, None));
         assert_eq!((compile.request.cpu.as_str(), compile.request.assume_alias), ("x86-64-v3", false));
         assert!(compiled("run a.crust --assume-alias").request.assume_alias);
+        assert!(compiled("build --release").request.debug_info && !compiled("run").request.debug_info);
         assert_eq!(compiled("check --dump mir-graph a.crust").dump, Some(Dump::MirGraph));
     }
 

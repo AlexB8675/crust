@@ -64,7 +64,7 @@ This builds `crust` itself as `target/release/crust.exe`, which has these comman
 | Command | What it does |
 |---|---|
 | `crust build` | Builds `build/debug/NAME.exe`, and `NAME.pdb` for debuggers. |
-| `crust run` | Builds the program and runs it. |
+| `crust run` | Builds the program without debug information, as `build/run/debug/NAME.exe`, and runs it. |
 | `crust check` | Only looks for errors. |
 | `crust explain E0300` | Explains an error. |
 
