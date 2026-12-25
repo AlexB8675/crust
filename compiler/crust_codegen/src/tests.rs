@@ -49,8 +49,7 @@ fn compile(source: &str, profile: Profile) -> Compiled {
     let typed = crust_typeck::check(&hir, &names, &mut out);
     let errors = out.into_sorted();
     assert!(errors.is_empty(), "{source}: {errors:?}");
-    let mut program =
-        crust_mir::build(&hir, &typed, &names, BuildOptions { overflow_checks: profile == Debug });
+    let mut program = crust_mir::build(&hir, &typed, &names, BuildOptions { debug_checks: profile == Debug });
     crust_mir::simplify(&mut program);
     assert_eq!(crust_mir::verify(&program, &typed.types), Ok(()));
     let reachable = crust_mono::reachable(&program, program.main.unwrap());
@@ -489,28 +488,24 @@ fn slices_are_two_values() {
 }
 
 #[test]
-fn a_loop_to_the_length_has_no_bounds_check() {
-    let source = |body: &str| {
-        format!(
-            "{C} extern \"C\" {{ fn values(n: *usize) -> *f64; }}
-            fn total(s: *const [f64], a: [f64; 9]) -> f64 {{ let mut t = 0.0; let mut i = 0; {body} t }}
-            fn main() {{
-                let mut n = 0; let p = values(&n);
-                put(total(&p[0..n], [get(); 9]));
-            }}"
-        )
-    };
-    for body in [
-        "while i < s.len() { t += s[i]; i += 1; }",
-        "while i < a.len() { t += a[i]; i += 1; }",
-        "while i < 9 { t += a[i]; i += 1; }",
-        "let r = &s[..]; while i < r.len() { t += r[i]; i += 1; }",
-    ] {
-        let release = ir(&source(body), Release);
-        assert!(!release.contains("crust_rt.panic"), "{body}:\n{release}");
-    }
-    let too_far = ir(&source("while i <= s.len() { t += s[i]; i += 1; }"), Release);
-    assert!(too_far.contains("void @crust_rt.panic_numbers("), "{too_far}");
+fn only_debug_builds_check_bounds() {
+    let source = format!(
+        "{C} extern \"C\" {{ fn values(n: *usize) -> *f64; }}
+        fn value(s: *const [f64], a: [f64; 9], i: usize) -> f64 {{ s[i] + a[i] + (&s[i..2 * i])[0] }}
+        fn main() {{ let mut n = 0; let p = values(&n); put(value(&p[0..n], [get(); 9], n)); }}"
+    );
+    assert_eq!(ir(&source, Debug).matches("call void @crust_rt.panic_numbers(").count(), 5);
+    assert!(!ir(&source, Release).contains("crust_rt.panic"));
+}
+
+/// A check for each value would keep LLVM from working on several at once.
+#[test]
+fn a_loop_through_a_part_of_a_buffer_vectorizes() {
+    let source = "extern \"C\" { fn buffer() -> *Buffer; }
+        struct Buffer { items: *[f64], used: usize }
+        fn scale(b: *Buffer, by: f64) { let mut i = 0; while i < b.used { b.items[i] *= by; i += 1; } }
+        fn main() { scale(buffer(), 0.5); }";
+    assert_contains(&ir(source, Release), &["fmul <4 x double>"]);
 }
 
 #[test]

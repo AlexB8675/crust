@@ -4,7 +4,7 @@ A function whose name ends with `_unchecked` leaves out a check, and trusts you 
 says what must be true. Calling it when that isn't true is undefined.
 
 So far there is one: `get_unchecked(i)`, for arrays and slices. It returns the address of an element, and `i` must
-be less than the length.
+be less than the length. Unlike an index in brackets, it isn't checked in debug builds either.
 
 ## Example
 
@@ -21,14 +21,14 @@ fn main() -> i32 {
 
 ## Symptom
 
-It returns whatever comes after the array in memory, and another number in each build. `numbers[at]` would end the
-program with a message.
+It returns whatever comes after the array in memory, and another number in each build. With `numbers[at]`, a debug
+build would end with a message.
 
 ## How to avoid it
 
-Index in the normal way first. When the optimizer can see that an index is always in range, as in a loop up to
-`len()`, it removes the check. Only when a measurement shows that a check costs time, make sure of the condition
-once, and leave the check out after that. This returns 6:
+Index in the normal way: release builds [don't check it](out-of-range.md), so it is just as fast there, and debug builds
+find your mistakes. Only when a debug build is too slow, make sure of the condition once, and leave the check out after
+that. This returns 6:
 
 ```crust
 fn sum_of_three(numbers: *const [i32], from: usize) -> i32 {

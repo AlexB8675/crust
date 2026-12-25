@@ -612,8 +612,9 @@ mod tests {
             ("fn f(a: *N) -> *i32 { &a.value }", ["", "a", ""]),
             ("fn f(a: *N) -> *i32 { &a.next.value }", ["", "", "a"]),
             ("fn f(a: *N) -> *i32 { &a.next.next.value }", ["", "", "a elsewhere"]),
+            ("fn f(a: *[i32], i: usize) -> i32 { a[i] }", ["", "", "a"]),
             // Checks and messages can end the program.
-            ("fn f(a: *[i32], i: usize) -> i32 { a[i] }", ["", "", "a elsewhere"]),
+            ("fn f(a: *i32, b: i32) -> i32 { *a / b }", ["", "", "a elsewhere"]),
             ("fn f(a: *i32) { panic!(\"no\"); }", ["", "", "elsewhere"]),
             ("fn f(a: str, b: str) -> bool { a == b }", ["", "", "a b"]),
             ("fn f(a: Maybe) -> bool { match a { Maybe::None => true, _ => false } }", ["", "", ""]),

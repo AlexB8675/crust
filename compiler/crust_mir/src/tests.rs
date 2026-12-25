@@ -8,8 +8,8 @@ use crust_typeck::{TypeId, Typed, check};
 
 use crate::*;
 
-const DEBUG: BuildOptions = BuildOptions { overflow_checks: true };
-pub(crate) const RELEASE: BuildOptions = BuildOptions { overflow_checks: false };
+const DEBUG: BuildOptions = BuildOptions { debug_checks: true };
+pub(crate) const RELEASE: BuildOptions = BuildOptions { debug_checks: false };
 const SUM: &str = include_str!("../../../tests/run/sum.crust");
 
 pub(crate) struct Built {
@@ -615,7 +615,11 @@ fn code_after_a_return_takes_no_addresses() {
 
 /// The lines of all blocks, without the names of the blocks and the last `return`.
 fn all_steps(source: &str) -> Vec<String> {
-    let text = blocks(source, RELEASE);
+    all_steps_in(source, RELEASE)
+}
+
+fn all_steps_in(source: &str, options: BuildOptions) -> Vec<String> {
+    let text = blocks(source, options);
     let lines = text.lines().map(str::trim).filter(|line| !line.is_empty() && *line != "}");
     lines.filter(|line| !line.ends_with(": {") && *line != "return;").map(String::from).collect()
 }
@@ -644,7 +648,7 @@ fn a_value_in_an_array_is_checked_and_used_in_place() {
             ],
         ),
         ("fn f(p: *[i32; 3]) { p[1] = 5; }", &["(*_1)[1] = 5_i32;"]),
-        ("fn f(p: *([i32; 3], u8)) { p.0[1] += 5; }", &["(*_1).0[1] = (*_1).0[1] + 5_i32;"]),
+        ("fn f(p: *([i32; 3], u8)) { p.0[1] /= 5; }", &["(*_1).0[1] = (*_1).0[1] / 5_i32;"]),
         ("fn f(a: [[i32; 3]; 2]) -> i32 { a[1][0] }", &["_0 = _1[1][0];"]),
         (
             "fn f(s: *const [i32], i: usize) -> i32 { s[i] }",
@@ -658,7 +662,7 @@ fn a_value_in_an_array_is_checked_and_used_in_place() {
             ],
         ),
     ] {
-        assert_eq!(all_steps(function), want, "{function}");
+        assert_eq!(all_steps_in(function, DEBUG), want, "{function}");
     }
 }
 
@@ -676,7 +680,7 @@ fn an_index_is_read_before_later_changes() {
         ("let mut b = a; b[{ b = [0; 3]; n }]", &["_4 = _1;", "_4 = [0_i32; 3];", "_4[_2]"]),
     ] {
         let source = format!("fn f(a: [i32; 3], n: usize, q: *[i32; 3]) -> i32 {{ {body} }}");
-        assert_in_order(&all_steps(&source).join("\n"), want);
+        assert_in_order(&all_steps_in(&source, DEBUG).join("\n"), want);
     }
 }
 
@@ -748,6 +752,51 @@ fn parts_of_slices_are_checked() {
             ],
         ),
         ("fn f(t: str) -> str { &t[..] }", &["_2 = len(_1);", "_3 = pointer(_1);", "_0 = slice(_3, _2);"]),
+    ] {
+        assert_eq!(all_steps_in(function, DEBUG), want, "{function}");
+    }
+}
+
+#[test]
+fn release_builds_have_no_bounds_checks() {
+    for (function, want) in [
+        ("fn f(a: [i32; 3], i: usize) -> i32 { a[i] }", &["_0 = _1[_2];"][..]),
+        (
+            "fn f(s: *const [i32], i: usize) -> i32 { s[i] }",
+            &["_3 = pointer(_1);", "_4 = offset(_3, _2);", "_0 = (*_4);"],
+        ),
+        // The index is still the one from before the change.
+        (
+            "fn f(a: [i32; 3], n: usize) -> i32 { let mut i = n; a[i] + { i = 100; 0 } }",
+            &["_3 = _2;", "_4 = _3;", "_3 = 100_usize;", "_0 = _1[_4] + 0_i32;"],
+        ),
+        (
+            "fn f(p: *i32, a: usize, b: usize) -> *[i32] { &p[a..b] }",
+            &["_4 = offset(_1, _2);", "_5 = _3 - _2;", "_0 = slice(_4, _5);"],
+        ),
+        (
+            "fn f(s: *[i32], a: usize, b: usize) -> *[i32] { &s[a..b] }",
+            &[
+                "_4 = len(_1);",
+                "_5 = pointer(_1);",
+                "_6 = offset(_5, _2);",
+                "_7 = _3 - _2;",
+                "_0 = slice(_6, _7);",
+            ],
+        ),
+        // A text always has whole characters.
+        (
+            "fn f(t: str, a: usize) -> str { &t[a..] }",
+            &[
+                "_3 = len(_1);",
+                "_4 = is_char_start(_1, _2);",
+                "assert _4, \"byte _2 is inside a character of a text with _3 bytes\" -> bb1;",
+                "_5 = pointer(_1);",
+                "_6 = offset(_5, _2);",
+                "_7 = _3 - _2;",
+                "_0 = slice(_6, _7);",
+            ],
+        ),
     ] {
         assert_eq!(all_steps(function), want, "{function}");
     }
@@ -1274,7 +1323,7 @@ fn globals_are_used_through_their_address() {
     assert_in_order(&code("COUNT += 2;"), &["_2 = &COUNT;", "(*_2) = (*_2) + 2_i32;"]);
     assert_in_order(&code("let a = P1.y.1;"), &["_3 = &P1;", "_2 = (*_3).1.1;"]);
     assert_in_order(&code("let a = LIST[1];"), &["_3 = &LIST;", "_2 = (*_3)[1];"]);
-    assert_in_order(&code("let a = LIST[i];"), &["_3 = &LIST;", "assert _4", "_2 = (*_3)[_1];"]);
+    assert_in_order(&code("let a = LIST[i];"), &["_3 = &LIST;", "_2 = (*_3)[_1];"]);
     assert_in_order(&code("let a = &CURRENT.y;"), &["_3 = &CURRENT;", "_2 = &(*_3).1;"]);
     assert_in_order(&code("let a = &CURRENT;"), &["_3 = &CURRENT;", "_2 = _3;"]);
     assert_in_order(&code("let a = PORT;"), &["_3 = &PORT;", "_2 = (*_3);"]);

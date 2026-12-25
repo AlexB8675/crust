@@ -149,7 +149,7 @@ pub fn check(session: &mut Session, project: &Project, profile: Profile) -> Opti
     if diagnostics.has_errors() {
         return None;
     }
-    let options = BuildOptions { overflow_checks: profile == Profile::Debug };
+    let options = BuildOptions { debug_checks: profile == Profile::Debug };
     let mut program = mir::build(&hir, &typed, names, options);
     let Typed { types, layouts, bodies, .. } = typed;
     unused.push(Box::new((hir, bodies)));

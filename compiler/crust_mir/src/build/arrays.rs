@@ -1,4 +1,4 @@
-//! Builds what works on several values at once: arrays, slices and text, with the checks that their parts exist.
+//! Builds what works on several values at once: arrays, slices and text. Debug builds check that their parts exist.
 
 use crust_hir::{BinaryOp, ExprId};
 use crust_source::{Id, Span};
@@ -61,8 +61,7 @@ impl Builder<'_> {
         let (pointer, ty) = match values {
             Values::Array { place, len } => return Some(self.array_element(place, len, index, span)),
             Values::Slice(slice) => {
-                let len = self.store(Rvalue::Len(slice), TypeId::USIZE, span);
-                self.check_index(index, len, span);
+                self.check_index(index, values, span);
                 let ty = self.types.pointer_in(self.operand_type(slice));
                 (self.store(Rvalue::Pointer(slice), ty, span), ty)
             }
@@ -84,13 +83,27 @@ impl Builder<'_> {
             Operand::Copy(Place { slot, path }) if path.is_empty() => slot,
             index => self.temporary_with(Rvalue::Use(index), TypeId::USIZE, span),
         };
-        self.check_index(Operand::Copy(slot.into()), usize(len), span);
+        self.check_index(Operand::Copy(slot.into()), Values::Array { place: array, len }, span);
         self.project(array, Projection::Index(slot))
     }
 
-    fn check_index(&mut self, index: Operand, len: Operand, span: Span) {
-        let exists = self.store(Rvalue::Binary(BinaryOp::Lt, index, len), TypeId::BOOL, span);
-        self.panic_unless(exists, PanicKind::Index { index, len }, span);
+    /// How many values there are, if that is known.
+    fn len(&mut self, values: Values, span: Span) -> Option<Operand> {
+        match values {
+            Values::Array { len, .. } => Some(usize(len)),
+            Values::Slice(slice) => Some(self.store(Rvalue::Len(slice), TypeId::USIZE, span)),
+            Values::Pointer(_) => None,
+        }
+    }
+
+    /// Lets debug builds check that there is a value with this index.
+    fn check_index(&mut self, index: Operand, values: Values, span: Span) {
+        if self.options.debug_checks
+            && let Some(len) = self.len(values, span)
+        {
+            let exists = self.store(Rvalue::Binary(BinaryOp::Lt, index, len), TypeId::BOOL, span);
+            self.panic_unless(exists, PanicKind::Index { index, len }, span);
+        }
     }
 
     /// Builds `&base[from..to]`.
@@ -109,11 +122,7 @@ impl Builder<'_> {
         let to = to.map(|to| self.operand(to));
         self.current?;
 
-        let len = match values {
-            Values::Array { len, .. } => Some(usize(len)),
-            Values::Slice(slice) => Some(self.store(Rvalue::Len(slice), TypeId::USIZE, span)),
-            Values::Pointer(_) => None,
-        };
+        let len = self.len(values, span);
         let start = from.unwrap_or(usize(0));
         let end = to.or(len).expect("type checking wants an end for what has no length");
         self.check_order(start, end, PanicKind::SliceOrder { from: start, to: end }, span);
@@ -143,14 +152,14 @@ impl Builder<'_> {
         Some(Rvalue::Slice { pointer, len })
     }
 
-    /// Checks that one end of a slice doesn't come after another, unless that is already known.
+    /// Lets debug builds check that one end of a slice doesn't come after another, unless that is already known.
     fn check_order(&mut self, first: Operand, second: Operand, panic: PanicKind, span: Span) {
         let is_known = match (first, second) {
             (Operand::Int(0, _), _) => true,
             (Operand::Int(first, _), Operand::Int(second, _)) => first <= second,
             _ => false,
         };
-        if !is_known {
+        if self.options.debug_checks && !is_known {
             let fits = self.store(Rvalue::Binary(BinaryOp::Le, first, second), TypeId::BOOL, span);
             self.panic_unless(fits, panic, span);
         }

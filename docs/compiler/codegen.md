@@ -96,8 +96,8 @@ passed as a whole byte that is 0 or 1.
 The two that end the program are marked `cold` and `noinline`, so LLVM moves the calls out of the way of the normal
 path.
 
-**Bounds checks** compare unsigned numbers. In a loop such as `while i < s.len() { … s[i] … }` LLVM sees that they
-always hold, removes them, and then vectorizes the loop.
+**Bounds checks** are only in debug builds. In a loop such as `while i < b.used { … b.items[i] … }` LLVM can't know that
+they always hold, and with a check for each value it wouldn't vectorize the loop.
 
 **Promises to LLVM.** Parameters and results of Crust functions are marked `noundef`, since they always have a
 value, and pointers also `nonnull`. An enum that uses null for a variant isn't `nonnull`, and what is passed beside

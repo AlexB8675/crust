@@ -1,5 +1,6 @@
-// exit: 101
-// stderr: slice_order.crust:10:16: range start 5 is after its end 2
+// debug exit: 101
+// debug stderr: slice_order.crust:11:16: range start 5 is after its end 2
+// release undefined: the range ends before it starts
 
 fn at(i: usize) -> usize { i }
 

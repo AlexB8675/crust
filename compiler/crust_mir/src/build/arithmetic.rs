@@ -23,7 +23,7 @@ impl Builder<'_> {
             return Rvalue::Binary(op, left, right);
         };
         let right = match op {
-            Add | Sub | Mul if self.options.overflow_checks => {
+            Add | Sub | Mul if self.options.debug_checks => {
                 let overflows = self.store(Rvalue::Overflows(op, left, right), TypeId::BOOL, span);
                 self.panic_if(overflows, PanicKind::Overflow(op), span);
                 right
@@ -68,7 +68,7 @@ impl Builder<'_> {
         {
             return Operand::Int(constant, id);
         }
-        if self.options.overflow_checks {
+        if self.options.debug_checks {
             // As a `u64`, a negative amount is larger than any width.
             let unsigned = self.convert(amount, TypeId::U64, span);
             let limit = Operand::Int(bits, TypeId::U64);
@@ -89,7 +89,7 @@ impl Builder<'_> {
 
     /// Negating the smallest integer doesn't fit.
     pub(super) fn check_negation(&mut self, operand: Operand, span: Span) {
-        if self.options.overflow_checks
+        if self.options.debug_checks
             && let Some((ty, id)) = self.int_type(operand)
         {
             let is_smallest = self.equals(operand, ty.min(), id, span);

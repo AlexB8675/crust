@@ -208,8 +208,10 @@ Details **[proposed]**:
 - Dividing by zero, and dividing the smallest integer by -1, panic in every build. **[proposed]**
 - Converting a float to an integer clamps to the integer's range; NaN becomes 0. **[proposed]**
 - Loops that never end are allowed. Running out of stack ends the program. **[proposed]**
-- Indexing an array, slice or list is bounds-checked in every build; `get_unchecked` is not.
-  **[proposed]**
+- Indexing an array, slice or list, and taking a part of one or of a text, is bounds-checked in debug
+  builds only. In a release build, a value or a part that doesn't exist is undefined (section 5).
+  `get_unchecked` is never checked. **[decided]**
+- An index that the compiler knows to be out of range is an error in every build. **[proposed]**
 
 ### 3.8 Modules and libraries
 
@@ -326,14 +328,16 @@ This is the complete list for v1. Anything not listed has defined behaviour. **[
 1. Breaking the aliasing rule in section 4.
 2. Accessing memory through a pointer that is dangling, out of bounds or misaligned, or freeing it
    twice. Pointer arithmetic that leaves the array it started in, other than to one past its end.
-3. A `*T` or `*const T` that is null.
-4. Reading uninitialized memory, including the padding between struct fields.
-5. A value its type does not allow: a `bool` other than 0 or 1, an unknown enum tag, an invalid
+3. In a release build, an index or a range that isn't inside its array, slice, list or text, or a range
+   that ends before it starts. A debug build panics instead.
+4. A `*T` or `*const T` that is null.
+5. Reading uninitialized memory, including the padding between struct fields.
+6. A value its type does not allow: a `bool` other than 0 or 1, an unknown enum tag, an invalid
    `char`, or a `str` that is not UTF-8.
-6. Writing to a string literal or a constant.
-7. Two threads accessing the same memory without synchronization, when one of them writes.
-8. Breaking the stated conditions of a function named `*_unchecked`.
-9. Calling a C function with the wrong signature.
+7. Writing to a string literal or a constant.
+8. Two threads accessing the same memory without synchronization, when one of them writes.
+9. Breaking the stated conditions of a function named `*_unchecked`.
+10. Calling a C function with the wrong signature.
 
 Every entry gets a page with an example, the symptom, and how to avoid it.
 
@@ -454,9 +458,15 @@ error[E0302]: `text` was moved and can't be used again
 - One global allocator, plus an `Arena` in the standard library. **[proposed]**
 
 Measured on this machine with C equivalents: a `usize` list loop ran about 5 to 6 times faster
-with the overlap rule than without it, and bounds checks cost nothing when the length was a plain
-value. These are small loops in cache, so they show what blocks the optimizer rather than what
-whole programs will gain.
+with the overlap rule than without it. These are small loops in cache, so they show what blocks the
+optimizer rather than what whole programs will gain.
+
+Bounds checks were measured with Crust itself on 2026-12-25. They cost nothing in a loop that runs to
+the length they check against, because LLVM removes them there. A loop that runs to another number,
+such as the used part of a buffer, was 4 to 10 times slower with them, because it could no longer work
+on several values at once. That is why release builds have none. Five whole programs were equally fast
+with and without them, and a loop that sorts was 20 % faster with them, because LLVM happens to arrange
+it better. Telling LLVM that every index is in range, without checking it, gained nothing.
 
 ### 6.7 LLVM and linking
 
@@ -492,6 +502,7 @@ optimized build.
 | Cleanup | `defer`: nothing hidden, but manual frees. Automatic destructors: less to forget, but moves must be tracked. | Destructors **[decided]** |
 | Generics | Bounds checked at the definition: errors found early. Checked per use: less to write, but errors come late. | Required bounds **[decided]** |
 | Aliasing | No rule: about 5 to 6 times slower on list loops. Mixed rule based on types: as fast in tests, fails in fewer cases, but needs two undefined-behaviour rules. Restrict by default with `alias`: one rule, fails silently if `alias` is forgotten. | Restrict by default **[decided]** |
+| Bounds checks | In every build: a mistake always ends the program, but some loops are 4 to 10 times slower. In every build, with a switch: fast for those who ask for it. In debug builds only: always fast, but in release builds a mistake is undefined. | Debug builds only **[decided]** |
 | Compiler structure | Syntax tree straight to LLVM: least code, but destructors and moves become fragile. Stages with HIR and MIR: more code, each part inspectable. On-demand stages for incremental builds: best for editors, costly up front. | Stages with HIR and MIR **[decided]** |
 
 ## 9. Building it

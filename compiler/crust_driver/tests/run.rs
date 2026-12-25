@@ -4,6 +4,7 @@
 //! - `// stdout: TEXT` is a line that the program prints. Together, these lines are everything it prints, except
 //!   for spaces and empty lines at the end.
 //! - `// stderr: TEXT` is a part of what it prints to the error stream. Without it, nothing may be printed.
+//! - `// undefined: REASON` says that anything could happen, so the program isn't built or run.
 //!
 //! With `debug` or `release` in front, as in `// debug exit: 101`, a line is for that build only.
 //!
@@ -22,6 +23,9 @@ fn problem(source: &Path, build: &str, command: &str) -> Option<String> {
         own.filter_map(|line| line.strip_prefix(key)?.strip_prefix(": ")).collect()
     };
 
+    if !expected("undefined").is_empty() {
+        return None;
+    }
     let name = source.file_stem().unwrap().to_str().unwrap();
     let exe = common::output_folder().join(format!("{command}-{name}-{build}.exe"));
     let release = build == "release";

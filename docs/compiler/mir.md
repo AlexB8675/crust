@@ -47,8 +47,8 @@ flow of a program run here, and it is what code generation reads.
 - Every scope comes after the one around it, and the first one, the function, has none around it.
 
 Integer operators in an `Rvalue` always wrap. Where the language wants a panic, an `assert` comes first. Dividing by
-zero, shifting too far, and using a value that an array or a slice doesn't have have no result at all, so a check
-always comes before them.
+zero and shifting too far have no result at all, so something always comes before them that rules it out. Using a value
+that an array or a slice doesn't have is undefined, and only debug builds check it first.
 
 ## Building
 
@@ -154,6 +154,8 @@ than the source, although a value may be tested twice in rare cases.
 | `read(&a)`, where a slice is needed | `_2 = &_1`, `_3 = slice(_2, 3)`, `read(_3)` |
 | `panic!("no")` | `panic "no"`, and nothing after it |
 
+The checks that a value or a part exists are only in debug builds. `is_char_start` is in every build.
+
 An array is built in place like a struct, with the same exception for a variable that already exists. `a[i] = x`
 needs a value in all of `a`, because nobody knows which ones have one.
 
@@ -169,9 +171,9 @@ an index that is in a variable that can change is copied first, and so is the la
 | `-x` on integers | panics for the smallest value | wraps |
 | `<<` `>>` | panics if the amount is not below the width | uses the low bits of the amount |
 | `/` `%` on integers | panics for 0, and for the smallest value by -1 | the same |
-| `a[i]` on arrays and slices | panics if there is no such value | the same |
-| `&a[m..n]` | panics if `m > n`, or if `n` is larger than the length | the same |
-| `&t[m..n]` on text | also panics if an end is inside a character | the same |
+| `a[i]` on arrays and slices | panics if there is no such value | [undefined](../undefined/out-of-range.md) then |
+| `&a[m..n]`, also on a pointer | panics if `m > n`, or if `n` is larger than the length, which a pointer doesn't have | undefined then |
+| `&t[m..n]` on text | also panics if an end is inside a character | the same, but only for this |
 
 Checks that a constant makes unnecessary are left out: `n / 2` has none.
 
