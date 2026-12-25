@@ -124,6 +124,10 @@ if i < used {
   loop or a call on the way there means "not surely", unless the call is known to always come back. Otherwise, the
   program could read through a pointer that the check was there for. So dev builds, which have more checks, gain less in
   some loops.
+- **Only where it helps:** a loop is only turned around if a read then moves in front of it. Turned around for nothing,
+  a search tree took 12 to 19% longer.
+- **From one round to the next,** a value that the loop itself writes is only kept if every round surely writes it. The
+  exact rule is in 3.6.
 
 ### 3.2 When a kept value is still good
 
@@ -165,23 +169,34 @@ it.
 
 ### 3.6 Values that are kept twice **[proposed]**
 
-A kept value can make a loop slower. The program with this one takes about 18% longer with `*brightest` kept, and also
-with `restrict` on every parameter, as the compiler is today:
+A kept value can make a loop much slower:
 
 ```crust
-if x > *brightest { *brightest = x; }                      // in every round
+if x > *best { *best = x; }                                // in every round
 ```
 
-Where the function is inlined and `brightest` leads to a local variable, LLVM keeps that variable in a register by
-itself. Then there are two copies of the same value, the pass's and LLVM's. LLVM doesn't see that they are always equal,
-and calculates the maximum twice. With `restrict`, it makes both copies by itself.
+Where the function is inlined and `best` leads to a local variable, LLVM keeps that variable in a register by itself.
+Then there are two copies of the same value, the pass's and LLVM's. LLVM doesn't see that they are always equal,
+calculates both, and often can't vectorize the loop. With `f64`, a program with such a loop took 18% longer. With `i32`,
+the loop took 15 times as long, and counting some of the values 20 times.
 
-- **Repair:** LLVM's pass `newgvn` finds such copies. Run once at the end, it brought the program from 1.80 ms back to
-  1.53, and with `restrict` from 1.83 to 1.53. None of 31 loops got slower, and it took no measurable time to build.
-- **Before it goes in:** LLVM has it switched off by default. So it gets the tests of section 4 too, with random
-  programs. If it makes mistakes, a small pass of our own merges the copies.
-- **What doesn't work:** not keeping what a loop writes only in some rounds. Pushing the values above a limit to a list
-  then takes 3,055 ns instead of 990, and 1,220 as written.
+- **The pass** keeps such a value from one round to the next only if every way back to the start of the loop goes
+  through a write to exactly this place, and nothing makes the value unknown after that write. A `continue` is a way
+  back too, and an inner loop counts as one that may run zero times. If an inner loop writes the place, the same has to
+  hold there. What the loop doesn't write isn't affected.
+- **Measured:** with this, nine loops, with the largest value, a sum and a count of three types, were as fast as
+  written. Values that every round writes, such as a sum, gave the same machine code. Where a round could skip the
+  write, keeping it was 36 times slower with `continue`, and 21 times with an inner loop.
+- **What that costs:** pushing only the values above a limit to a list takes 5% longer than with the length kept if half
+  of them are pushed, and 18% if nearly all are. Both are still faster than as written.
+- **`restrict` has the same problem today,** since LLVM then makes both copies by itself. Here, the copies have to be
+  merged right after the functions with `restrict` are inlined, before anything else runs. In a trial with LLVM's pass
+  `newgvn` in that place, the loop with `i32` went from 1,910 ns to 104. LLVM has that pass switched off by default, so
+  a small one of our own does it. It treats all `phi` and `select` of the same block and type as equal, and splits them
+  up until each group really has equal inputs, matched by the block that they come from. It leaves out values that are
+  undefined, and keeps no promise that only one of two merged values had. It also has to work if functions are inlined
+  through several levels. This is a change of its own, and comes before everything else in stage 2.
+- **What doesn't work:** `newgvn` at the end. By then, the two copies look different, and the loop wasn't vectorized.
 
 ## 4. How we know that it's right
 
@@ -193,6 +208,19 @@ The trial of this pass gave no wrong result in about 20,000 random functions, an
 - Mistakes are planted on purpose in the pass, one for each reason in 3.2 and for each part of 3.1 and 3.3. The tests
   have to find every one of them.
 - Gemini attacks each stage with programs of its own, which run unchanged.
+
+Speed needs the same care. Two loops that seemed slower with the trial had the same instructions, only at another
+address: a loop of 22 bytes takes 24% longer if it crosses a 64-byte boundary. A sum took 97 ns instead of 52, only
+because its data began 16 bytes later. And a benchmark with the same data in every run made something look three times
+slower that costs 5%, since the processor had learned the data by heart. So:
+
+- The machine code is compared first. If it is the same, there is no difference.
+- Loops and data are aligned to 64 bytes in all versions that are compared.
+- Each version is a program of its own. One `restrict` changes the order of LLVM's passes for the whole program.
+- Each program is started at least five times, and gets new data for every call that is measured. The best and the
+  middle time are reported.
+- Whether our own programs should get aligned loops is a separate question. **[open]** LLVM's option for it is
+  experimental and only exists for x86.
 
 ## 5. Stages
 
@@ -215,9 +243,8 @@ Each one is finished, reviewed and measured before the next one starts.
 - The loops over lists, particles and matrices from 4.3 of the language design take at most 1.1 times as long as with
   `restrict`.
 - The larger program reaches at least half of what keeping values by hand gives.
-- No loop takes more than 1.1 times as long as before, unless its machine code is the same. That includes the one in
-  3.6. The trial had one such loop without an explanation (a list with methods, 414 ns instead of 340). It has to be
-  explained.
+- No loop takes more than 1.1 times as long as before, unless its machine code is the same. That includes the loops in
+  3.6.
 
 Known so far, from trials by hand: scaling a list in an arena took 60 ns instead of 321, filling one 60 instead of 399,
 and particles 245 instead of 1,300. But only 3 of 24 loops as written gained, and five small whole programs nothing,
