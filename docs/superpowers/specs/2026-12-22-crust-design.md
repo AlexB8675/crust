@@ -432,21 +432,17 @@ way to express it:
 - So the vectorizers move writes ahead of earlier reads, and so does the step that moves code out of
   loops (LICM). In this loop, the write lands in front of it, and the first read gets the wrong value if
   `w` leads to `u[0]`: `while i < 16 { let a = u[i]; *w = 77; s ^= a; i += 1; }`, with a `u: *u64` and a
-  `w: *u32`. Clang 23 does the same with valid C++ under `-fstrict-aliasing`. GCC 13 gets it right.
+  `w: *u32`. Clang 23 does the same with valid C under `-fstrict-aliasing`. GCC 13 gets it right.
 - Random tests only find this if they write neighbouring values as several types and use what they read
   later. 112,000 functions that used one address found nothing. With better tests, 1 in 90 was wrong.
 - Keeping the notes for LLVM only until vectorization still leaves LICM: 4 of 52,800 functions were wrong.
-- The most promising way is not to tell LLVM at all, but to use the rule in a pass of our own on the MIR.
-  It reads the length and the pointer of a list once before the loop, and LLVM gets an ordinary program.
-  Writes stay where they are, so memory can be reused. In a trial, lists and particles were as fast as with
-  `restrict`, without a mark. About 20,000 random functions were right, a third of them changed by the pass,
-  while the same tests found mistakes in a broken version of it and in LLVM's use of types.
-- The pass doesn't see into calls, so small functions such as `push` must be inlined on the MIR first. With
-  that done by hand, filling a list with room took 51 ns instead of 406, and matrices that store their size
-  33 µs instead of 241 (21 with `restrict`).
-- Types can't help where both sides have the same one, as in 4 x 4 matrices, or where bytes are written, so
-  those would still need a `restrict`.
-- The other way is a marker where memory changes its type, such as `mem::reuse`. Then LLVM's TBAA is
+- A pass of our own on the MIR that uses the rule, so that LLVM needn't know it, was tried and dropped. The
+  trial passed about 20,000 random functions, yet a review found four mistakes in it, two of which silently
+  gave wrong results: none of those functions followed a pointer that was stored in memory. Even repaired, it
+  made only 3 of 24 loops faster and none of five small whole programs. Where LLVM could inline a loop, it
+  made no difference. And `usize` and `u64` would have to be different types, which breaks code that shares
+  memory with C.
+- What remains is a marker where memory changes its type, such as `mem::reuse`. Then LLVM's TBAA is
   right, but a forgotten marker gives wrong results in arenas and free lists.
 
 To keep this possible, programs shouldn't get used to reading memory through a pointer of another type.
