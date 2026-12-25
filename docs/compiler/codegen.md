@@ -206,6 +206,29 @@ variables and the memory of arguments came out right in all tests.
 One weakness remains, as in C: if a pointer is made from a number, and that number is equal to the address of a local
 variable that the program compares it with, LLVM can mix up the two.
 
+**A crash.** The loop vectorizer of LLVM 23.1.7 crashes on some loops in which a variable takes over the value of a
+second one every round, that one the value of a third, and so on. The compiler then ends without a message, in dev and
+release builds. `clang -O2` crashes on this C function too, but not if `x` and `y` are declared in the other order:
+
+```c
+int f(int n, long long a, long long b, int *q, int *first) {
+    int sum = 0, i = 0;
+    int *y = q + a, *x = first;
+    long long k = b;
+    do {
+        int *next = q + k;
+        sum += *x;
+        x = y;
+        y = next;
+        k = (i & 1) == 0 ? a : b;
+    } while (i++ != n);
+    return sum;
+}
+```
+
+It is rare: 1 of 300 optimized builds of random programs with 100 functions each. LLVM has no switch that turns off only
+this. So far, the only help is to write the loop in another way.
+
 `--cpu` takes `x86-64`, `x86-64-v2`, `x86-64-v3`, `x86-64-v4` or `native`. The default is `x86-64-v3`, which
 has AVX2. Other names are refused here, because LLVM would end the compiler.
 

@@ -174,7 +174,8 @@ pub fn build(folder: &Path, name: &str, source: &str, profile: Profile) -> PathB
     fs::write(&path, source).unwrap();
     let args = ["build".as_ref(), path.as_os_str(), "-o".as_ref(), exe.as_os_str()];
     let built = crust(args.into_iter().chain(option(profile)));
-    assert!(built.status.success(), "{}", text(&built.stderr));
+    // If LLVM crashes, there is no message.
+    assert!(built.status.success(), "{}, {}: {}", path.display(), built.status, text(&built.stderr));
     exe
 }
 
