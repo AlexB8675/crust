@@ -68,7 +68,7 @@ full of zeros is `zeroinitializer`, which takes no space in the file.
 
 | Crust | LLVM |
 |---|---|
-| `static mut` | `internal global` |
+| `static mut` | `internal global`, with an unused byte behind it |
 | `static` | `internal constant`, which is read-only memory |
 | `const` that is in memory | `private unnamed_addr constant`, so that equal ones can be the same |
 
@@ -183,6 +183,25 @@ is left.
 A call doesn't have to wait if the caller promises the same: each `noalias` parameter gets a pointer that comes from a
 `noalias` parameter of the caller, and no other argument comes from that one too. If no call has to wait, there is no
 first round. All of this only matters for speed, not for the result.
+
+**The end of a variable.** After comparing two pointers, LLVM may use one in place of the other, even if they lead to
+different variables: the end of one can be the start of the next one. A change through the wrong one gets lost. This
+returns 0, but 1 with `clang -O1`:
+
+```c
+static long a[4], b[4];
+static int lost(long *p, long *end, long *first) {
+    *p = 1;
+    if (p == end) *p = *first + 5;
+    return p == end && *first != 6;
+}
+int main(int argc, char **argv) {
+    return lost(b + argc - 1, a + 4, b) || lost(a + argc - 1, b + 4, a);
+}
+```
+
+So nothing stands right behind a `static mut`. LLVM only did this with the constant addresses of global variables. Local
+variables and the memory of arguments came out right in all tests.
 
 One weakness remains, as in C: if a pointer is made from a number, and that number is equal to the address of a local
 variable that the program compares it with, LLVM can mix up the two.

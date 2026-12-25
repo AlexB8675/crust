@@ -1,4 +1,4 @@
-// stdout: 5 7 1 4 4 5 5 5 5 5 6 9 45 3
+// stdout: 5 7 1 4 4 5 5 5 5 5 6 9 45 3 16 1 16 16
 // After `p == q`, LLVM uses one pointer in place of the other. If one of them is `restrict`, it then takes a write for
 // one that this pointer can't see. The same goes wrong in C: `clang -O1` makes 1 of the first number. So LLVM isn't
 // told about the `restrict` of a pointer that is compared with one from elsewhere.
@@ -124,6 +124,47 @@ fn null(restrict p: *i32) -> i32 {
     *p
 }
 
+// Here, a function gets both pointers in one parameter.
+
+struct Pair { a: *i32, b: *i32 }
+enum Two { None, Both(*i32, *i32) }
+
+fn equal_in_struct(pair: Pair) -> bool { pair.a == pair.b }
+fn equal_in_array(pair: [*i32; 2]) -> bool { pair[0] <= pair[1] && pair[0] >= pair[1] }
+fn equal_in_enum(two: Two) -> bool {
+    match two { Two::Both(a, b) => a == b, Two::None => false }
+}
+
+fn in_a_struct(restrict p: *i32) -> i32 {
+    *p = 1;
+    let mut i = 0;
+    while i < 3 {
+        if equal_in_struct(Pair { a: p, b: &G }) { *p += 5; }
+        i += 1;
+    }
+    *p
+}
+
+fn in_an_array(restrict p: *i32) -> i32 {
+    *p = 1;
+    let mut i = 0;
+    while i < 3 {
+        if equal_in_array([p, &G]) { *p += 5; }
+        i += 1;
+    }
+    *p
+}
+
+fn in_an_enum(restrict p: *i32) -> i32 {
+    *p = 1;
+    let mut i = 0;
+    while i < 3 {
+        if equal_in_enum(Two::Both(p, &G)) { *p += 5; }
+        i += 1;
+    }
+    *p
+}
+
 fn main() {
     let (mut x, mut y) = (0, 0);
     let no = unknown(0);
@@ -143,4 +184,8 @@ fn main() {
     let mut all = [1, 2, 3, 4, 5, 6, 7, 8, 9];
     print_next(up_to_the_end(&x, &all[no], 9));
     print_next(null(&y + no));
+    print_next(in_a_struct(&G + no));
+    print_next(in_a_struct(&x));
+    print_next(in_an_array(&G + no));
+    print_next(in_an_enum(&G + no));
 }

@@ -22,6 +22,7 @@ fn no_name(restrict) { }
 
 impl S {
     fn by_value(restrict self) { }
+    fn without_a_star(restrict const self) { }
     fn after_the_star(*restrict self) { }
     fn right(restrict *self, restrict other: *const S) { }
 }
@@ -29,5 +30,6 @@ impl S {
 fn main() {
     let x = 1;
     let restrict p: *const i32 = &x;
+    let (restrict a, b) = (p, p);
     let q = p as *const restrict u8;
 }

@@ -396,7 +396,9 @@ functions were kept from being inlined:
 
 In one of 31 loops, `restrict` made things worse: the 4 x 4 matrices with local variables took 5.4 with it.
 Differences up to 1.4 times can also be chance. Sorting became exactly the same code with and without
-`restrict`, and took between 4,460 and 6,110, depending on where the code is in memory.
+`restrict`, and took between 4,460 and 6,110, depending on where the code is in memory. The finished compiler
+gave the same picture later that day: 6.6 times for the list of `f64`, 3.8 for the particles, 11.7 for the matrices
+that store their size, 2.6 for the text and 4.6 for the 4 x 4 matrices.
 
 If a function is inlined, LLVM often sees that nothing overlaps, and needs no mark. If it can't see that,
 the `restrict` of the inlined function still helps, because the function is optimized before (6.6).
@@ -408,7 +410,8 @@ parameter restrict, which was the rule before.
 
 1. Error: two arguments that lead to the same variable, as in `scale(&color, &color.red)`, if one of the
    two parameters is `restrict` and one of the two isn't `*const`. Two different fields are fine, and so is
-   `multiply(&out, &m, &m)`.
+   `multiply(&out, &m, &m)`. This is an error even if the function changes nothing in this case, since the
+   compiler doesn't look into it.
 2. Warning: an argument that is a pointer stored in what another argument leads to, as in
    `canvas.grow_all(canvas.selected)`, if one of the two isn't `*const`, and
    - its own parameter is `restrict`, or
@@ -443,7 +446,8 @@ The rule is left out because LLVM 23 has no reliable way to express it:
 - So the vectorizers move writes ahead of earlier reads, and so does the step that moves code out of
   loops (LICM). In this loop, the write lands in front of it, and the first read gets the wrong value if
   `w` leads to `u[0]`: `while i < 16 { let a = u[i]; *w = 77; s ^= a; i += 1; }`, with a `u: *u64` and a
-  `w: *u32`. Clang 23 does the same with valid C under `-fstrict-aliasing`. GCC 13 gets it right.
+  `w: *u32`. Clang 23 does the same in C under `-fstrict-aliasing`, although this is valid there for memory
+  from `malloc`. GCC 13 gets it right.
 - Random tests only find this if they write neighbouring values as several types and use what they read
   later. 112,000 functions that used one address found nothing. With better tests, 1 in 90 was wrong.
 - Keeping the notes for LLVM only until vectorization still leaves LICM: 4 of 52,800 functions were wrong.
@@ -466,7 +470,9 @@ floats have `x.to_bits()` and `f64::from_bits(n)`, and everything else can be co
 
 ## 5. Undefined behaviour
 
-This is the complete list for v1. Anything not listed has defined behaviour. **[proposed]**
+This is the complete list for v1. Anything not listed has defined behaviour, except for one known mistake
+of LLVM: a pointer made from a number that is equal to the address of a local variable, if the program
+also compares the two. **[proposed]**
 
 1. Breaking the promise of a `restrict` parameter (section 4).
 2. Accessing memory through a pointer that is dangling, out of bounds or misaligned, or freeing it
@@ -590,7 +596,9 @@ error[E0302]: `text` was moved and can't be used again
   or a number, LLVM isn't told: it can mix up equal numbers that come from different pointers, which gave
   wrong results in a test. The same goes for a pointer that is compared with one that may come from
   elsewhere: after `if p == &GLOBAL`, LLVM uses one in place of the other, and Clang gets such a program
-  wrong too. This follows the pointer into the functions that are called. C functions, and
+  wrong too. Two pointers in one struct count as different ones. Without any `restrict`, the same happens
+  to a pointer that is equal to the end of another global variable, so each `static mut` has an unused
+  byte behind it. This follows the pointer into the functions that are called. C functions, and
   those called through `dyn` or `Fn`, may do anything with it. Slices, `str` and `dyn` pointers are passed as
   two separate values, and only the pointer to the data is `noalias`. Declarations of C functions get
   nothing. **[proposed]**

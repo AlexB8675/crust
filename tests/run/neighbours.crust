@@ -1,0 +1,56 @@
+// stdout: 0
+// Compares pointers to one variable with the end of another one, which may stand right before it in memory. If they were
+// equal, LLVM would use one in place of the other, and a change through it could get lost. The same goes wrong in C with
+// `clang -O1`. So nothing stands right behind a `static mut`.
+
+extern "C" {
+    // With `by` 0, this is a number that LLVM can't know.
+    fn _rotl(n: u32, by: i32) -> u32;
+    fn putchar(c: i32) -> i32;
+}
+
+static mut A: [i64; 4] = [0; 4];
+static mut B: [i64; 4] = [0; 4];
+static mut C: i32 = 0;
+static mut D: i32 = 0;
+static mut E: [i32; 0] = [];
+
+fn numbers(p: *i64, first: *i64, second: *i64) -> i32 {
+    let mut lost = 0;
+    *p = 1;
+    if p == first + 4 { *p = *second + 5; }
+    if p == first + 4 && *second != 6 { lost += 1; }
+    lost
+}
+
+fn in_a_loop(no: usize) -> i32 {
+    let p = &C + no;
+    let mut lost = 0;
+    C = 1;
+    let mut i = 0;
+    while i < 3 {
+        if p == &D + 1 || p == &E as *i32 { *p = C + 5; }
+        i += 1;
+    }
+    if p == &D + 1 && C != 16 { lost += 1; }
+    if p == &E as *i32 && C != 16 { lost += 1; }
+    lost
+}
+
+fn directly(no: usize) -> i32 {
+    let (a, b) = (&A[0] + no, &B[0] + no);
+    let mut lost = 0;
+    A[0] = 1;
+    if a == &B[0] + 4 { *a = A[0] + 5; }
+    if a == &B[0] + 4 && A[0] != 6 { lost += 1; }
+    B[0] = 1;
+    if b == &A[0] + 4 { *b = B[0] + 5; }
+    if b == &A[0] + 4 && B[0] != 6 { lost += 1; }
+    lost
+}
+
+fn main() {
+    let no = _rotl(0, 0) as usize;
+    let lost = numbers(&B[no], &A[0], &B[0]) + numbers(&A[no], &B[0], &A[0]) + in_a_loop(no) + directly(no);
+    putchar('0' as i32 + lost);
+}

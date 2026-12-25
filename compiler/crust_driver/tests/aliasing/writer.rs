@@ -165,7 +165,7 @@ impl Writer {
 
     fn compare(&mut self, ty: Ty, left: Expr, right: Expr) -> Expr {
         let comparisons =
-            [Comparison::Equal, Comparison::Equal, Comparison::NotLessOrGreater, Comparison::Called];
+            [Comparison::Equal, Comparison::NotLessOrGreater, Comparison::Called, Comparison::CalledWithBoth];
         let comparison = comparisons[self.random.below(4)];
         Expr::Compare(comparison, ty, Box::new(if self.one_in(2) { [left, right] } else { [right, left] }))
     }

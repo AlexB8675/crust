@@ -29,7 +29,8 @@ pub fn param_bit(index: usize) -> usize {
 impl Origin {
     const ELSEWHERE: Self = Self { params: BitSet::EMPTY, elsewhere: true };
 
-    /// The only parameter that the pointers can come from. `None` if there is another possibility.
+    /// The only parameter that the pointers can come from. `None` if there is another possibility. If this parameter
+    /// holds several pointers, they can still come from different ones of these.
     pub fn only_param(&self) -> Option<usize> {
         let mut params = self.params.iter();
         let only = params.next().filter(|_| !self.elsewhere && params.next().is_none());
@@ -52,7 +53,7 @@ pub struct Summary {
     ///
     /// - They can be in memory while the function runs or afterwards, or become a number. Memory can hold both: somebody
     ///   else may have a pointer to numbers that leads to the same place.
-    /// - They are compared with a pointer that doesn't surely come from the same parameter.
+    /// - They are compared with a pointer that doesn't surely come from the same one.
     pub escapes: BitSet,
     /// The parameters whose pointers can be in the result.
     pub returns: BitSet,
@@ -195,13 +196,18 @@ impl<'a> Origins<'a> {
             {
                 let mut sides = self.of_value(left);
                 sides.union(&self.of_value(right));
-                // If both come from the same parameter, it doesn't matter which one is used.
-                if sides.only_param().is_none() {
+                // If both come from the same pointer, it doesn't matter which one is used.
+                if !sides.only_param().is_some_and(|param| self.is_one_pointer(param)) {
                     escapes.union(&sides.params);
                 }
             }
         }
         Summary { escapes, returns: self.nodes[Node::from(Slot::RETURN)].params }
+    }
+
+    /// Whether a parameter is a single pointer. A struct can hold several ones, and all of them have the same origin.
+    fn is_one_pointer(&self, param: usize) -> bool {
+        self.layouts.pointer(self.body.slots[Slot::from_index(param + 1)].ty, self.types).is_some()
     }
 
     /// Where the pointers in a value come from.
@@ -355,6 +361,8 @@ mod tests {
     const ITEMS: &str = "
         struct N { value: i32, next: *N, at: *i32 }
         struct S { a: *i32, n: i32 }
+        struct Pair { a: *i32, b: *i32 }
+        enum Both { None, Some(*i32, *i32) }
         enum Maybe { None, Some(*i32) }
         static mut NUMBER: i32 = 0;
         static mut HOLD: *i32 = &NUMBER;
@@ -519,7 +527,31 @@ mod tests {
             ),
             ("fn f(a: *i32, b: *i32) -> bool { let c = if *b > 0 { a } else { b }; c == a }", "a b"),
             ("fn f(a: *i32, n: i32) -> *i32 { if n > 0 && f(a, n - 1) == a { return a; } a }", "a"),
+            // Two pointers in one parameter don't have to be the same.
+            (
+                "fn f(a: *i32) -> bool { equal(Pair { a, b: &NUMBER }) } fn equal(s: Pair) -> bool { s.a == s.b }",
+                "a",
+            ),
+            (
+                "fn f(a: *i32, b: *i32) -> bool { equal((a, b)) } fn equal(s: (*i32, *i32)) -> bool { s.0 < s.1 }",
+                "a b",
+            ),
+            (
+                "fn f(a: *i32, b: *i32) -> bool { equal([a, b]) } fn equal(s: [*i32; 2]) -> bool { s[0] == s[1] }",
+                "a b",
+            ),
+            (
+                "fn f(a: *i32, b: *i32) -> bool { equal(Both::Some(a, b)) }
+                fn equal(s: Both) -> bool { if let Both::Some(a, b) = s { a == b } else { false } }",
+                "a b",
+            ),
+            (
+                "fn f(a: *i32, b: *i32) -> bool { equal((a, b)) }
+                fn equal(s: (*i32, *i32)) -> bool { let t = s; let (a, b) = t; let c = a + 1; c == b }",
+                "a b",
+            ),
             // These surely come from the same one.
+            ("fn f(a: Maybe) -> bool { if let Maybe::Some(p) = a { p == p + 1 } else { false } }", ""),
             ("fn f(a: *i32) -> bool { a == a + 1 }", ""),
             (
                 "fn f(a: *i32, n: usize) { let end = a + n; let mut p = a; while p != end { *p = 1; p = p + 1; } }",

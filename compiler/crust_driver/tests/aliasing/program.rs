@@ -35,6 +35,9 @@ fn start() {
 fn put(n: i32) { putchar(97 + (n & 15)); }
 fn same(p: *i32, q: *i32) -> bool { p == q }
 fn same_object(p: *S, q: *S) -> bool { p == q }
+struct Pair { p: *i32, q: *i32 }
+fn same_pair(pair: Pair) -> bool { pair.p == pair.q }
+fn same_objects(both: (*S, *S)) -> bool { both.0 == both.1 }
 fn mix(sum: i32, n: i32) -> i32 { (sum * 31 + n) & 65535 }
 fn number(sum: i32, p: *i32) -> i32 {
     let mut i = 0usize;
@@ -163,6 +166,8 @@ pub enum Comparison {
     NotLessOrGreater,
     /// In a function that is called.
     Called,
+    /// In a function that gets both pointers in one parameter.
+    CalledWithBoth,
 }
 
 #[derive(Clone, Debug)]
@@ -270,6 +275,8 @@ impl Expr {
             (Comparison::NotLessOrGreater, _) => format!("{left} <= {right} && {left} >= {right}"),
             (Comparison::Called, Ty::Object) => format!("same_object({left}, {right})"),
             (Comparison::Called, _) => format!("same({left}, {right})"),
+            (Comparison::CalledWithBoth, Ty::Object) => format!("same_objects(({left}, {right}))"),
+            (Comparison::CalledWithBoth, _) => format!("same_pair(Pair {{ p: {left}, q: {right} }})"),
         }
     }
 

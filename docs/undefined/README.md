@@ -22,5 +22,8 @@ compiler.
 What the pages say about release builds goes for dev builds too, except for the third one: a dev build stops at those
 mistakes with a message.
 
+One case is wrong in optimized builds without being on this list, because LLVM gets it wrong, in C too: a pointer is made
+from a number that is equal to the address of a local variable, and the program also compares the two.
+
 What is *not* on it, unlike in C: overflowing numbers, shifting too far, loops without an end, converting a large `f64`
 to an `i32`, pointers that lead to the same memory, and reading memory as another type.

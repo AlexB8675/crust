@@ -510,7 +510,7 @@ impl Parser<'_> {
     /// Reads what stands in front of a `self`, and returns where its `restrict` is. Reports whatever else is there.
     fn receiver_kind(&mut self) -> (ReceiverKind, Option<Span>) {
         let errors_before = self.recovery.count;
-        let restrict = self.restrict();
+        let mut restrict = self.restrict();
         let mut kind = ReceiverKind::Value;
         if self.eat(TokenKind::Star) {
             let help = "write it before the `*`, as in `restrict *self`";
@@ -518,6 +518,8 @@ impl Parser<'_> {
         }
         if !self.at(TokenKind::SelfValue) && self.recovery.count == errors_before {
             self.unexpected_with_help("`self`", Some("write `self`, `*self` or `*const self`"));
+            // It is probably meant for a pointer.
+            restrict = restrict.filter(|_| kind != ReceiverKind::Value);
         }
         (kind, restrict)
     }

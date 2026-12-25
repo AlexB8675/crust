@@ -175,6 +175,40 @@ fn libraries_see_only_what_they_list() {
     }
 }
 
+/// Callers in another project know about it, and so does the optimizer.
+#[test]
+fn restrict_in_a_library() {
+    let files = |calls: &str| {
+        format!(
+            "// app/crust.toml\nname = \"app\"\nlibraries = [\"../tools\"]\n\
+             // app/src/main.crust\nuse tools::lists::{{List, fill}};\nuse tools::lists;\n\
+             fn main() {{\nlet mut n = [1, 2];\nlet mut l = List {{ first: 1, at: &n[0] }};\n{calls}\n}}\n\
+             // tools/crust.toml\nname = \"tools\"\n// tools/src/lib.crust\npub use lists::fill;\n\
+             // tools/src/lists.crust\npub struct List {{ pub first: i32, pub at: *i32 }}\n\
+             pub fn fill(restrict to: *i32, from: *const i32) {{ *to = *from; }}\n\
+             impl List {{ pub fn take(restrict *self, from: *const i32) {{ self.first = *from; }} }}\n"
+        )
+    };
+    for (name, call, code) in [
+        ("restrict_function", "fill(&n[0], &n[0]);", "error[E0317]"),
+        ("restrict_path", "lists::fill(&n[0], &n[0]);", "error[E0317]"),
+        ("restrict_method", "l.take(&l.first);", "error[E0317]"),
+        ("restrict_type", "List::take(&l, l.at);", "warning[W0002]"),
+    ] {
+        let (_, errors) = check(name, &files(call));
+        assert!(errors.starts_with(code) && errors.contains("main.crust:6:"), "{name}: {errors}");
+    }
+    let calls = files("fill(&n[0], &n[1]); l.take(&n[0]);");
+    let project = write_files(&folder("libraries_restrict"), &calls).join("app");
+    let (code, output, errors) = run_in(&project, &["check", "--dump=llvm-ir"]);
+    assert_eq!((code, &errors[..]), (Some(0), ""));
+    for function in ["lists::fill", "lists::List::take"] {
+        let head =
+            format!("@\"crust.tools::{function}\"(ptr noalias noundef nonnull %0, ptr noundef nonnull %1)");
+        assert!(output.contains(&head), "{function}: {output}");
+    }
+}
+
 #[test]
 fn finds_the_project_from_inside() {
     let files =

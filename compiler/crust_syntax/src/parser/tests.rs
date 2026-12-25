@@ -572,6 +572,18 @@ fn a_misplaced_restrict_is_one_error_and_changes_nothing_else() {
         ("fn f(q: *i32) { let restrict mut p = q; }", param, "fn f(q: *i32) { let mut p = q; }"),
         ("fn f(q: *i32) { q as *const restrict u8; }", param, "fn f(q: *i32) { q as *const u8; }"),
         ("static A: *restrict i32 = &B;", param, "static A: *i32 = &B;"),
+        ("fn f() { let (restrict a, b) = c; }", param, "fn f() { let (a, b) = c; }"),
+        ("fn f() { let (a, restrict mut b) = c; }", param, "fn f() { let (a, mut b) = c; }"),
+        ("fn f() { if let M::A(restrict p) = m { } }", param, "fn f() { if let M::A(p) = m { } }"),
+        (
+            "fn f() { match m { M::A(restrict _) => 1, _ => 2 } }",
+            param,
+            "fn f() { match m { M::A(_) => 1, _ => 2 } }",
+        ),
+        ("fn f() { match m { restrict a => 1 } }", param, "fn f() { match m { a => 1 } }"),
+        ("fn f() { let P { restrict x, y } = p; }", param, "fn f() { let P { x, y } = p; }"),
+        ("fn f() { let P { x: restrict z, y } = p; }", param, "fn f() { let P { x: z, y } = p; }"),
+        ("fn f() { let P { y, restrict mut x } = p; }", param, "fn f() { let P { y, mut x } = p; }"),
         ("static mut restrict A: *i32 = &B;", param, "static mut A: *i32 = &B;"),
         ("impl P { fn f(*restrict self) { } }", receiver, "impl P { fn f(*self) { } }"),
         ("impl P { fn f(*const restrict self) { } }", receiver, "impl P { fn f(*const self) { } }"),
@@ -607,6 +619,12 @@ fn restrict_together_with_other_mistakes() {
     }
     for source in ["restrict fn f() { }", "restrict struct S { }", "fn f() { restrict p = 1; }"] {
         assert_eq!(codes(source), [E0100], "{source}");
+    }
+    // Without a `*`, it would be a second mistake.
+    for start in ["const", "mut", "dyn"] {
+        let source = format!("impl P {{ fn f(restrict {start} self) {{ }} }}");
+        assert_eq!(codes(&source), [E0100], "{source}");
+        assert!(!parsed(&source).tree.contains("restrict"), "{source}");
     }
     for ty in ["*mut const i32", "*const const [i32]"] {
         assert_eq!(codes(&format!("fn f(restrict q: {ty}) {{ }}")), [E0100], "{ty}");

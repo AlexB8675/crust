@@ -749,17 +749,23 @@ fn globals_have_the_right_content() {
         enum E { No, Yes(u16) } enum Maybe { Empty, There(*const i32) }";
     for (global, expected) in [
         ("static X: i32 = 7;", "internal constant i32 7, align 4"),
-        ("static mut X: i32 = -7;", "internal global i32 -7, align 4"),
+        (
+            "static mut X: i32 = -7;",
+            "internal global <{ i32, [1 x i8] }> <{ i32 -7, [1 x i8] zeroinitializer }>, align 4",
+        ),
         ("static X: f32 = 0.5;", "internal constant float 5.000000e-01, align 4"),
         ("static X: bool = true;", "internal constant i8 1, align 1"),
-        ("static mut X: [i32; 1000] = [0; 1000];", "internal global [4000 x i8] zeroinitializer, align 4"),
+        (
+            "static mut X: [i32; 1000] = [0; 1000];",
+            "internal global <{ [4000 x i8], [1 x i8] }> zeroinitializer, align 4",
+        ),
         ("static X: [u16; 3] = [1, 2, 258];", r#"internal constant [6 x i8] c"\01\00\02\00\02\01", align 2"#),
         ("static X: [u8; 7] = [65; 7];", r#"internal constant [7 x i8] c"AAAAAAA", align 1"#),
         // The larger field comes first.
         ("static X: P = P { small: 1, large: 2 };", r#"[8 x i8] c"\02\00\00\00\01\00\00\00", align 4"#),
         ("static X: [E; 2] = [E::Yes(3), E::No];", r#"[8 x i8] c"\01\00\03\00\00\00\00\00", align 2"#),
         ("static X: (i64, ()) = (1, ());", "internal constant i64 1, align 8"),
-        ("static mut X: () = ();", "internal global [1 x i8] zeroinitializer, align 1"),
+        ("static mut X: () = ();", "internal global <{ [1 x i8], [1 x i8] }> zeroinitializer, align 1"),
         ("static X: *const i32 = &Y; static Y: i32 = 1;", "internal constant ptr @crust.Y, align 8"),
         (
             "static X: [*const i32; 2] = [&Y[1]; 2]; static Y: [i32; 2] = [1, 2];",

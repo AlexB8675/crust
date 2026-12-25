@@ -105,8 +105,9 @@ pointers that are followed. For two arguments whose memory the function can chan
   pointer to lead to: a value with one of the two types must be able to be inside one with the other type. A list has
   its elements elsewhere, so a pointer to one of them is fine beside a `restrict` for the list.
 
-Indexes that aren't known are never reported, and neither are calls with another error. So every E0317 is certain,
-but many mistakes stay unnoticed.
+Indexes that aren't known are never reported, and neither are calls with another error. So the arguments of an E0317
+surely lead to the same memory, but many mistakes stay unnoticed. Whether the function really changes this memory, and
+which parts of it, isn't looked at.
 
 **Later checks.** Some rules need the final type: whether an operator works on it, whether a conversion is
 allowed, and whether a number fits. They are collected during the walk and checked at the end.

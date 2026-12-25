@@ -257,8 +257,9 @@ returns, and which *escape*. There are two ways to escape:
   even without a conversion in this function: somebody else may have converted a pointer to this memory, so that its
   bytes are read as something else. LLVM takes equal numbers for the same one, whatever pointers they were made from.
 - **It is compared** with `==`, `<` and so on. Where two pointers are equal, LLVM may use one in place of the other. If
-  both sides surely come from the same parameter, that does no harm. So the end of a loop such as `while p != end` can be
-  calculated from `p`.
+  both sides surely come from the same parameter, that does no harm. So the end of a loop such as `while p != end` can
+  be calculated from `p`. A parameter that isn't a pointer itself, such as a struct, can hold several ones, and comparing
+  two of these counts as comparing different pointers.
 
 Nothing is known about functions from C, so all of their parameters escape.
 

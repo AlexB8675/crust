@@ -62,6 +62,7 @@ impl Parser<'_> {
 
     /// Reads a pattern without alternatives, unless they are in parentheses.
     fn single_pattern(&mut self, what: &str) -> Pattern {
+        self.restrict_before_name();
         let token = self.peek();
         let kind = match token.kind {
             TokenKind::Underscore => {
@@ -183,7 +184,9 @@ impl Parser<'_> {
         let (open, errors_before) = (self.position, self.recovery.count);
         self.advance();
         let mut rest: Option<Span> = None;
-        let starts = |kind| matches!(kind, TokenKind::Ident(_) | TokenKind::Mut | TokenKind::DotDot);
+        let starts = |kind| {
+            matches!(kind, TokenKind::Ident(_) | TokenKind::Mut | TokenKind::Restrict | TokenKind::DotDot)
+        };
         let fields = self.list(open, "a field name or `..`", starts, |parser| {
             if let Some(rest) = rest.take() {
                 parser.report(rest, "nothing can follow `..`", "write the `..` at the end");
@@ -202,6 +205,7 @@ impl Parser<'_> {
 
     /// Reads `x: p`, or `x` or `mut x`, which put the field into a variable with its name.
     fn field_pattern(&mut self) -> Option<FieldPattern> {
+        self.restrict_before_name();
         let start = self.peek().span;
         let mutable = self.eat(TokenKind::Mut);
         let name = self.name("a field name")?;

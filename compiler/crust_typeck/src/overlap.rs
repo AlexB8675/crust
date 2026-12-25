@@ -191,7 +191,7 @@ impl Checker<'_> {
             is_found = ty == inner;
             match types.get(ty) {
                 _ if !seen.insert(ty) => {}
-                Type::Array { of, .. } => waiting.push(of),
+                Type::Array { of, .. } if self.has_memory(ty) => waiting.push(of),
                 Type::Tuple(parts) => waiting.extend(types.list(parts)),
                 Type::Adt(adt) => {
                     let fields = types.adt(adt).variants.iter().flat_map(|variant| &variant.fields);
@@ -212,7 +212,12 @@ impl Checker<'_> {
             Type::Pointer { to, mutable } | Type::Slice { of: to, mutable } => (to, mutable),
             _ => (TypeId::U8, false),
         };
-        (layouts.of(to).size > 0).then_some((to, can_change))
+        self.has_memory(to).then_some((to, can_change))
+    }
+
+    /// Whether the values of a type take up any memory.
+    fn has_memory(&self, ty: TypeId) -> bool {
+        self.typed.layouts.of(ty).size > 0
     }
 
     /// Whether nothing between two arguments can make the same path lead to something else.
@@ -280,7 +285,9 @@ impl Checker<'_> {
     /// The memory that a pointer, a slice or a text leads to.
     fn behind(&self, pointer: ExprId) -> Option<Path> {
         match self.body.exprs[pointer].kind {
-            ExprKind::AddressOf(place) => self.place(place),
+            ExprKind::AddressOf(place) => {
+                self.place(place).filter(|_| self.has_memory(self.known.exprs[place]))
+            }
             ExprKind::Slice { base, from: None, to: None } => self.values(base),
             ExprKind::Cast { value, .. } => match (self.type_of(value), self.type_of(pointer)) {
                 (Type::Pointer { to: from, .. }, Type::Pointer { to, .. })

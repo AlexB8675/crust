@@ -100,28 +100,44 @@ error[E0106]: `restrict` has no meaning for `S`
    |
    = help: write `restrict *self` to get a pointer to the value
 
-error[E0106]: `restrict` has no meaning here
-  --> restrict_misplaced.crust:25:24
+error[E0100]: expected `self`, found `const`
+  --> restrict_misplaced.crust:25:32
    |
-25 |     fn after_the_star(*restrict self) { }
+25 |     fn without_a_star(restrict const self) { }
+   |                                ^^^^^
+   |
+   = help: write `self`, `*self` or `*const self`
+
+error[E0106]: `restrict` has no meaning here
+  --> restrict_misplaced.crust:26:24
+   |
+26 |     fn after_the_star(*restrict self) { }
    |                        ^^^^^^^^
    |
    = help: write it before the `*`, as in `restrict *self`
 
 error[E0106]: `restrict` has no meaning here
-  --> restrict_misplaced.crust:31:9
+  --> restrict_misplaced.crust:32:9
    |
-31 |     let restrict p: *const i32 = &x;
+32 |     let restrict p: *const i32 = &x;
    |         ^^^^^^^^
    |
    = help: it belongs before the name of a parameter, as in `restrict p: *T`
 
 error[E0106]: `restrict` has no meaning here
-  --> restrict_misplaced.crust:32:25
+  --> restrict_misplaced.crust:33:10
    |
-32 |     let q = p as *const restrict u8;
+33 |     let (restrict a, b) = (p, p);
+   |          ^^^^^^^^
+   |
+   = help: it belongs before the name of a parameter, as in `restrict p: *T`
+
+error[E0106]: `restrict` has no meaning here
+  --> restrict_misplaced.crust:34:25
+   |
+34 |     let q = p as *const restrict u8;
    |                         ^^^^^^^^
    |
    = help: it belongs before the name of a parameter, as in `restrict p: *T`
 
-16 errors
+18 errors

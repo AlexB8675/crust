@@ -80,7 +80,6 @@ impl Parser<'_> {
     /// Reads a `let`, or returns `None` when it has neither a name nor another pattern.
     fn let_statement(&mut self) -> Option<Stmt> {
         let start = self.advance().span;
-        self.restrict_before_name();
         let mut pattern = self.pattern("a variable name");
         if matches!(pattern.kind, PatternKind::Error) && self.has_error_here() {
             self.skip_statement();
