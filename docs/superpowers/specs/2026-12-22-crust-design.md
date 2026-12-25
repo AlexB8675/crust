@@ -297,12 +297,11 @@ Details **[proposed]**:
 - It belongs to the parameter and is no part of its type. So it can't be written on variables, fields,
   results or type arguments, and `T` never stands for a type with it. `restrict p: *T` works for every `T`.
   `restrict x: T` is an error where the function is defined, since `T` may not be a pointer.
-- An implementation of a trait's method may leave out a `restrict` that the trait has, but not add one,
-  since callers only see the trait. For the same reason, a function with a `restrict` parameter can't be
-  passed as an `Fn` itself, only called from a closure.
-- Who calls a trait's method doesn't know where a type keeps its data: a list has its elements elsewhere, a
-  buffer may have them inside. So if the trait says `restrict *self`, memory that was obtained from the object
-  must not be passed along, unless nobody modifies it.
+- A trait's methods can't have it. Each implementation chooses for itself. **[decided]** So whoever calls a
+  method through a trait can't see the promise there. Where the implementation is known, which is always so
+  except with `dyn`, the compiler checks the call against it as in 4.4.
+- A function with a `restrict` parameter can't be passed as an `Fn` itself, only called from a closure, since
+  the promise isn't visible in an `Fn` either. Whether that should follow the rule for traits is **[open]**.
 - There are no rules based on types. Reading memory as a different type is allowed, as long as the memory
   is initialized and the value is valid for that type (section 5). This may change, see 4.5.
 
@@ -427,6 +426,9 @@ parameter restrict, which was the rule before.
 
 ### 4.5 Strict aliasing, perhaps later **[open]**
 
+Passes of our own for `restrict` and for this rule come next, before generics. **[decided]** What exactly the
+rule says and which passes there are is still open, and gets a design of its own.
+
 The rule would be: memory has the type that it was last written as, and may only be read as that type.
 Bytes are the exception, in both directions. So a write of one type can't change what is read as another
 one. The more exactly types are told apart, the more this gives:
@@ -474,9 +476,21 @@ floats have `x.to_bits()` and `f64::from_bits(n)`, and everything else can be co
 
 This is the complete list for v1. Anything not listed has defined behaviour. **[proposed]**
 
-LLVM breaks this for some pointers that are made from numbers: if the number was calculated from the address
-of one variable but leads to another one, or if it is equal to the address of a local variable that the
-program compares it with. GCC does the same in C. Whether that goes on the list is **[open]**.
+LLVM breaks this for some pointers that are made from numbers: if something was added to the address of one
+variable and the result leads to another one, or if a program guesses the address of a local variable and
+compares it as a pointer. GCC does the first in C too. What to do about it is **[open]**:
+
+- **Put it on the list.** Rule 2 already forbids this for pointer arithmetic, so it would go for numbers too: an
+  address plus or minus something leads to the same variable. Marks in low bits, rounding up, `^` and numbers that
+  were stored stay allowed. This costs nothing. It covers all wrong results in 2,160 small programs: 34 of 720
+  that reach a variable by a number, and 72 of 1,440 that compare the end of one variable with the next one.
+- **Make it right.** The compiler hides from LLVM where a pointer from a number comes from, with an empty `asm`
+  at the cast. Then none of these programs was wrong. A loop that calculates an address as a number every round
+  is no longer vectorized: 884 ns instead of 96 for the sum of 4,000 `i32`. An arena that rounds up with a cast took
+  597 ns instead of 398 for 1,000 objects. Following links with marks and rounding up once before a loop cost
+  nothing. Hiding only after LLVM's optimizer costs nothing either, but left 66 of the 72 wrong.
+
+Guessing an address would be undefined in both cases. All this was only tested by the author.
 
 1. Breaking the promise of a `restrict` parameter (section 4).
 2. Accessing memory through a pointer that is dangling, out of bounds or misaligned, or freeing it
@@ -689,7 +703,8 @@ works end to end. **[proposed]**
    Every name and source position carries its macro expansion from the start, even though
    expansion does nothing yet.
 2. **Data:** structs, enums, `match`, pointers, arrays, slices, `str`, modules, `panic!`, the
-   aliasing rule, and debug information for Visual Studio.
+   aliasing rule, and debug information for Visual Studio. After it, and before generics, come passes of our
+   own for aliasing (4.5). **[decided]**
 3. **Abstraction:** generics, traits, operators, iterators, `for`, `Option` and `Result`.
 4. **Ownership:** moves, destructors, `take` and `replace`, `?`, `Box`, `List`, `String`.
 5. **Macros and attributes:** expansion, derives, formatted printing.

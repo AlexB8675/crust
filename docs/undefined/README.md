@@ -25,9 +25,10 @@ mistakes with a message.
 Some pointers that are made from numbers go wrong in optimized builds without being on this list, because LLVM gets them
 wrong. C compilers have the same problem.
 
-- The number was calculated from the address of one variable, but it leads to another one:
+- Something was added to the address of one variable, but the result leads to another one:
   `(&a as usize + distance) as *i32`, with the distance to `b`.
-- The number is equal to the address of a local variable, and the program also compares the two.
+- The number is the address of a local variable by chance, because the program guessed it, and the two are compared as
+  pointers.
 
 What is *not* on it, unlike in C: overflowing numbers, shifting too far, loops without an end, converting a large `f64`
 to an `i32`, pointers that lead to the same memory, and reading memory as another type.
