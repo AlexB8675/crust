@@ -436,13 +436,18 @@ way to express it:
 - Random tests only find this if they write neighbouring values as several types and use what they read
   later. 112,000 functions that used one address found nothing. With better tests, 1 in 90 was wrong.
 - Keeping the notes for LLVM only until vectorization still leaves LICM: 4 of 52,800 functions were wrong.
-- A pass of our own on the MIR that uses the rule, so that LLVM needn't know it, was tried and dropped. The
-  trial passed about 20,000 random functions, yet a review found four mistakes in it, two of which silently
-  gave wrong results: none of those functions followed a pointer that was stored in memory. Even repaired, it
-  made only 3 of 24 loops faster and none of five small whole programs. Where LLVM could inline a loop, it
-  made no difference. And `usize` and `u64` would have to be different types, which breaks code that shares
-  memory with C.
-- What remains is a marker where memory changes its type, such as `mem::reuse`. Then LLVM's TBAA is
+- A pass of our own on the MIR could use the rule, so that LLVM needn't know it. **[open]** A trial made 3 of 24
+  loops 5 to 7 times faster. Three others got slower, two of them for unknown reasons. More loops would gain if
+  small functions such as `push` were inlined on the MIR first. Five small whole programs gained nothing. A
+  review found four mistakes in the trial, two of which silently gave wrong results. They are repaired, but
+  nobody except the author has tested that. And `usize` and `u64` would have to be different types, which breaks
+  code that shares memory with C.
+- A pass could also do without a rule: it makes two versions of a loop, and checks once before it whether the
+  object and the elements of its slice overlap. **[open]** Nothing new is undefined then, and it works for bytes
+  and equal types too. Written by hand, scaling 1,000 elements of a list took 50 ns instead of 331, and copying
+  1,000 bytes into a buffer 8 instead of 846. The code gets larger, and it can't work for plain pointers, whose
+  length is unknown. There is no such pass yet, and the times were only measured by the author.
+- The last way is a marker where memory changes its type, such as `mem::reuse`. Then LLVM's TBAA is
   right, but a forgotten marker gives wrong results in arenas and free lists.
 
 To keep this possible, programs shouldn't get used to reading memory through a pointer of another type.
