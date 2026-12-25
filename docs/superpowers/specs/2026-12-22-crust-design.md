@@ -1,7 +1,8 @@
 # Crust: language and compiler design
 
 Status: approved on 2026-12-23. Milestones 1 and 2 of [section 9](#9-building-it) are built: everything here except
-generics, traits, `for`, ownership, macros, attributes, closures and the standard library.
+generics, traits, `for`, ownership, macros, attributes, closures and the standard library. Section 4 was rewritten on
+2026-12-25 and isn't built yet: in the compiler, every pointer parameter is still restrict unless it has an `alias`.
 
 Each choice is marked **[decided]** (made by the language's owner) or **[proposed]** (filled in
 by Claude, open to change). Choices that came up later, in the plans for the milestones, are in
@@ -194,7 +195,7 @@ Details **[proposed]**:
 ### 3.6 Closures **[proposed]**
 
 - One trait, `Fn(A) -> R`, instead of Rust's three. A closure that would move a captured value
-  out of itself is rejected. Calling one takes `*alias self`, so it may change its captures.
+  out of itself is rejected. Calling one takes `*self`, so it may change its captures.
 - `|x| ...` captures by pointer; `move |x| ...` captures by copy or move. Returning or storing a
   non-`move` closure gives a warning, because its captures would dangle.
 
@@ -264,77 +265,179 @@ NaN or infinity never occur.
 
 ### 4.1 The rule **[decided]**
 
-Pointer parameters are restrict by default, and `alias` turns that off.
+Pointers may overlap in any way, and memory may be read through any of them. A function can ask for
+more with `restrict`:
 
-> If memory that a pointer parameter points to is modified while the function runs, it may only be
-> accessed through that parameter. This does not apply when the parameter is marked `alias`, or to
-> accesses through another parameter marked `alias`. Breaking this rule is undefined behaviour.
+> If a function accesses memory through a `restrict` parameter, and that memory is modified while the
+> function runs, then every access to it in that time must be through that parameter. Breaking this
+> promise is undefined behaviour.
+
+So a forgotten `restrict` costs speed, but never gives a wrong result.
 
 Details **[proposed]**:
 
-- "Points to" means the object itself, and elements reached from the parameter by arithmetic or
-  indexing. It does not extend through pointers stored inside the object: `self` covers a list's
-  pointer and length, not its elements.
+- It is written where `const` is: `*restrict T`, `*const restrict T`, `*restrict [T]`, `*restrict self`,
+  and in front of `str` and an `Option` of a pointer. Declarations of C functions can have it too.
+- "Through that parameter" means the object itself, and elements reached from the parameter by arithmetic
+  or indexing. It does not extend through pointers stored inside the object: `*restrict self` covers a
+  list's pointer and length, not its elements.
+- Only memory that is really accessed counts. Two halves of an array can be two `restrict` slices.
 - What counts is the pointer that the arithmetic starts from: `q + (p - q)` is reached from `q`, even
-  though it has the address of `p`. A pointer made from a number is reached from every pointer that
-  the number was made from.
-- "While a function runs" includes everything it calls.
-- It applies to parameters of type `*T`, `*const T`, slices, `str`, an `Option` of these, and
-  pointer receivers. `*const` is no exemption: it means "I won't write through this", not "nobody
-  will write to this".
-- It does not apply to local variables, struct fields or return values. Storing two pointers to
-  the same object is always fine.
-- Marking either parameter of an overlapping pair is enough. If the other access is not through a
-  parameter (a stored pointer, a global, a callback), mark the parameter itself.
-- `alias` is written only on parameters and does not create a different type: `*alias T` and `*T`
-  convert freely. An implementation may add `alias` to a trait's method.
-- `alias struct Node { ... }` marks every pointer to that type. It suits graph and list nodes,
-  locks and atomics. A type that contains such a type by value is treated the same way.
-- `*dyn Trait` parameters are always `alias`, since the real type is unknown.
-- `Drop::drop` takes `*alias self`, because freeing a child may touch its parent.
-- Pointers in `extern` declarations are `alias`, since C promises nothing.
-- A closure's parameters, and its hidden pointer to its captures, are `alias`. Closures often
-  receive pointers to variables they also captured, and inlining usually recovers the speed.
-- There are no type-based rules. Reading memory as a different type is allowed, as long as the
-  memory is initialized and the value is valid for that type (section 5).
+  though it has the address of `p`. A pointer made from a number is reached from every pointer that the
+  number was made from, so pointers with a tag in their low bits work.
+- "While the function runs" includes everything it calls. Freeing memory counts as modifying it. Memory
+  that nobody modifies can always be shared.
+- `*const` is no exemption: it means "I won't write through this", not "nobody will write to this".
+- It is written only on parameters, not on variables, fields or results. It does not create a different
+  type: `*restrict T` and `*T` convert freely.
+- An implementation of a trait's method may leave out a `restrict` that the trait has, but not add one,
+  since callers only see the trait. For the same reason, a function with a `restrict` parameter can't be
+  passed as an `Fn` itself, only called from a closure.
+- There are no rules based on types. Reading memory as a different type is allowed, as long as the memory
+  is initialized and the value is valid for that type (section 5). This may change, see 4.5.
 
-### 4.2 Where overlap really happens
+### 4.2 When to write it
 
-Measured as C equivalents under Clang 23.1.7 at `-O3`; every case was correct at `-O0`.
+A loop gets slow when it writes to memory and then has to read the same things again in every round,
+because the write could have changed them: the pointer and the length of a list, the size of a matrix, an
+input. `restrict` belongs on the parameter through which those are read.
 
-| Pattern | Without `alias` | Mark |
-|---|---|---|
-| `button.fire()`, where the callback changes the button | Wrong result | `*alias self` |
-| `connect(n, n)`: the same object twice | Wrong result | either parameter |
-| `canvas.grow_all(canvas.selected)`: a pointer into the object's own data | Wrong result | `by: *alias Circle` |
-| A pointer to a global, while using that global | Wrong result | the parameter |
-| Copying forward within one array | Wrong result | either parameter |
-| Summing into an element of the same array | Wrong result | either parameter |
-| `swap(x, x)`, `add(v, v, w)` | Correct in practice, still undefined | either parameter |
-| Reading the same data twice, as in `dot(w, w)` | Always allowed | nothing |
+**Useful:**
 
-Not measured, but follows from the rule: `list.retain(f)` where `f` uses the same list. Library
-functions that take a closure document this. `push_str` and `extend` accept the list's own contents,
-because growing would otherwise free what they are reading.
+```
+// Each byte could change `self.used` and `self.bytes`. With `restrict`, the loop becomes a `memcpy`:
+// 12 ns instead of 846 for 1,000 bytes.
+fn put_all(*restrict self, text: *const [u8]) {
+    let mut i = 0;
+    while i < text.len() { self.bytes[self.used] = text[i]; self.used += 1; i += 1; }
+}
 
-The test to apply to each pointer: can the memory it points to be written some other way while
-this function runs, through another parameter, a stored pointer, a global, a callback or another
-thread?
+// Each element could change `self.used` and `self.items`. 6 times faster.
+fn scale(*restrict self, by: f64) {
+    let mut i = 0;
+    while i < self.used { self.items[i] *= by; i += 1; }
+}
 
-### 4.3 Safeguards **[proposed]**
+// Each element of `out` could change `a` and `b`. 4 times faster.
+fn multiply(out: *restrict Mat4, a: *const Mat4, b: *const Mat4) { ... }
+```
 
-1. Error: the same variable passed twice to parameters where one is written.
-2. Warning: an argument reached through another argument, as in
-   `canvas.grow_all(canvas.selected)`.
-3. `--assume-alias` builds the program with the rule switched off. If a release-only bug
-   disappears with it, the cause is a missing `alias`.
-4. After v1: a checked build that stops when the rule is broken.
+If several structs are read again, each of them needs it. For matrices that store their size and a
+pointer to their elements, it takes a `restrict` on `out`, `a` and `b`. One or two gain little.
+
+**Useless.** The compiler makes the same code with and without it:
+
+```
+// Only reads, and calls nothing. If it called an unknown function in every round, `restrict` would help,
+// since that function could change the list.
+fn total(*const restrict self) -> f64 { ... }
+
+// The only memory in this function. The pointer and the length of a slice are values of their own, which
+// no write to the elements can change.
+fn scale(values: *restrict [f64], by: f64) { ... }
+
+// `self` is read once, before the loop.
+fn scale(*restrict self, by: f64) {
+    let items = &self.items[0..self.used];
+    let mut i = 0;
+    while i < items.len() { items[i] *= by; i += 1; }
+}
+
+// Nothing is read after the write.
+fn move_to(point: *restrict Point, other: *const Point) { point.x = other.x; }
+
+// `out` has one already, and `a` and `b` are only read, so it doesn't matter whether they overlap.
+fn multiply(out: *restrict Mat4, a: *const restrict Mat4, b: *const restrict Mat4) { ... }
+```
+
+**Hardly useful:** a simple loop from one long slice into another. LLVM compares the addresses once before
+the loop and then works on several values at once anyway. `restrict` saves that comparison, up to 1.2 times
+faster. It can matter more for short slices, or if a loop is too complicated for the comparison.
+
+**Wrong:**
+
+```
+fn scale(color: *restrict Color, by: *const i32) {
+    color.red *= *by; color.green *= *by; color.blue *= *by;
+}
+scale(&color, &color.red);       // `by` leads into `color`, which changes
+```
+
+Without `restrict`, this is allowed and uses the new value of `red` for the other two. If one fixed value
+is meant, take it by value: `by: i32`.
+
+Often there is something better than `restrict`. `for x in &list` reads the pointer and the length once,
+and so does a loop over a slice in a local variable, as in the third useless example.
+
+### 4.3 What it gives
+
+Measured with a trial version of the compiler on 2026-12-25, in nanoseconds, in release builds. The
+functions were kept from being inlined:
+
+| Loop | No mark | `restrict` | Local variables instead |
+|---|---|---|---|
+| Scale a list of `f64` | 347 | 53 | 53 |
+| Add to a list of `u64` | 346 | 53 | 53 |
+| Move particles, one list for each coordinate | 1,290 | 247 | 254 |
+| Multiply matrices that store their size | 251,000 | 21,000 to 27,000 | 21,700 |
+| Escape a text into a buffer | 3,760 | 1,350 | |
+| Minimum, maximum and sum into a struct | 493 | 326 | 150 |
+| Multiply 4 x 4 matrices | 13.5 | 3.3 | |
+
+If a function is inlined, LLVM often sees that nothing overlaps, and needs no mark. If it can't see that,
+the `restrict` of the inlined function still helps: all of these loops stayed as fast, except escaping text
+(1,870) and the 4 x 4 matrices (9.2).
+
+Five small whole programs without a mark took between 0.84 and 1.01 times as long as with every pointer
+parameter restrict, which was the rule before.
+
+### 4.4 Safeguards **[proposed]**
+
+1. Error: two arguments that lead to the same variable, as in `scale(&color, &color.red)`, if one of the
+   two parameters is `restrict` and the function can modify the memory through its parameters. Two
+   different fields are fine.
+2. Warning: an argument reached through another argument, as in `canvas.grow_all(canvas.selected)`, if its
+   own parameter is `restrict`. A `*restrict self` alone doesn't cover what the canvas points to.
+3. `--ignore-restrict` builds the program as if there were none. If a mistake disappears with it, one of
+   the promises is wrong. It replaces `--assume-alias`.
+4. After v1: a checked build that stops when a promise is broken, and a report of the loops that read the
+   same values again in every round, since nothing else shows a forgotten `restrict`.
+
+### 4.5 Strict aliasing, perhaps later **[open]**
+
+The rule would be: memory has the type that it was last written as, and may only be read as that type.
+Bytes are the exception, in both directions. Then no write to an `f64` could change a list's length, and
+the lists and particles above would be fast without a mark. It is left out because LLVM 23 has no reliable
+way to express it:
+
+- The rule lets the compiler move a read *up*, ahead of an earlier write of another type. It must not
+  move a read *down* past a later one, because that is how memory gets reused. What LLVM can be told, with
+  TBAA or with scopes for `noalias`, has no direction.
+- So the vectorizers move writes ahead of earlier reads, and so does the step that moves code out of
+  loops (LICM). In this loop, the write lands in front of it, and the first read gets the wrong value if
+  `w` leads to `u[0]`: `while i < 16 { let a = u[i]; *w = 77; s ^= a; i += 1; }`, with a `u: *u64` and a
+  `w: *u32`. Clang 23 does the same with valid C++ under `-fstrict-aliasing`. GCC 13 gets it right.
+- Random tests only find this if they write neighbouring values as several types and use what they read
+  later. 112,000 functions that used one address found nothing. With better tests, 1 in 90 was wrong.
+- Keeping the notes for LLVM only until vectorization still leaves LICM: 4 of 52,800 functions were wrong.
+- What may work: only GVN sees the notes, because it moves nothing but reads, and those only up. It needs
+  a first stage that ignores the notes, and their removal afterwards. All known cases were right, and so
+  were 9,600 random functions, but mistakes as rare as those of LICM need far more. It was as fast as
+  every parameter restrict for lists and particles, and half as fast for matrices that store their size.
+  Types can't help at all where both sides have the same one, as in 4 x 4 matrices, or where bytes are
+  written, so those would still need a `restrict`.
+- The other way is a marker where memory changes its type, such as `mem::reuse`. Then LLVM's TBAA is
+  right, but a forgotten marker gives wrong results in arenas and free lists.
+
+To keep this possible, programs shouldn't get used to reading memory through a pointer of another type.
+It is allowed, but the documentation says that this may change, and there is a better way from the start:
+floats have `x.to_bits()` and `f64::from_bits(n)`, and everything else can be copied as bytes. **[proposed]**
 
 ## 5. Undefined behaviour
 
 This is the complete list for v1. Anything not listed has defined behaviour. **[proposed]**
 
-1. Breaking the aliasing rule in section 4.
+1. Breaking the promise of a `restrict` parameter (section 4).
 2. Accessing memory through a pointer that is dangling, out of bounds or misaligned, or freeing it
    twice. Pointer arithmetic that leaves the array it started in, other than to one past its end.
 3. In a release build, whatever a check of the other builds would find, except overflow and shifts: an
@@ -452,13 +555,15 @@ error[E0302]: `text` was moved and can't be used again
 - Release builds put the whole program, libraries included, into one LLVM module and run the
   `-O3` pipeline over it. This gives LTO by construction. Splitting it up for faster builds comes
   later. **[proposed]**
-- Restrict parameters become LLVM `noalias`. In a function with any `alias` parameter, the
-  compiler uses alias metadata for each pair instead, because `noalias` would also cover the
-  `alias` pointer. LLVM 23 misreads scopes once a function is inlined into a loop, so they are used
-  before that and then removed. Slices, `str` and `dyn` pointers are passed as two separate
-  values. Tested in LLVM IR: with only `by` marked in `grow_all`, the result was correct, the
-  length was read once and the loop still vectorized. **[proposed]**
+- `restrict` parameters become LLVM `noalias`, which promises the same, with two exceptions. If the pointer
+  may get into memory or a number, LLVM isn't told: it can mix up equal numbers that come from different
+  pointers, which gave wrong results in a test. And when LLVM inlines a function, the promise is dropped,
+  because LLVM 23 misreads it in loops. By then, it has mostly been used (4.3). Slices, `str` and `dyn`
+  pointers are passed as two separate values. **[proposed]**
 - `for` loops and slice operations read the pointer and length once. **[proposed]**
+- `List` has `extend`, which makes room and writes the length only once. Appending 1,000 `u64` that way took
+  51 ns, and 440 ns with a `push` for each. Calling `reserve` before the loop isn't enough: each value could
+  still change the list's length, unless the function has a `*restrict` for the list. **[proposed]**
 - Panic paths are marked cold and kept out of line. **[proposed]**
 - Loop counters that provably cannot overflow are marked so for LLVM. **[proposed]**
 - LLVM is told that memory is read-only only when the compiler has proved it, never because of
@@ -468,9 +573,8 @@ error[E0302]: `text` was moved and can't be used again
 - Release builds target `x86-64-v3` (AVX2) by default; `--cpu` selects another. **[proposed]**
 - One global allocator, plus an `Arena` in the standard library. **[proposed]**
 
-Measured on this machine with C equivalents: a `usize` list loop ran about 5 to 6 times faster
-with the overlap rule than without it. These are small loops in cache, so they show what blocks the
-optimizer rather than what whole programs will gain.
+What `restrict` gains is in 4.3. Those are small loops in cache, so they show what blocks the optimizer
+rather than what whole programs will gain.
 
 Bounds checks were measured with Crust itself on 2026-12-25. They cost nothing in a loop that runs to
 the length they check against, because LLVM removes them there. A loop that runs to another number,
@@ -502,7 +606,9 @@ debug build. `--dev` and `--release` select the others.
 - **Error tests:** a source file and the exact errors expected. Every error code has one.
 - **Snapshot tests** for the AST, HIR and MIR printers.
 - **Run tests:** programs with expected output, in every build.
-- **Aliasing tests:** every row of section 4.2, with and without `alias`.
+- **Aliasing tests:** random functions whose pointers overlap in any way, with a `restrict` where the
+  promise holds. The examples of section 4.2: the useful ones become faster code, the useless ones the
+  same code.
 - **Speed tests:** key loops must still vectorize; the benchmark set is compared with C.
 - **Fuzzing:** random input never crashes the lexer or parser.
 
@@ -512,7 +618,7 @@ debug build. `--dev` and `--release` select the others.
 |---|---|---|
 | Cleanup | `defer`: nothing hidden, but manual frees. Automatic destructors: less to forget, but moves must be tracked. | Destructors **[decided]** |
 | Generics | Bounds checked at the definition: errors found early. Checked per use: less to write, but errors come late. | Required bounds **[decided]** |
-| Aliasing | No rule: about 5 to 6 times slower on list loops. Mixed rule based on types: as fast in tests, fails in fewer cases, but needs two undefined-behaviour rules. Restrict by default with `alias`: one rule, fails silently if `alias` is forgotten. | Restrict by default **[decided]** |
+| Aliasing | Only `restrict`: a forgotten one costs speed but is never wrong, and list loops by index are about 6 times slower without it. Restrict by default, turned off with `alias`: fast without a mark, but a forgotten `alias` silently gives wrong results in ordinary code, such as callbacks. That was the first choice, until milestone 2. Types for reads: as fast for lists, and ordinary code works without a mark, but LLVM has no reliable way to express it. Types as in C: LLVM supports it, but reusing memory needs a marker. | Only `restrict` **[decided]**, types perhaps later (4.5) |
 | Checks while a program runs | In every build: a mistake always ends the program, but some loops are 4 to 10 times slower. In every build, with a switch: fast for those who ask for it. Not in release builds: those are always fast, but a mistake is undefined there, so a `dev` build has both speed and checks. | Not in release builds, and a `dev` build **[decided]** |
 | Compiler structure | Syntax tree straight to LLVM: least code, but destructors and moves become fragile. Stages with HIR and MIR: more code, each part inspectable. On-demand stages for incremental builds: best for editors, costly up front. | Stages with HIR and MIR **[decided]** |
 
