@@ -310,6 +310,8 @@ impl<'a> Machine<'a> {
                     self.cells[vars[*counter]] = Some(Value::Int(round));
                     self.block(body, vars, limit)?;
                 }
+                // What comes after the loop can use the counter too.
+                self.cells[vars[*counter]] = Some(Value::Int(*count));
             }
             Stmt::Match(value, var, body) => match self.value(value, Ty::Maybe, vars)? {
                 Value::Null => {}
