@@ -286,6 +286,43 @@ impl Drop for Running {
 const ENDLESS: &str = "fn main() { while true { } }";
 const CHANGED: &str = "fn main() -> i32 { let changed = 5; changed }";
 
+/// Opens a file as most debuggers do: others may only read it.
+fn in_debugger(path: &Path) -> fs::File {
+    const SHARE_READ: u32 = 1;
+    fs::OpenOptions::new().read(true).share_mode(SHARE_READ).open(path).unwrap()
+}
+
+/// Then no other build is the reason.
+#[test]
+fn a_place_that_cant_be_locked() {
+    let (folder, source, program) = endless("debugging_no_lock");
+    fs::create_dir(folder.join("endless.pdb.crust-lock")).unwrap();
+    let output = build_there(&source, &program, false);
+    assert_eq!(output.status.code(), Some(2));
+    let message = text(&output.stderr);
+    assert!(message.contains("can't replace") && !message.contains("another build"), "{message}");
+}
+
+/// A build that was stopped when it had replaced both files, before it removed the old `.pdb`.
+#[test]
+fn after_a_build_that_was_almost_done() {
+    let (folder, source, program) = endless("debugging_almost_done");
+    let old = files(&program);
+    fs::write(folder.join("endless.pdb.crust-old"), "from another program").unwrap();
+    // The next one fails, and must not take that file for the right one.
+    let busy = in_debugger(&program.with_extension("pdb"));
+    let output = build_there(&source, &program, false);
+    assert_eq!(output.status.code(), Some(2));
+    let message = text(&output.stderr);
+    assert!(!message.contains("doesn't fit"), "{message}");
+    assert_eq!(names(&folder), ["endless.crust", "endless.exe", "endless.pdb"]);
+    drop(busy);
+    let running = Running::start(&program);
+    assert_eq!(build_there(&source, &program, false).status.code(), Some(2));
+    assert!(files(&program) == old);
+    drop(running);
+}
+
 /// Makes a folder with `endless.crust`, `endless.exe` and its `.pdb`.
 fn endless(test: &str) -> (PathBuf, PathBuf, PathBuf) {
     let folder = folder(test);
@@ -372,10 +409,6 @@ fn after_a_build_that_was_stopped() {
 
 #[test]
 fn a_pdb_in_use() {
-    let message = build_again("debugging_in_use", |program| {
-        // Others may only read it, as with most debuggers.
-        const SHARE_READ: u32 = 1;
-        fs::OpenOptions::new().read(true).share_mode(SHARE_READ).open(program.with_extension("pdb")).unwrap()
-    });
+    let message = build_again("debugging_in_use", |program| in_debugger(&program.with_extension("pdb")));
     assert_contains(&message, &["endless.pdb`, a debugger may still be using it"]);
 }

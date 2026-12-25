@@ -38,6 +38,8 @@ struct Step {
 #[derive(Clone, Copy)]
 struct Import {
     is_pub: bool,
+    /// What the module calls it.
+    given: Symbol,
 }
 
 #[derive(Clone, Copy)]
@@ -70,7 +72,7 @@ impl Imports {
     /// Adds a `use`. Returns the names that it gives, with the steps that lead to them.
     pub fn add(&mut self, module: ModuleId, tree: &UseTree, is_pub: bool) -> Vec<(Ident, StepId)> {
         let mut found = Vec::new();
-        self.add_tree(module, None, tree, Import { is_pub }, &mut found);
+        self.add_tree(module, None, tree, is_pub, &mut found);
         found
     }
 
@@ -79,7 +81,7 @@ impl Imports {
         module: ModuleId,
         mut before: Option<StepId>,
         tree: &UseTree,
-        import: Import,
+        is_pub: bool,
         found: &mut Vec<(Ident, StepId)>,
     ) {
         let (path, given) = match tree {
@@ -90,12 +92,12 @@ impl Imports {
             let step = Step { module, before, name: *name, import: None, state: State::New };
             before = Some(self.steps.push(step));
         }
-        let import_here = given.map(|_| import);
-        let last = Step { module, before, name: path.name, import: import_here, state: State::New };
+        let import = given.map(|given| Import { is_pub, given: given.name });
+        let last = Step { module, before, name: path.name, import, state: State::New };
         let last = self.steps.push(last);
         found.extend(given.map(|given| (given, last)));
         if let UseTree::Group { trees, .. } = tree {
-            trees.iter().for_each(|tree| self.add_tree(module, Some(last), tree, import, found));
+            trees.iter().for_each(|tree| self.add_tree(module, Some(last), tree, is_pub, found));
         }
     }
 
@@ -220,7 +222,18 @@ impl Imports {
             return Found::Target(target);
         }
         if !known.tree.can_use(module, owner, entry.is_pub) {
-            out.push(private_entry(known, module, name, entry, target));
+            let mut error = private_entry(known, name, entry, target);
+            if entry.import.is_some()
+                && let Some(path) = known.path_of(module, target)
+            {
+                let given = self.steps[step].import.map(|import| known.names.get(import.given));
+                error.help = Some(match given {
+                    None => format!("write `use {path}::…;`"),
+                    Some(given) if last_name(&path) == given => format!("write `use {path};`"),
+                    Some(given) => format!("write `use {path} as {given};`"),
+                });
+            }
+            out.push(error);
             return Found::Reported;
         }
         self.passed_on(step, target, known, out)
@@ -329,24 +342,21 @@ impl Imports {
     }
 }
 
-/// The error for a name that `module` can't use, because it is private in another one. `entry` is what that one has under
-/// this name, and `target` what it leads to.
-pub(crate) fn private_entry(
-    known: &Definitions,
-    module: ModuleId,
-    name: Ident,
-    entry: &Entry,
-    target: Target,
-) -> Diagnostic {
+/// The `c` of a path `a::b::c`.
+pub(crate) fn last_name(path: &str) -> &str {
+    path.rsplit("::").next().unwrap_or(path)
+}
+
+/// The error for a name that is private in another module. `entry` is what that one has under this name, and `target`
+/// what it leads to.
+pub(crate) fn private_entry(known: &Definitions, name: Ident, entry: &Entry, target: Target) -> Diagnostic {
     let shown = known.names.get(name.name);
     if entry.import.is_none() {
         return private(target.what, shown, name.span, entry.name.span);
     }
-    let mut error = Diagnostic::error(Code::E0207, name.span, format!("the name `{shown}` is private"))
+    Diagnostic::error(Code::E0207, name.span, format!("the name `{shown}` is private"))
         .label("can't be used here")
-        .also(entry.name.span, "brought in here without `pub`");
-    error.help = known.path_of(module, target).map(|path| format!("write `use {path};`"));
-    error
+        .also(entry.name.span, "brought in here without `pub`")
 }
 
 /// The modules below `owner` and the items in it that code in `module` can use. Those that a `use` brings in only

@@ -71,7 +71,8 @@ in a module can write a type of another one. `items.rs` collects what each modul
    another `use` waits for that. Every step is followed once and remembers where it led, so this takes time
    proportional to the names in all `use` lines. A step that waits for itself is in a circle (E0208). The steps that
    wait are in a list, not in recursive calls, so a chain can have any length. A `use` that fails defines its name
-   as `Resolution::Error`, so one mistake gives one error. If a name isn't found, but may be in a part of the file
+   as `Resolution::Error`, so one mistake gives one error. If there is also a module with this name, a path can still
+   start there, since the `use` was probably meant for it. If a name isn't found, but may be in a part of the file
    that couldn't be read (`Lost`), nothing is reported either: the syntax error is the mistake.
 3. **Walk each body** with a stack of scopes. A `let` becomes visible after its own value, so
    `let x = x;` reads the earlier `x`. The variables of a pattern are visible in the condition and the value of its

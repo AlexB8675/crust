@@ -536,6 +536,41 @@ fn a_private_name_that_was_brought_in() {
     assert_eq!((code, &text[..], &help[..]), (E0207, "the name `f` is private", ""));
 }
 
+/// The rest of the file must work with the name that the help brings in.
+#[test]
+fn the_help_for_a_private_name_keeps_the_name() {
+    let item = "pub fn f() { } pub enum E { A }";
+    for (main, a, want) in [
+        ("use a::g; fn t() { g(); }", "use b::f as g;", "write `use b::f as g;`"),
+        ("use a::g as h; fn t() { h(); }", "use b::f as g;", "write `use b::f as h;`"),
+        ("use a::g as f; fn t() { f(); }", "use b::f as g;", "write `use b::f;`"),
+        ("use a::{g as h}; fn t() { h(); }", "use b::f as g;", "write `use b::f as h;`"),
+        ("use a::E::A; fn t() { A; }", "use b::E;", "write `use b::E::…;`"),
+        ("use a::F::{A as B}; fn t() { B; }", "use b::E as F;", "write `use b::E::…;`"),
+        ("use a; fn t() { a::g(); }", "use b::f as g;", "add `use b::f;`, and write `f`"),
+        ("use a; fn t() { a::F::A; }", "use b::E as F;", "add `use b::E;`, and write `E::…`"),
+    ] {
+        let (code, _, help) = message(&[("main", main), ("a", a), ("b", item)]);
+        assert_eq!((code, &help[..]), (E0207, want), "{main}");
+    }
+}
+
+#[test]
+fn a_failed_use_with_the_name_of_a_module_is_one_error() {
+    let uses = "fn t() { area(2); let x: area = 1; area { }; } fn u() { area(3); }";
+    for (start, code) in
+        [("use shapes::area;", E0208), ("use shapes::hidden as area;", E0207), ("use missing::area;", E0208)]
+    {
+        let main = format!("{start} {uses}");
+        let shapes = "pub fn aera(x: i32) { } fn hidden() { }";
+        assert_eq!(codes(&[("main", &main), ("shapes", shapes), ("area", "")]), [code], "{start}");
+    }
+    // It was probably meant for the module, so what is wrong with a path from there is another mistake.
+    let main = "use shapes::area; fn t() { area::f(); area::g(); }";
+    let found = codes(&[("main", main), ("shapes", ""), ("area", "pub fn f() { }")]);
+    assert_eq!(found, [E0208, E0200]);
+}
+
 #[test]
 fn a_use_can_bring_in_where_the_program_starts() {
     for (main, name) in [

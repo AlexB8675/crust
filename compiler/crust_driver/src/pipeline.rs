@@ -19,6 +19,7 @@ use crust_typeck::{Layouts, TypeId, Typed, Types};
 use crate::link::{LinkError, Parts, link};
 use crate::project::Project;
 use crate::replace::replace;
+use crate::temporary::TemporaryFolder;
 
 /// How many errors and warnings are printed. Nobody reads more at once, and a broken file can have thousands.
 const MOST_MESSAGES: usize = 100;
@@ -139,6 +140,9 @@ pub fn check(session: &mut Session, project: &Project, profile: Profile) -> Opti
     let hir = lower(session, project);
     let Session { names, diagnostics, unused, .. } = session;
     let typed = crust_typeck::check(&hir, names, diagnostics);
+    if !project.is_library {
+        check_main(&hir, &typed, diagnostics);
+    }
     if diagnostics.has_errors() {
         return None;
     }
@@ -212,7 +216,7 @@ pub fn build(
     let checked = check(session, project, request.profile).ok_or(BuildError::Program)?;
     let temporary =
         TemporaryFolder::new().map_err(|error| tool(format!("can't make a temporary folder: {error}")))?;
-    let [object, rules] = ["program.obj", "program.natvis"].map(|name| temporary.0.join(name));
+    let [object, rules] = ["program.obj", "program.natvis"].map(|name| temporary.path.join(name));
     generate(session, project, &checked, request, |input, options| {
         fs::write(&rules, visualizers(input)).map_err(tool)?;
         emit_object(input, &Options { debug_info: true, ..options }, &object).map_err(tool)
@@ -228,7 +232,7 @@ pub fn build(
         libraries: &project.linked,
         functions: functions.collect(),
     };
-    match link(&parts, &temporary.0, output.file_name().unwrap_or_default()) {
+    match link(&parts, &temporary.path, output.file_name().unwrap_or_default()) {
         Ok(program) => replace(&program, &output).map(|()| output).map_err(tool),
         Err(LinkError::Program(errors)) => {
             errors.into_iter().for_each(|error| session.diagnostics.push(error));
@@ -268,22 +272,25 @@ fn generate<T>(
     emit(&input, Options { profile, cpu: request.cpu.clone(), assume_alias, debug_info: false })
 }
 
-/// Only programs need a `main`, so this isn't part of `check`.
+/// Finds where the program starts. `crust check` doesn't, so that it works with a file that isn't finished.
 fn find_main(checked: &Checked, file: FileId, out: &mut Diagnostics) -> Option<FnId> {
-    let Some(main) = checked.program.main else {
+    if checked.program.main.is_none() {
         let start = Span::new(file, 0, 0);
         let error = Diagnostic::error(Code::E0205, start, "this program has no `main` function");
         out.push(error.help("add `fn main() { }`, where the program starts"));
-        return None;
-    };
-    let function = &checked.program.fns[main];
-    let returns = function.signature.ret;
-    if function.signature.params.is_empty() && matches!(returns, TypeId::UNIT | TypeId::I32) {
-        return Some(main);
     }
-    let error = Diagnostic::error(Code::E0206, function.name.span, "`main` has the wrong signature");
-    out.push(error.help("write `fn main()` or `fn main() -> i32`"));
-    None
+    checked.program.main
+}
+
+/// Checks the signature of the function where the program starts.
+fn check_main(hir: &crust_hir::Program, typed: &Typed, out: &mut Diagnostics) {
+    let Some(main) = hir.main else { return };
+    let (function, returns) = (&hir.fns[main], typed.signatures[main].ret);
+    let is_right = function.params.is_empty() && matches!(returns, TypeId::UNIT | TypeId::I32);
+    if !is_right && !function.is_broken && returns != TypeId::ERROR {
+        let error = Diagnostic::error(Code::E0206, function.name.span, "`main` has the wrong signature");
+        out.push(error.help("write `fn main()` or `fn main() -> i32`"));
+    }
 }
 
 /// The most bytes that the global variables and constants of a program can have together. Windows only loads programs
@@ -305,12 +312,15 @@ fn check_size(checked: &Checked, globals: &[GlobalId], out: &mut Diagnostics) ->
     None
 }
 
-/// Whether a file starts as every `.pdb` does.
-fn is_debug_info(path: &Path) -> io::Result<bool> {
-    const START: &[u8] = b"Microsoft C/C++ MSF 7.00\r\n";
+/// How every program and every `.pdb` starts.
+const START_OF_PROGRAM: &[u8] = b"MZ";
+const START_OF_INFO: &[u8] = b"Microsoft C/C++ MSF 7.00\r\n";
+
+/// Whether a file can be replaced without losing anything, because it is empty or starts like this.
+fn starts_with(path: &Path, expected: &[u8]) -> io::Result<bool> {
     let mut start = Vec::new();
-    fs::File::open(path)?.take(START.len() as u64).read_to_end(&mut start)?;
-    Ok(start == START)
+    fs::File::open(path)?.take(expected.len() as u64).read_to_end(&mut start)?;
+    Ok(start.is_empty() || start == expected)
 }
 
 /// Decides where the program goes, and makes the folder for it.
@@ -344,7 +354,9 @@ fn output_path(
             "can't call the program `{shown}`, since its debug information gets that name"
         )));
     }
-    for (file, what) in [(&output, "program"), (&info, "debug information")] {
+    for (file, what, start) in
+        [(&output, "program", START_OF_PROGRAM), (&info, "debug information", START_OF_INFO)]
+    {
         let Ok(found) = fs::canonicalize(file) else { continue };
         let is_found = |path: &Path| fs::canonicalize(path).is_ok_and(|path| path == found);
         let shown = display_path(file);
@@ -360,10 +372,9 @@ fn output_path(
         if files.any(|path| is_found(path) || is_found(&path.with_extension("pdb"))) {
             return Err(tool(format!("`{shown}` would replace a library that the program needs")));
         }
-        if *file == info && !is_debug_info(&found).unwrap_or(true) {
-            return Err(tool(format!(
-                "the debug information would replace `{shown}`, which isn't debug information"
-            )));
+        // If it can't be read, replacing it will say why.
+        if !starts_with(&found, start).unwrap_or(true) {
+            return Err(tool(format!("the {what} would replace `{shown}`, which is something else")));
         }
     }
     if let Some(folder) = output.parent() {
@@ -371,29 +382,4 @@ fn output_path(
             .map_err(|error| tool(format!("can't make the folder `{}`: {error}", display_path(folder))))?;
     }
     Ok(output)
-}
-
-/// A folder that is removed again when this value goes away.
-struct TemporaryFolder(PathBuf);
-
-impl TemporaryFolder {
-    fn new() -> io::Result<Self> {
-        let mut number = 0;
-        loop {
-            let folder = std::env::temp_dir().join(format!("crust-{}-{number}", std::process::id()));
-            match fs::create_dir(&folder) {
-                Ok(()) => return Ok(Self(folder)),
-                // Left over from an earlier process with the same number.
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => number += 1,
-                Err(error) => return Err(error),
-            }
-        }
-    }
-}
-
-impl Drop for TemporaryFolder {
-    fn drop(&mut self) {
-        // Nothing depends on this, and the system cleans up its temporary folder too.
-        let _ = fs::remove_dir_all(&self.0);
-    }
 }

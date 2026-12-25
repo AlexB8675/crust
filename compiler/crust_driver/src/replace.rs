@@ -1,12 +1,13 @@
 //! Puts a finished program and its `.pdb` in their places.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io;
-use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crust_source::display_path;
+
+use crate::temporary::{self, SHARING_VIOLATION};
 
 /// Replaces an old program and its `.pdb` by new ones. If that fails, the old ones stay, and still belong to each other.
 /// Somebody who starts the program meanwhile gets a whole one.
@@ -15,12 +16,18 @@ use crust_source::display_path;
 /// `NAME.pdb.crust-old`. A build that is stopped in between leaves them there, and the next one undoes what it did.
 pub fn replace(new: &Path, output: &Path) -> Result<(), String> {
     let [info, made_info] = [output, new].map(|program| program.with_extension("pdb"));
-    let _lock = lock(&beside(&info, "lock")).map_err(failed(output, ", another build may be writing it"))?;
+    let _lock = wait_for_lock(&beside(&info, "lock")).map_err(|error| {
+        let is_busy = error.raw_os_error() == Some(SHARING_VIOLATION);
+        failed(output, if is_busy { ", another build is still writing it" } else { "" })(error)
+    })?;
     let [new_output, new_info, old_info] =
         [(output, "new"), (&info, "new"), (&info, "old")].map(|(path, state)| beside(path, state));
-    // The program is the last to get its place. So here, a build was stopped before that.
-    if new_output.exists() && old_info.exists() {
-        fs::rename(&old_info, &info).map_err(failed(&info, IN_USE))?;
+    if old_info.exists() {
+        // A build was stopped. The program is the last to get its place, so if it is still waiting, the old `.pdb` is
+        // the right one. Otherwise that build was done, and nothing may take this file for the right one later.
+        let result =
+            if new_output.exists() { fs::rename(&old_info, &info) } else { fs::remove_file(&old_info) };
+        result.map_err(failed(&info, IN_USE))?;
     }
     let swap = || {
         // Moving a file from another folder isn't enough. It would keep the rights of that folder, and it can't leave
@@ -69,18 +76,13 @@ fn beside(path: &Path, state: &str) -> PathBuf {
     beside.into()
 }
 
-/// Waits until no other build is replacing the same files. The lock lasts as long as the file is open. Windows deletes
-/// it then, also when this program is stopped.
-fn lock(path: &Path) -> io::Result<File> {
-    const DELETE_ON_CLOSE: u32 = 0x0400_0000;
+/// Waits until no other build is replacing the same files. The lock lasts as long as the file is open.
+fn wait_for_lock(path: &Path) -> io::Result<File> {
     const ACCESS_DENIED: i32 = 5;
-    const SHARING_VIOLATION: i32 = 32;
-    let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(false).share_mode(0).custom_flags(DELETE_ON_CLOSE);
     let start = Instant::now();
     let mut denied = 0;
     loop {
-        let error = match options.open(path) {
+        let error = match temporary::lock(path) {
             Ok(file) => return Ok(file),
             Err(error) => error,
         };

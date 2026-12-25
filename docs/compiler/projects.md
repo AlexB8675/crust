@@ -104,12 +104,19 @@ At the end, `link.rs` starts the linker and explains its errors.
   copies both beside their places, sets the old `.pdb` aside, and then renames the new `.pdb` and the new program. If
   the last step fails, because the program is still running, it takes the first ones back. A lock file lets builds of
   the same program do this one after another. Windows deletes that file even if the build is stopped. The other files
-  have fixed names, so if a build was stopped in between, the next one finds them and takes the steps back.
-- **A `.pdb`** is only replaced if it is one: `-o notes.exe` doesn't overwrite a `notes.pdb` with something else in it.
+  have fixed names, so if a build was stopped in between, the next one finds them. If the new program is still waiting
+  there, it takes the steps back, and otherwise it only removes the old `.pdb`.
+- **Only a program replaces a program**, and only a `.pdb` a `.pdb`: `-o notes.txt` doesn't overwrite notes. An empty
+  file can be replaced.
+- **Temporary files** are in a folder of their own for each build, `crust-builds\PROCESS-NUMBER` in the temporary folder
+  of the system. A lock file beside it says that the build is still running. If a build was stopped, the next one removes
+  its folder.
 - **Errors of the linker** are found by their numbers, because the text depends on the language of Visual Studio, and
   its letters on the code page of the system. If they are about a listed library, the error shows the line in the
-  `crust.toml` (E0210). If a C function doesn't exist, it shows the declaration (E0212). Everything else is printed as
-  it is.
+  `crust.toml` (E0210). That is also so if the library needs a function from another one that isn't listed. If the
+  program itself uses a C function that doesn't exist, the error shows the declaration (E0212). Everything else is
+  printed as it is. In a language other than English, the name of the missing function is the first word in the line
+  that is one of the declared functions.
 
 ## Example
 

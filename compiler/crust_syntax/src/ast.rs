@@ -72,6 +72,18 @@ impl Item {
             Item::Use(_) | Item::Extern(_) | Item::Impl(_) | Item::Error(_) => None,
         }
     }
+
+    /// Whether other modules can use it, for those that can have a `pub`.
+    pub fn is_pub_mut(&mut self) -> Option<&mut bool> {
+        match self {
+            Item::Use(item) => Some(&mut item.is_pub),
+            Item::Fn(item) => Some(&mut item.is_pub),
+            Item::Struct(item) => Some(&mut item.is_pub),
+            Item::Enum(item) => Some(&mut item.is_pub),
+            Item::Const(item) | Item::Static(item) => Some(&mut item.is_pub),
+            Item::Extern(_) | Item::Impl(_) | Item::Error(_) => None,
+        }
+    }
 }
 
 /// `use a::b;`, or `pub use a::b;` if other modules can use the name too.

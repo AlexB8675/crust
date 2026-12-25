@@ -413,10 +413,8 @@ impl<'a> Collector<'a, '_> {
         } else if let Some(child) = self.known.tree.child(self.module, name)
             && entry.target.resolution != Resolution::Module(child)
         {
-            if entry.import.is_some() && entry.target.is_error() {
-                // A `use` with a mistake was probably meant for the module.
-                entry.target = Target::module(child);
-            } else {
+            // A `use` with a mistake was reported.
+            if entry.import.is_none() || !entry.target.is_error() {
                 let message = format!("the name `{}` is defined twice", self.known.names.get(name));
                 let error = Diagnostic::error(Code::E0201, entry.name.span, message);
                 self.out.push(error.help("there is a module with this name; rename one of them"));

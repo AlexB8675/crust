@@ -1136,3 +1136,64 @@ fn types_can_have_a_path() {
     assert_eq!(codes("fn f(a: b.C) { } fn g() { }"), [E0100]);
     assert_eq!(codes("fn f() -> b::match { }"), [E0100]);
 }
+
+/// Otherwise every module that uses the item would report that it is private.
+#[test]
+fn an_item_with_a_mistake_after_its_pub_is_still_public() {
+    for source in [
+        "pub(crate) fn f() { }",
+        "pub(in a::b) fn f() { }",
+        "pub unsafe fn f() { }",
+        "pub const fn f() { }",
+        "pub fn fn f() { }",
+        "pub pub fn f() { }",
+        "pub extern \"C\" fn f() { }",
+        "pub(crate) struct S { a: i32 }",
+        "pub struct struct S { a: i32 }",
+        "pub(crate) alias struct S { a: i32 }",
+        "pub(crate) enum E { A }",
+        "pub(crate) const N: i32 = 1;",
+        "pub const const N: i32 = 1;",
+        "pub(crate) static mut N: i32 = 1;",
+        "pub(crate) use a::b;",
+        "impl S { pub(crate) fn f() { } }",
+        "impl S { pub const fn f() { } }",
+        "impl S { pub unsafe fn f() { } }",
+        "extern \"C\" { pub(crate) fn f(); }",
+    ] {
+        assert_eq!(codes(source), [E0100], "{source}");
+        // An empty item can be left of what was skipped.
+        let tree = parsed(source).tree;
+        assert!(tree.contains("(pub ") || tree.contains(" pub "), "{source}: {tree}");
+    }
+    // The next item has nothing to do with it.
+    for source in ["pub 5;\nfn f() { }", "pub\n5\nstruct S { a: i32 }"] {
+        let tree = parsed(source).tree;
+        assert!(!tree.contains("pub"), "{source}: {tree}");
+    }
+    assert_eq!(help("pub(crate) fn f() { }"), "write `pub` alone; every module can use the item then");
+    assert_eq!(
+        help("impl S { pub(super) fn f() { } }"),
+        "write `pub` alone; every module can use the item then"
+    );
+}
+
+#[test]
+fn a_mistake_after_the_pub_of_a_field_is_one_error() {
+    for source in [
+        "struct S { pub pub a: i32, b: i32 }",
+        "struct S { pub(crate) a: i32, b: i32 }",
+        "struct S(pub pub i32, i32);",
+        "struct S(pub(crate) i32, i32);",
+    ] {
+        assert_eq!(codes(source), [E0100], "{source}");
+        let Item::Struct(item) = &parsed(source).file.items[0] else { panic!("{source}") };
+        assert_eq!(
+            item.fields.iter().map(|field| field.is_pub).collect::<Vec<_>>(),
+            [true, false],
+            "{source}"
+        );
+    }
+    // This one has a tuple.
+    assert_eq!(codes("struct S(pub (i32, i32), pub (i32), i32);"), []);
+}

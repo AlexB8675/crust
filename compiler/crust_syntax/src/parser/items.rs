@@ -12,6 +12,9 @@ use crate::ast::{
 };
 use crate::token::TokenKind;
 
+/// The help for `pub(crate)` and the like, which other languages have.
+const ONLY_PUB: &str = "write `pub` alone; every module can use the item then";
+
 /// What a function is written in.
 #[derive(Clone, Copy, PartialEq)]
 enum Container {
@@ -23,10 +26,11 @@ enum Container {
 impl Parser<'_> {
     pub(super) fn items(&mut self) -> Vec<Item> {
         let mut items = Vec::new();
+        let mut is_pub = false;
         while !self.at(TokenKind::Eof) {
-            let first = self.position;
+            let (first, errors_before) = (self.position, self.recovery.count);
             let start = self.peek().span;
-            let item = match self.after_pub() {
+            let mut item = match self.after_pub() {
                 TokenKind::Fn => self.function(Container::File).map(Item::Fn),
                 TokenKind::Struct | TokenKind::Alias => self.structure().map(Item::Struct),
                 TokenKind::Enum => self.enumeration().map(Item::Enum),
@@ -35,21 +39,40 @@ impl Parser<'_> {
                 TokenKind::Const | TokenKind::Static => self.global(),
                 TokenKind::Use => Some(self.use_item()),
                 _ => {
-                    self.eat(TokenKind::Pub);
-                    let help = "write `const` for a constant, or `static mut` for a global variable";
-                    let help = self.at(TokenKind::Let).then_some(help);
+                    let has_pub = self.eat(TokenKind::Pub);
+                    let help = match self.peek().kind {
+                        TokenKind::Let => {
+                            Some("write `const` for a constant, or `static mut` for a global variable")
+                        }
+                        TokenKind::LeftParen if has_pub => Some(ONLY_PUB),
+                        _ => None,
+                    };
                     self.unexpected_with_help("an item, such as `fn` or `struct`", help);
                     None
                 }
             };
+            if let Some(visible) = item.as_mut().filter(|_| is_pub).and_then(Item::is_pub_mut) {
+                *visible = true;
+            }
             items.push(item.unwrap_or_else(|| {
                 self.skip_to_item();
                 self.lose(first);
                 Item::Error(self.span_from(start))
             }));
+            is_pub = self.belongs_to_pub(is_pub, first, errors_before);
         }
         self.keep_misplaced(&mut items);
         items
+    }
+
+    /// Whether the next item belongs to a `pub` before it, because only a mistake in the same line is between them, as in
+    /// `pub(crate) fn f()`. If it were private, everything that uses it would be an error.
+    ///
+    /// `first` is where the last item started, and `is_pub` what this function returned for that one.
+    fn belongs_to_pub(&self, is_pub: bool, first: usize, errors_before: usize) -> bool {
+        (is_pub || self.tokens[first].kind == TokenKind::Pub)
+            && self.recovery.count > errors_before
+            && !self.peek().starts_line
     }
 
     /// Adds the constants and `use` lines that were found inside functions, so that nothing complains about unknown
@@ -166,6 +189,11 @@ impl Parser<'_> {
 
     fn extern_block(&mut self) -> Option<ExternBlock> {
         let start = self.peek().span;
+        let next = self.tokens[self.position..].iter().map(|token| token.kind).take(4);
+        if next.take_while(|kind| *kind != TokenKind::LeftBrace).any(|kind| kind == TokenKind::Fn) {
+            // In `pub extern "C" fn f()`, only the missing block is a mistake.
+            self.eat(TokenKind::Pub);
+        }
         if !self.block_keyword(TokenKind::Extern) {
             return None;
         }
@@ -208,11 +236,12 @@ impl Parser<'_> {
         if !self.expect(TokenKind::LeftBrace) {
             return fns;
         }
+        let mut is_pub = false;
         loop {
-            let start = self.position;
+            let (start, errors_before) = (self.position, self.recovery.count);
             match self.peek().kind {
                 TokenKind::Fn | TokenKind::Pub => match self.function(container) {
-                    Some(function) => fns.push(function),
+                    Some(function) => fns.push(FnItem { is_pub: function.is_pub || is_pub, ..function }),
                     None => {
                         self.skip_statement();
                         self.lose(start);
@@ -231,6 +260,7 @@ impl Parser<'_> {
                 }
             }
             debug_assert!(self.position > start, "the parser is stuck at token {start}");
+            is_pub = self.belongs_to_pub(is_pub, start, errors_before);
         }
         self.close(open, "`fn` or `}`");
         fns
@@ -308,7 +338,8 @@ impl Parser<'_> {
         name.map(|name| VariantItem { name, shape, fields })
     }
 
-    /// Reads the `pub` in front of `what`, if there is one. Inside an enum, reports it.
+    /// Reads the `pub` in front of a field, if there is one, and reports what can't follow it. Inside an enum, reports the
+    /// `pub` itself.
     fn is_pub(&mut self, what: &str, in_enum: bool) -> bool {
         if in_enum && self.at(TokenKind::Pub) {
             let help = "a variant and its fields are as public as their enum";
@@ -318,7 +349,20 @@ impl Parser<'_> {
             self.mark_as_reported();
             return true;
         }
-        self.eat(TokenKind::Pub)
+        let is_pub = self.eat(TokenKind::Pub);
+        // The type of `pub (i32, i32)` is a tuple, but nothing can follow that.
+        let is_followed = |partner: usize| starts_type(self.tokens[partner + 1].kind);
+        let help = match self.peek().kind {
+            TokenKind::Pub if is_pub => "one `pub` is enough",
+            TokenKind::LeftParen if is_pub && self.partner(self.position).is_some_and(is_followed) => {
+                ONLY_PUB
+            }
+            _ => return is_pub,
+        };
+        self.unexpected_with_help(what, Some(help));
+        self.skip_token();
+        self.mark_as_reported();
+        true
     }
 
     /// Reads a field, or returns `None` when it has no name, or a keyword as its name.
@@ -340,6 +384,9 @@ impl Parser<'_> {
     fn function(&mut self, container: Container) -> Option<FnItem> {
         let start = self.peek().span;
         let is_pub = self.eat(TokenKind::Pub);
+        if is_pub && self.at(TokenKind::LeftParen) {
+            self.unexpected_with_help("`fn`", Some(ONLY_PUB));
+        }
         if !self.expect(TokenKind::Fn) {
             return None;
         }

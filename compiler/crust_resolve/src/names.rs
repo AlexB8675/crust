@@ -6,7 +6,7 @@ use crust_syntax::ast::{NodeId, Path};
 use crust_syntax::{PrimitiveType, primitive};
 
 use crate::bodies::Resolver;
-use crate::imports::{private_entry, visible_names};
+use crate::imports::{last_name, private_entry, visible_names};
 use crate::items::{Entry, Target};
 use crate::{AdtId, ModuleId, Resolution};
 
@@ -138,7 +138,7 @@ impl<'a> Resolver<'a> {
             let is_last = index == others.len();
             target = match target.resolution {
                 Resolution::Error => return Some(Resolution::Error),
-                Resolution::Module(owner) => self.in_module(owner, *name, wanted),
+                Resolution::Module(owner) => self.in_module(owner, *name, is_last, wanted),
                 Resolution::Adt(adt) if is_last => self.in_type(adt, *name),
                 Resolution::Adt(_) | Resolution::Member(_) => self.no_inner_type(before, *name),
                 _ => {
@@ -176,7 +176,10 @@ impl<'a> Resolver<'a> {
             return self.self_type(name);
         }
         if let Some(entry) = self.entry(name.name) {
-            return entry.target;
+            let is_failed_use = entry.import.is_some() && !entry.is_clash && entry.target.is_error();
+            let child = self.known.tree.child(self.module, name.name).filter(|_| is_failed_use);
+            // It was probably meant for the module.
+            return child.map_or(entry.target, Target::module);
         }
         if self.known.contents[self.module].may_have(name.name) {
             return Target::ERROR;
@@ -215,8 +218,8 @@ impl<'a> Resolver<'a> {
         self.push_unknown_type(error, shown, self.modules().chain(self.types()));
     }
 
-    /// Finds a name in another module.
-    fn in_module(&mut self, owner: ModuleId, name: Ident, wanted: Wanted) -> Target {
+    /// Finds a name in another module. `is_last` says whether the path ends with it.
+    fn in_module(&mut self, owner: ModuleId, name: Ident, is_last: bool, wanted: Wanted) -> Target {
         let known = self.known;
         let contents = &known.contents[owner];
         let child = known.tree.child(owner, name.name);
@@ -226,7 +229,14 @@ impl<'a> Resolver<'a> {
             }
             if child.is_none() {
                 if !entry.target.is_error() && self.reported.insert((Some(owner), name.name)) {
-                    self.out.push(private_entry(known, self.module, name, entry, entry.target));
+                    let mut error = private_entry(known, name, entry, entry.target);
+                    if entry.import.is_some()
+                        && let Some(path) = known.path_of(self.module, entry.target)
+                    {
+                        let (last, rest) = (last_name(&path), if is_last { "" } else { "::…" });
+                        error.help = Some(format!("add `use {path};`, and write `{last}{rest}`"));
+                    }
+                    self.out.push(error);
                 }
                 return Target::ERROR;
             }

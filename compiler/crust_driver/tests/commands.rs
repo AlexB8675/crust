@@ -47,13 +47,27 @@ fn no_main() {
     assert!(!file.with_file_name("build").exists());
 }
 
+/// The folder of a library with this source.
+fn crust_library(test: &str, text: &str) -> PathBuf {
+    let folder = folder(test);
+    fs::create_dir(folder.join("src")).unwrap();
+    fs::write(folder.join("crust.toml"), "name = \"library\"").unwrap();
+    fs::write(folder.join("src/lib.crust"), text).unwrap();
+    folder
+}
+
 #[test]
 fn wrong_main() {
     let file = source("wrong_main", "a.crust", "fn main(a: i32) { }");
-    assert_fails(&["build", path(&file)], 1, &["error[E0206]", "a.crust:1:4"]);
+    assert_fails(&["build", path(&file)], 1, &["error[E0206]", "a.crust:1:4", "1 error"]);
+    assert_fails(&["check", path(&file)], 1, &["error[E0206]", "a.crust:1:4", "1 error"]);
     fs::write(&file, "fn main() -> bool { true }").unwrap();
-    assert_fails(&["build", path(&file)], 1, &["error[E0206]"]);
-    assert_eq!(crust(["check", path(&file)]).status.code(), Some(0));
+    assert_fails(&["check", path(&file)], 1, &["error[E0206]", "1 error"]);
+    // Its type is the only mistake.
+    fs::write(&file, "fn main() -> Bol { }").unwrap();
+    assert_fails(&["check", path(&file)], 1, &["error[E0202]", "1 error"]);
+    let library = crust_library("wrong_main_library", "pub fn main(a: i32) { }");
+    assert_eq!(crust(["check", path(&library)]).status.code(), Some(0));
 }
 
 #[test]
@@ -149,6 +163,72 @@ fn where_a_program_can_go() {
     assert_fails(&["build", path(&file)], 2, &["sum.exe` is a folder"]);
 }
 
+#[test]
+fn a_program_only_replaces_programs() {
+    let file = source("program_targets", "sum.crust", SUM);
+    let beside = |name: &str| file.with_file_name(name);
+    for name in ["notes.txt", "other.crust"] {
+        fs::write(beside(name), "my notes").unwrap();
+        let want = format!("{name}`, which is something else");
+        assert_fails(&["build", path(&file), "-o", path(&beside(name))], 2, &["would replace `", &want]);
+        assert_eq!(fs::read_to_string(beside(name)).unwrap(), "my notes");
+    }
+    // What some tools make first to get a free name.
+    fs::write(beside("empty.tmp"), "").unwrap();
+    for name in ["empty.tmp", "empty.tmp", "sum.bin", "sum.bin"] {
+        let output = crust(["build", path(&file), "-o", path(&beside(name))]);
+        assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    }
+}
+
+/// A build that is stopped can't remove its temporary files, so the next one does it.
+#[test]
+fn temporary_files_dont_stay() {
+    let file = source("temporary_files", "sum.crust", SUM);
+    let temporary = file.with_file_name("temporary");
+    let builds = temporary.join("crust-builds");
+    for name in ["1-0", "1-1", "2-0", "notes"] {
+        fs::create_dir_all(builds.join(name).join("linked")).unwrap();
+        fs::write(builds.join(name).join("program.obj"), "object").unwrap();
+    }
+    let start = |file: &std::path::Path| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_crust"));
+        command.args(["build", path(file)]).env("TMP", &temporary).env("TEMP", &temporary);
+        command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap()
+    };
+    let names = || {
+        let entries = fs::read_dir(&builds).unwrap().map(|entry| entry.unwrap().file_name());
+        let mut names: Vec<_> = entries.map(|name| name.into_string().unwrap()).collect();
+        names.sort();
+        names
+    };
+    // Another build has this one, as long as the file is open. After a power failure, the file can still be there.
+    let lock =
+        std::os::windows::fs::OpenOptionsExt::share_mode(fs::File::options().write(true).create(true), 0)
+            .open(builds.join("1-1.lock"))
+            .unwrap();
+    fs::write(builds.join("2-0.lock"), "").unwrap();
+    assert_eq!(start(&file).wait().unwrap().code(), Some(0));
+    assert_eq!(names(), ["1-1", "1-1.lock", "notes"]);
+    drop(lock);
+
+    // One that is stopped while it runs. It has enough to do.
+    let many: String =
+        (0..5_000).map(|i| format!("fn f{i}(a: i32) -> i32 {{ a * {i} + f{}(a) }}\n", i / 2)).collect();
+    let long = file.with_file_name("long.crust");
+    fs::write(&long, many + "fn main() -> i32 { f4999(1) }").unwrap();
+    let mut build = start(&long);
+    let its_folder = format!("{}-0", build.id());
+    while !names().contains(&its_folder) && build.try_wait().unwrap().is_none() {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    build.kill().unwrap();
+    build.wait().unwrap();
+    assert_eq!(names(), [&its_folder[..], "notes"]);
+    assert_eq!(start(&file).wait().unwrap().code(), Some(0));
+    assert_eq!(names(), ["notes"]);
+}
+
 /// These variables have options for the linker, which would change what is built.
 #[test]
 fn variables_of_the_linker() {
@@ -198,7 +278,7 @@ fn where_debug_information_can_go() {
     assert_fails(
         &["build", path(&file), "-o", path(&beside("notes.exe"))],
         2,
-        &["would replace `", "notes.pdb`, which isn't debug information"],
+        &["the debug information would replace `", "notes.pdb`, which is something else"],
     );
     assert_eq!(fs::read_to_string(beside("notes.pdb")).unwrap(), "my notes");
     // A source file can have any name.

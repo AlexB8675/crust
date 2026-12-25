@@ -9,6 +9,7 @@ mod manifest;
 mod pipeline;
 mod project;
 mod replace;
+mod temporary;
 
 use std::ffi::OsString;
 use std::io::Write;

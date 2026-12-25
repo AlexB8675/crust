@@ -138,7 +138,9 @@ The goal is one error per mistake.
 5. **Anything else** skips to the next `;`, `}`, `fn`, `struct`, `enum`, `impl`, `pub` or `extern`, or to a `let` that
    starts a line, jumping over whole bracket pairs. A broken arm of a `match` ends where the next one starts.
 6. **A block that ends in a broken statement** has an unknown value, so its type isn't reported as well.
-7. **Habits from other languages**, such as `i++`, `&mut x` or a keyword used as a name, get a suggestion of their
+7. **A `pub` with a mistake after it**, as in `pub(crate) fn f()`, still belongs to the item in the same line. Otherwise
+   every module that uses the item would report that it is private.
+8. **Habits from other languages**, such as `i++`, `&mut x` or a keyword used as a name, get a suggestion of their
    own.
 
 The partners of all brackets are found in one pass, at the first error that needs them, so recovery is

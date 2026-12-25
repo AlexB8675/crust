@@ -106,19 +106,36 @@ fn decode(output: &[u8]) -> String {
 fn explain(details: &str, parts: &Parts) -> Vec<Diagnostic> {
     let mut functions: Vec<&(&str, Span)> = Vec::new();
     let mut libraries: Vec<(&LinkedLibrary, &str)> = Vec::new();
+    // What a library needs from another one, the first name and how many there are.
+    let mut incomplete: Vec<(&LinkedLibrary, Option<&str>, usize)> = Vec::new();
+    let object = parts.object.file_name().unwrap_or_default().display().to_string() + " : ";
     for line in details.lines() {
         let Some(number) = line.split(|c: char| !c.is_ascii_alphanumeric()).find(|word| is_number(word))
         else {
             continue;
         };
         match number {
-            // The first name is that of the missing function, the second one that of a function which uses it.
-            "LNK2001" | "LNK2019" => {
-                let mut words = line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
-                let missing =
-                    words.find_map(|word| parts.functions.iter().find(|(function, _)| *function == word));
+            "LNK2001" | "LNK2019" if line.starts_with(&object) => {
+                let missing = match missing_symbol(line) {
+                    Some(symbol) => parts.functions.iter().find(|(function, _)| *function == symbol),
+                    // In every language, the missing function comes before the one that uses it.
+                    None => {
+                        let text = line.split_once(number).map_or("", |(_, text)| text);
+                        let mut words = text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+                        words.find_map(|word| parts.functions.iter().find(|(function, _)| *function == word))
+                    }
+                };
                 functions
                     .extend(missing.filter(|(name, _)| functions.iter().all(|(known, _)| known != name)));
+            }
+            "LNK2001" | "LNK2019" => {
+                let mut found = parts.libraries.iter().filter(|library| is_from(line, &library.argument));
+                // It could be any of those with the same name.
+                let (Some(library), None) = (found.next(), found.next()) else { continue };
+                match incomplete.iter_mut().find(|(known, ..)| std::ptr::eq(*known, library)) {
+                    Some((_, _, count)) => *count += 1,
+                    None => incomplete.push((library, missing_symbol(line), 1)),
+                }
             }
             // A warning.
             _ if number.starts_with("LNK4") => {}
@@ -129,7 +146,20 @@ fn explain(details: &str, parts: &Parts) -> Vec<Diagnostic> {
         }
     }
     let functions = functions.into_iter().map(|(name, declared)| missing_function(name, *declared));
-    libraries.into_iter().map(|(library, number)| wrong_library(library, number)).chain(functions).collect()
+    let incomplete =
+        incomplete.into_iter().map(|(library, symbol, count)| needs_more(library, symbol, count));
+    let libraries = libraries.into_iter().map(|(library, number)| wrong_library(library, number));
+    libraries.chain(incomplete).chain(functions).collect()
+}
+
+/// The missing symbol in a line such as `a.obj : error LNK2019: unresolved external symbol f referenced in function g`,
+/// if the linker speaks English. Names from C++ are in quotes, with their types.
+fn missing_symbol(line: &str) -> Option<&str> {
+    let (_, name) = line.split_once(": unresolved external symbol ")?;
+    match name.strip_prefix('"') {
+        Some(name) => name.split('"').next(),
+        None => name.split_whitespace().next(),
+    }
 }
 
 /// Whether this is something like `LNK1181`.
@@ -148,6 +178,16 @@ fn is_about(line: &str, library: &OsStr) -> bool {
     let start = line.split(" : ").next().unwrap_or_default();
     let start = start.split_once(".lib(").map_or(start.to_string(), |(path, _)| format!("{path}.lib"));
     start == library || start.ends_with(&format!("\\{library}"))
+}
+
+/// Whether an error of the linker is about code in this library. It only shows the name of the file, and in parentheses
+/// the part of it.
+fn is_from(line: &str, library: &OsStr) -> bool {
+    let name = Path::new(library).file_name().unwrap_or(library);
+    let line = comparable(line);
+    let file = line.split(" : ").next().unwrap_or_default();
+    let name = comparable(&name.display().to_string());
+    file.strip_prefix(&name).is_some_and(|part| part.is_empty() || part.starts_with('('))
 }
 
 /// A text without what the linker can write in another way: upper case, and letters that aren't ASCII.
@@ -182,6 +222,20 @@ fn wrong_library(library: &LinkedLibrary, number: &str) -> Diagnostic {
     }
 }
 
+/// The error for a library that uses `count` functions from one that isn't there. `symbol` is one of them, if it is
+/// known.
+fn needs_more(library: &LinkedLibrary, symbol: Option<&str>, count: usize) -> Diagnostic {
+    let name = library.argument.display();
+    let needed = match symbol {
+        Some(symbol) if count > 1 => format!("`{symbol}` and {} more", count - 1),
+        Some(symbol) => format!("`{symbol}`"),
+        None => "something".into(),
+    };
+    Diagnostic::error(Code::E0210, library.listed, format!("can't link with `{name}`"))
+        .label(format!("it needs {needed}, which no library has"))
+        .help("add the library that has it to `link` too")
+}
+
 fn missing_function(name: &str, declared: Span) -> Diagnostic {
     Diagnostic::error(Code::E0212, declared, format!("the C function `{name}` doesn't exist"))
         .label("no library has it")
@@ -202,7 +256,9 @@ mod tests {
             .zip(names)
             .map(|(index, name)| LinkedLibrary { argument: name.into(), listed: span(index) })
             .collect();
-        let functions = vec![("first", span(10)), ("second", span(11))];
+        // Some have names that are in the linker's own text.
+        let functions = ["first", "second", "obj", "error", "symbol", "external", "function"];
+        let functions = (10..).zip(functions).map(|(index, name)| (name, span(index))).collect();
         let (object, visualizers) = (Path::new("program.obj"), Path::new("program.natvis"));
         let parts = Parts { object, visualizers, is_optimized: false, libraries: &libraries, functions };
         for (line, want) in [
@@ -225,9 +281,24 @@ mod tests {
                 Some(11),
             ),
             ("program.obj : error LNK2001: unresolved external symbol first", Some(10)),
+            ("program.obj : error LNK2001: unresolved external symbol symbol", Some(14)),
             (
-                "user32.lib(a.obj) : error LNK2019: unresolved external symbol other referenced in function b",
+                "program.obj : error LNK2019: unresolved external symbol other referenced in function first",
                 None,
+            ),
+            (
+                "program.obj : error LNK2019: Verweis auf nicht aufgel\u{fffd}stes externes Symbol \"second\" in \
+                 Funktion \"first\".",
+                Some(11),
+            ),
+            // The library is there, but not what it needs.
+            (
+                "user32.lib(a.obj) : error LNK2019: unresolved external symbol other referenced in function first",
+                Some(0),
+            ),
+            (
+                "user32.lib(a.obj) : error LNK2001: unresolved external symbol \"int __cdecl first(int)\" (?first@@YAHH@Z)",
+                Some(0),
             ),
             ("a.exe : fatal error LNK1120: 1 unresolved externals", None),
         ] {

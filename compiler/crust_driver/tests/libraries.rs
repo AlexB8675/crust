@@ -318,9 +318,13 @@ fn projects_behind_links() {
 
 /// Makes a C library that has the function `helper`.
 fn c_library(path: &Path) {
+    c_library_with(path, "int helper(int a) { return a + 1; }");
+}
+
+fn c_library_with(path: &Path, source: &str) {
     let folder = path.parent().unwrap();
     fs::create_dir_all(folder).unwrap();
-    fs::write(folder.join("helper.c"), "int helper(int a) { return a + 1; }").unwrap();
+    fs::write(folder.join("helper.c"), source).unwrap();
     for (tool, args) in [
         ("cl.exe", vec!["/nologo".into(), "/c".into(), "helper.c".into()]),
         ("lib.exe", vec!["/nologo".into(), "helper.obj".into(), format!("/out:{}", path.display())]),
@@ -412,4 +416,44 @@ fn a_file_of_a_project_on_its_own_has_no_modules() {
         errors.contains("error[E0208]") && errors.contains("give the folder with the `crust.toml` instead"),
         "{errors}"
     );
+}
+
+/// The linker only has the names of functions, which can also be words in its messages.
+#[test]
+fn missing_c_functions() {
+    let files =
+        "// crust.toml\nname = \"app\"\nlink = [\"extra/helper.lib\", \"one/obj.lib\"]\n// src/main.crust\n";
+    let project = write_files(&folder("libraries_c_missing"), files);
+    c_library_with(
+        &project.join("extra/helper.lib"),
+        "int dep(void); int more(void); int helper(void) { return dep() + more(); }",
+    );
+    c_library_with(&project.join("one/obj.lib"), "int obj(void) { return 1; }");
+    let build = |main: &str| {
+        fs::write(project.join("src/main.crust"), main).unwrap();
+        let (code, _, errors) = run_in(&project, &["build"]);
+        assert_eq!(code, Some(1), "{errors}");
+        errors
+    };
+    // `obj` exists, and is also in the name of a file that the linker writes.
+    let errors = build("extern \"C\" { fn obj(); fn nothere(); } fn main() { obj(); nothere(); }");
+    assert!(
+        errors.contains("the C function `nothere` doesn't exist") && errors.contains("1 error"),
+        "{errors}"
+    );
+    let errors = build(
+        "extern \"C\" { fn error(); fn symbol(); fn external(); fn nothere(); }
+        fn main() { error(); symbol(); external(); nothere(); }",
+    );
+    for name in ["error", "symbol", "external", "nothere"] {
+        assert!(errors.contains(&format!("the C function `{name}` doesn't exist")), "{errors}");
+    }
+    // The library needs another one.
+    let errors = build("extern \"C\" { fn helper() -> i32; } fn main() -> i32 { helper() }");
+    assert!(
+        errors.contains("error[E0210]: can't link with `") && errors.contains("crust.toml:2:9"),
+        "{errors}"
+    );
+    assert!(errors.contains("it needs `dep` and 1 more, which no library has"), "{errors}");
+    assert!(errors.contains("1 error"), "{errors}");
 }
