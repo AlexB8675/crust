@@ -314,8 +314,12 @@ impl Session {
 
     /// Reserves memory that only this program uses, as long as it runs. What is in it when the program starts must
     /// follow with [`set_global`](Self::set_global).
+    ///
+    /// There is a byte behind it that nobody uses, so that nothing else stands right behind it. If a pointer to that was
+    /// equal to the end of this memory, LLVM would use the end in its place, and take every access for a mistake.
     pub fn new_global(&self, name: &str, ty: Type, align: u64, kind: GlobalKind) -> Value {
         let name = c_string(name);
+        let ty = self.packed_type(&[ty, self.bytes_type(1)]);
         // SAFETY: the type belongs to this session, `align` is a power of two, and LLVM copies the name.
         unsafe {
             let global = LLVMAddGlobal(self.module, ty.0, name.as_ptr());
@@ -333,6 +337,7 @@ impl Session {
 
     /// Sets the content of memory from `new_global`. It must be a constant with the type of that memory.
     pub fn set_global(&self, global: Value, content: Value) {
+        let content = self.packed(&[content, self.zeros(1)]);
         // SAFETY: both values belong to this session.
         unsafe { LLVMSetInitializer(global.0, content.0) };
     }

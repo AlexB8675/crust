@@ -116,6 +116,7 @@ impl Parser<'_> {
         let start = self.peek().span;
         let is_pub = self.eat(TokenKind::Pub);
         let is_static = self.advance().kind == TokenKind::Static;
+        self.restrict_before_name();
         let mut mutable = self.at(TokenKind::Mut);
         if mutable && !is_static {
             let help = "a constant can't change; write `static mut` for a global variable";
@@ -406,6 +407,7 @@ impl Parser<'_> {
         } else {
             Vec::new()
         };
+        self.restrict_after_params();
         let is_extern = container == Container::Extern;
         let ret = self.result(is_extern);
         let signature_is_broken = self.recovery.count > errors_before;

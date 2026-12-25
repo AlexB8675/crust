@@ -470,9 +470,11 @@ floats have `x.to_bits()` and `f64::from_bits(n)`, and everything else can be co
 
 ## 5. Undefined behaviour
 
-This is the complete list for v1. Anything not listed has defined behaviour, except for one known mistake
-of LLVM: a pointer made from a number that is equal to the address of a local variable, if the program
-also compares the two. **[proposed]**
+This is the complete list for v1. Anything not listed has defined behaviour. **[proposed]**
+
+LLVM breaks this for some pointers that are made from numbers: if the number was calculated from the address
+of one variable but leads to another one, or if it is equal to the address of a local variable that the
+program compares it with. GCC does the same in C. Whether that goes on the list is **[open]**.
 
 1. Breaking the promise of a `restrict` parameter (section 4).
 2. Accessing memory through a pointer that is dangling, out of bounds or misaligned, or freeing it
@@ -597,8 +599,8 @@ error[E0302]: `text` was moved and can't be used again
   wrong results in a test. The same goes for a pointer that is compared with one that may come from
   elsewhere: after `if p == &GLOBAL`, LLVM uses one in place of the other, and Clang gets such a program
   wrong too. Two pointers in one struct count as different ones. Without any `restrict`, the same happens
-  to a pointer that is equal to the end of another global variable, so each `static mut` has an unused
-  byte behind it. This follows the pointer into the functions that are called. C functions, and
+  to a pointer that is equal to the end of another global variable, constant or text, so each of them has
+  an unused byte behind it. This follows the pointer into the functions that are called. C functions, and
   those called through `dyn` or `Fn`, may do anything with it. Slices, `str` and `dyn` pointers are passed as
   two separate values, and only the pointer to the data is `noalias`. Declarations of C functions get
   nothing. **[proposed]**

@@ -617,8 +617,9 @@ fn text_is_constant() {
     assert_contains(
         &ir(&source, Debug),
         &[
-            "private unnamed_addr constant [3 x i8] c\"\\C3\\A9\\0A\", align 1",
-            "private unnamed_addr constant [3 x i8] c\"hi\\00\", align 1",
+            // Each one has an unused byte behind it.
+            "private unnamed_addr constant <{ [3 x i8], [1 x i8] }> <{ [3 x i8] c\"\\C3\\A9\\0A\", [1 x i8] zeroinitializer }>",
+            "private unnamed_addr constant <{ [3 x i8], [1 x i8] }> <{ [3 x i8] c\"hi\\00\", [1 x i8] zeroinitializer }>",
             "c\"panic at test.crust:3:58: never\\0A\"",
             "call i1 @crust_rt.text_equal(ptr",
         ],
@@ -747,42 +748,57 @@ fn an_address_can_lead_anywhere() {
 fn globals_have_the_right_content() {
     let given = "extern \"C\" { fn use_it(p: *const u8); } struct P { small: u8, large: u32 }
         enum E { No, Yes(u16) } enum Maybe { Empty, There(*const i32) }";
-    for (global, expected) in [
-        ("static X: i32 = 7;", "internal constant i32 7, align 4"),
-        (
-            "static mut X: i32 = -7;",
-            "internal global <{ i32, [1 x i8] }> <{ i32 -7, [1 x i8] zeroinitializer }>, align 4",
-        ),
-        ("static X: f32 = 0.5;", "internal constant float 5.000000e-01, align 4"),
-        ("static X: bool = true;", "internal constant i8 1, align 1"),
-        (
-            "static mut X: [i32; 1000] = [0; 1000];",
-            "internal global <{ [4000 x i8], [1 x i8] }> zeroinitializer, align 4",
-        ),
-        ("static X: [u16; 3] = [1, 2, 258];", r#"internal constant [6 x i8] c"\01\00\02\00\02\01", align 2"#),
-        ("static X: [u8; 7] = [65; 7];", r#"internal constant [7 x i8] c"AAAAAAA", align 1"#),
+    let zeros = "zeroinitializer";
+    for (global, kind, ty, value, align) in [
+        ("static X: i32 = 7;", "internal constant", "i32", "7", 4),
+        ("static mut X: i32 = -7;", "internal global", "i32", "-7", 4),
+        ("static X: f32 = 0.5;", "internal constant", "float", "5.000000e-01", 4),
+        ("static X: bool = true;", "internal constant", "i8", "1", 1),
+        ("static mut X: [i32; 1000] = [0; 1000];", "internal global", "[4000 x i8]", zeros, 4),
+        ("static X: [u16; 3] = [1, 2, 258];", "internal constant", "[6 x i8]", r#"c"\01\00\02\00\02\01""#, 2),
+        ("static X: [u8; 7] = [65; 7];", "internal constant", "[7 x i8]", r#"c"AAAAAAA""#, 1),
         // The larger field comes first.
-        ("static X: P = P { small: 1, large: 2 };", r#"[8 x i8] c"\02\00\00\00\01\00\00\00", align 4"#),
-        ("static X: [E; 2] = [E::Yes(3), E::No];", r#"[8 x i8] c"\01\00\03\00\00\00\00\00", align 2"#),
-        ("static X: (i64, ()) = (1, ());", "internal constant i64 1, align 8"),
-        ("static mut X: () = ();", "internal global <{ [1 x i8], [1 x i8] }> zeroinitializer, align 1"),
-        ("static X: *const i32 = &Y; static Y: i32 = 1;", "internal constant ptr @crust.Y, align 8"),
+        (
+            "static X: P = P { small: 1, large: 2 };",
+            "internal constant",
+            "[8 x i8]",
+            r#"c"\02\00\00\00\01\00\00\00""#,
+            4,
+        ),
+        (
+            "static X: [E; 2] = [E::Yes(3), E::No];",
+            "internal constant",
+            "[8 x i8]",
+            r#"c"\01\00\03\00\00\00\00\00""#,
+            2,
+        ),
+        ("static X: (i64, ()) = (1, ());", "internal constant", "i64", "1", 8),
+        ("static mut X: () = ();", "internal global", "[1 x i8]", zeros, 1),
+        ("static X: *const i32 = &Y; static Y: i32 = 1;", "internal constant", "ptr", "@crust.Y", 8),
         (
             "static X: [*const i32; 2] = [&Y[1]; 2]; static Y: [i32; 2] = [1, 2];",
-            "constant <{ ptr, ptr }> <{ ptr getelementptr (i8, ptr @crust.Y, i64 4), ptr getelementptr \
-             (i8, ptr @crust.Y, i64 4) }>, align 8",
+            "internal constant",
+            "<{ ptr, ptr }>",
+            "<{ ptr getelementptr (i8, ptr @crust.Y, i64 4), ptr getelementptr (i8, ptr @crust.Y, i64 4) }>",
+            8,
         ),
         (
             "static X: *const [i32] = &Y[1..]; static Y: [i32; 3] = [1; 3];",
+            "internal constant",
+            "<{ ptr, [8 x i8] }>",
             r#"<{ ptr getelementptr (i8, ptr @crust.Y, i64 4), [8 x i8] c"\02\00\00\00\00\00\00\00" }>"#,
+            8,
         ),
-        ("static X: Maybe = Maybe::There(&Y); static Y: i32 = 1;", "internal constant ptr @crust.Y, align 8"),
-        ("static X: Maybe = Maybe::Empty;", "internal constant [8 x i8] zeroinitializer, align 8"),
+        ("static X: Maybe = Maybe::There(&Y); static Y: i32 = 1;", "internal constant", "ptr", "@crust.Y", 8),
+        ("static X: Maybe = Maybe::Empty;", "internal constant", "[8 x i8]", zeros, 8),
         (
             "static X: *const X2 = &Y; struct X2(*const *const X2); static Y: X2 = X2(&X);",
-            "constant ptr @crust.Y",
+            "internal constant",
+            "ptr",
+            "@crust.Y",
+            8,
         ),
-        ("const X: [u8; 3] = [1, 2, 3];", r#"private unnamed_addr constant [3 x i8] c"\01\02\03", align 1"#),
+        ("const X: [u8; 3] = [1, 2, 3];", "private unnamed_addr constant", "[3 x i8]", r#"c"\01\02\03""#, 1),
     ] {
         let source =
             format!("{given} {global} fn main() {{ let i = 0; let p = &X as *const u8; use_it(p); }}");
@@ -791,7 +807,14 @@ fn globals_have_the_right_content() {
         let source = source.replace("let p = &X[i]; use_it(p);", "use_it(&X[i]);");
         let found = globals(&source);
         let line = found.iter().find(|line| line.starts_with("@crust.X = "));
-        assert!(line.is_some_and(|line| line.contains(expected)), "{global}: {found:#?}");
+        // Each one has an unused byte behind it.
+        let content = if value == zeros {
+            zeros.to_string()
+        } else {
+            format!("<{{ {ty} {value}, [1 x i8] zeroinitializer }}>")
+        };
+        let expected = format!("@crust.X = {kind} <{{ {ty}, [1 x i8] }}> {content}, align {align}");
+        assert!(line.is_some_and(|line| line.starts_with(&expected)), "{expected}: {found:#?}");
     }
 }
 
@@ -807,8 +830,10 @@ fn texts_in_globals_are_constants() {
     };
     let (first, second) = (text("c\"abc\""), text("c\"de\\00\""));
     let parts = [
-        format!(r#"@crust.A = internal constant <{{ ptr, [8 x i8] }}> <{{ ptr {first}, [8 x i8] c"\03\00"#),
-        format!("@crust.B = internal constant ptr {second}, align 8"),
+        format!(
+            r#"<{{ ptr {first}, [8 x i8] c"\03\00\00\00\00\00\00\00" }}>, [1 x i8] zeroinitializer }}>, align 8"#
+        ),
+        format!("<{{ ptr {second}, [1 x i8] zeroinitializer }}>, align 8"),
     ];
     assert_contains(&ir, &parts.each_ref().map(String::as_str));
 }
@@ -817,7 +842,8 @@ fn texts_in_globals_are_constants() {
 fn unused_globals_are_left_out() {
     let source = "static A: i32 = 1; static mut B: i32 = 2; const C: [i32; 2] = [1, 2]; const N: i32 = 4;
         fn unused() -> i32 { B } fn main() -> i32 { A + N }";
-    assert_eq!(globals(source), ["@crust.A = internal constant i32 1, align 4"]);
+    let found = globals(source);
+    assert!(found.len() == 1 && found[0].starts_with("@crust.A = "), "{found:#?}");
 }
 
 #[test]

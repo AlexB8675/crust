@@ -62,7 +62,7 @@ impl Parser<'_> {
 
     /// Reads a pattern without alternatives, unless they are in parentheses.
     fn single_pattern(&mut self, what: &str) -> Pattern {
-        self.restrict_before_name();
+        self.restrict_before(starts_pattern);
         let token = self.peek();
         let kind = match token.kind {
             TokenKind::Underscore => {

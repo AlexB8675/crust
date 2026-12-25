@@ -282,12 +282,15 @@ impl Checker<'_> {
         }
     }
 
-    /// The memory that a pointer, a slice or a text leads to.
+    /// The memory that a pointer, a slice or a text leads to. `None` if there surely is none.
     fn behind(&self, pointer: ExprId) -> Option<Path> {
+        // A pointer to an array may become a slice here.
+        let ty = *self.known.array_pointers.get(&pointer).unwrap_or(&self.known.exprs[pointer]);
+        if matches!(self.typed.types.get(ty), Type::Pointer { to, .. } if !self.has_memory(to)) {
+            return None;
+        }
         match self.body.exprs[pointer].kind {
-            ExprKind::AddressOf(place) => {
-                self.place(place).filter(|_| self.has_memory(self.known.exprs[place]))
-            }
+            ExprKind::AddressOf(place) => self.place(place),
             ExprKind::Slice { base, from: None, to: None } => self.values(base),
             ExprKind::Cast { value, .. } => match (self.type_of(value), self.type_of(pointer)) {
                 (Type::Pointer { to: from, .. }, Type::Pointer { to, .. })
@@ -305,7 +308,7 @@ impl Checker<'_> {
     /// The values that `base[…]` stands for. `None` if `base` is a pointer to a single value.
     fn values(&self, base: ExprId) -> Option<Path> {
         match self.type_of(base) {
-            Type::Array { .. } => self.place(base),
+            Type::Array { .. } => self.place(base).filter(|_| self.has_memory(self.known.exprs[base])),
             Type::Slice { .. } | Type::Str => self.behind(base),
             Type::Pointer { to, .. } if matches!(self.typed.types.get(to), Type::Array { .. }) => {
                 self.behind(base)

@@ -42,9 +42,20 @@ impl Parser<'_> {
     /// The same for one in front of a name that isn't that of a parameter. Without a name after it, it is probably meant
     /// as one itself.
     pub(super) fn restrict_before_name(&mut self) {
-        if matches!(self.tokens.get(self.position + 1), Some(next) if is_name_or_mut(next.kind)) {
+        self.restrict_before(is_name_or_mut);
+    }
+
+    /// Skips and reports a `restrict` without a meaning if something that `starts` accepts comes after it.
+    pub(super) fn restrict_before(&mut self, starts: impl Fn(TokenKind) -> bool) {
+        let next = self.tokens[self.position..].iter().find(|token| token.kind != TokenKind::Restrict);
+        if next.is_some_and(|next| starts(next.kind)) {
             self.skip_restrict(RESTRICT_PLACE);
         }
+    }
+
+    /// Skips and reports a `restrict` behind the parameters. C++ has it there.
+    pub(super) fn restrict_after_params(&mut self) {
+        self.skip_restrict(RESTRICT_PLACE);
     }
 
     /// Reads what can stand between a `*` and `what` it points to. Returns whether that can be changed. `restrict` is the

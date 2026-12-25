@@ -1,7 +1,8 @@
-// stdout: 0
+// stdout: 0 0 0
 // Compares pointers to one variable with the end of another one, which may stand right before it in memory. If they were
-// equal, LLVM would use one in place of the other, and a change through it could get lost. The same goes wrong in C with
-// `clang -O1`. So nothing stands right behind a `static mut`.
+// equal, LLVM would use one in place of the other. A change through it could get lost, and what is read through it could
+// be anything. The same goes wrong in C with `clang -O1`. So nothing stands right behind a global variable, a constant
+// or a text.
 
 extern "C" {
     // With `by` 0, this is a number that LLVM can't know.
@@ -49,8 +50,64 @@ fn directly(no: usize) -> i32 {
     lost
 }
 
+static READ_1: [i64; 4] = [1, 2, 3, 4];
+static READ_2: [i64; 4] = [10, 20, 30, 40];
+static READ_3: [i64; 4] = [100, 200, 300, 400];
+const TABLE_1: [i32; 2] = [1, 2];
+const TABLE_2: [i32; 2] = [10, 20];
+const TABLE_3: [i32; 2] = [100, 200];
+
+fn read(p: *const i64, end: *const i64, right: i64) -> i32 {
+    let mut wrong = 0;
+    let mut i = 0;
+    while i < 2 {
+        let found = if p == end { *p } else { -1 };
+        if p == end && found != right { wrong += 1; }
+        i += 1;
+    }
+    wrong
+}
+
+// The address of a `const` only lasts for one statement.
+fn read_small(p: *const i32, end: *const i32, right: i32) -> i32 {
+    let found = if p == end { *p } else { -1 };
+    (p == end && found != right) as i32
+}
+
+fn constants(no: usize) -> i32 {
+    let (first, second, third) = (&READ_1[0] + no, &READ_2[0] + no, &READ_3[0] + no);
+    let found = if second == &READ_1[0] + 4 { *second } else { -1 };
+    let mut wrong = (second == &READ_1[0] + 4 && found != 10) as i32;
+    let found = if first == &READ_2[0] + 4 { *first } else { -1 };
+    wrong += (first == &READ_2[0] + 4 && found != 1) as i32;
+    let found = if third == &READ_2[0] + 4 { *third } else { -1 };
+    wrong += (third == &READ_2[0] + 4 && found != 100) as i32;
+    let found = if second == &READ_3[0] + 4 { *second } else { -1 };
+    wrong += (second == &READ_3[0] + 4 && found != 10) as i32;
+    wrong += read_small(&TABLE_2[no], &TABLE_1[0] + 2, 10) + read_small(&TABLE_1[no], &TABLE_2[0] + 2, 1);
+    wrong += read_small(&TABLE_3[no], &TABLE_2[0] + 2, 100) + read_small(&TABLE_2[no], &TABLE_3[0] + 2, 10);
+    wrong + read(&READ_2[no], &READ_1[0] + 4, 10) + read(&READ_1[no], &READ_2[0] + 4, 1)
+}
+
+fn texts(no: usize) -> i32 {
+    let (first, second, third) = ("abcdefgh", "ijklmnop", c"qrstuvw");
+    let (p, q, r) = (first.as_ptr() + no, second.as_ptr() + no, third + no);
+    let found = if q == first.as_ptr() + 8 { *q } else { 0u8 };
+    let mut wrong = (q == first.as_ptr() + 8 && found != 105) as i32;
+    let found = if p == second.as_ptr() + 8 { *p } else { 0u8 };
+    wrong += (p == second.as_ptr() + 8 && found != 97) as i32;
+    let found = if r == second.as_ptr() + 8 { *r } else { 0u8 };
+    wrong += (r == second.as_ptr() + 8 && found != 113) as i32;
+    let found = if q == third + 8 { *q } else { 0u8 };
+    wrong + (q == third + 8 && found != 105) as i32
+}
+
 fn main() {
     let no = _rotl(0, 0) as usize;
     let lost = numbers(&B[no], &A[0], &B[0]) + numbers(&A[no], &B[0], &A[0]) + in_a_loop(no) + directly(no);
     putchar('0' as i32 + lost);
+    putchar(' ' as i32);
+    putchar('0' as i32 + constants(no));
+    putchar(' ' as i32);
+    putchar('0' as i32 + texts(no) + texts(no));
 }

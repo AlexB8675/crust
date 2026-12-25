@@ -101,6 +101,7 @@ impl Parser<'_> {
 
     /// Moves past a token that must be here, or reports that it is missing.
     fn expect(&mut self, kind: TokenKind) -> bool {
+        self.restrict_before(|next| next == kind);
         let found = self.eat(kind);
         if !found {
             self.unexpected(&kind.describe(self.names));

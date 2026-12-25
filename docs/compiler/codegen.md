@@ -68,9 +68,11 @@ full of zeros is `zeroinitializer`, which takes no space in the file.
 
 | Crust | LLVM |
 |---|---|
-| `static mut` | `internal global`, with an unused byte behind it |
+| `static mut` | `internal global` |
 | `static` | `internal constant`, which is read-only memory |
-| `const` that is in memory | `private unnamed_addr constant`, so that equal ones can be the same |
+| `const` that is in memory, texts | `private unnamed_addr constant`, so that equal ones can be the same |
+
+Each of them has an unused byte behind it; [why](#the-end-of-a-variable).
 
 **Addresses.** Only where a program reads or writes memory is LLVM told that it exists (`inbounds`). The address
 `&p.x` alone promises nothing about `p`, which may dangle.
@@ -184,9 +186,11 @@ A call doesn't have to wait if the caller promises the same: each `noalias` para
 `noalias` parameter of the caller, and no other argument comes from that one too. If no call has to wait, there is no
 first round. All of this only matters for speed, not for the result.
 
-**The end of a variable.** After comparing two pointers, LLVM may use one in place of the other, even if they lead to
-different variables: the end of one can be the start of the next one. A change through the wrong one gets lost. This
-returns 0, but 1 with `clang -O1`:
+### The end of a variable
+
+After comparing two pointers, LLVM may use one in place of the other, even if they lead to different variables: the end
+of one can be the start of the next one. A change through the wrong one gets lost, and reading through it gives anything.
+This returns 0, but 1 with `clang -O1`:
 
 ```c
 static long a[4], b[4];
@@ -200,13 +204,19 @@ int main(int argc, char **argv) {
 }
 ```
 
-So nothing stands right behind a `static mut`. LLVM only did this with the constant addresses of global variables. Local
-variables and the memory of arguments came out right in all tests.
+So nothing stands right behind a global variable, a constant or a text. LLVM only did this with addresses that are
+constants. Local variables and the memory of arguments came out right in all tests, so they have no such byte.
 
-One weakness remains, as in C: if a pointer is made from a number, and that number is equal to the address of a local
-variable that the program compares it with, LLVM can mix up the two.
+### What LLVM still gets wrong
 
-**A crash.** The loop vectorizer of LLVM 23.1.7 crashes on some loops in which a variable takes over the value of a
+Two kinds of pointers that are made from numbers, as in C:
+
+- The number was calculated from the address of one variable, but leads to another one, as in
+  `(&a as usize + distance) as *i32`. LLVM turns this back into a pointer to `a`, and then takes it for granted that `b`
+  doesn't change. `gcc -O1` does the same.
+- The number is equal to the address of a local variable that the program compares it with. LLVM can mix up the two.
+
+The loop vectorizer of LLVM 23.1.7 crashes on some loops in which a variable takes over the value of a
 second one every round, that one the value of a third, and so on. The compiler then ends without a message, in dev and
 release builds. `clang -O2` crashes on this C function too, but not if `x` and `y` are declared in the other order:
 

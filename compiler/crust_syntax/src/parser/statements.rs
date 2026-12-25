@@ -25,6 +25,7 @@ impl Parser<'_> {
         let mut last_is_broken = false;
         while tail.is_none() && (self.at_misplaced(open) || !self.at_end_of_statements()) {
             let (start, errors_before) = (self.position, self.recovery.count);
+            self.restrict_before(|kind| kind == TokenKind::Let);
             match self.peek().kind {
                 TokenKind::Semicolon => _ = self.advance(),
                 TokenKind::Let => stmts.extend(self.let_statement()),

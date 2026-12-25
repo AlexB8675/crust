@@ -10,6 +10,7 @@ const ITEMS: &str = "
     struct Part { owner: *Whole, n: i32 }
     struct Whole { parts: [(i32, Part); 2] }
     struct Empty { all: [i32; 0], at: *i32 }
+    struct Holder { x: i32, all: [i32; 0], none: *[i32; 0] }
     enum Maybe { None, Some(*V) }
     static mut G: V = V { x: 1, y: 2 };
     static mut P: *V = &G;
@@ -61,6 +62,9 @@ const ITEMS: &str = "
     impl Empty {
         fn take(restrict *self, p: *i32) { }
     }
+    impl Holder {
+        fn take(restrict *self, items: *[i32]) { }
+    }
     impl Part {
         fn tell(restrict *self, whole: *Whole) { }
         fn tell_free(*self, whole: *Whole) { }
@@ -69,9 +73,9 @@ const ITEMS: &str = "
 /// The codes for a call in a function with a few variables.
 fn call(call: &str) -> Vec<Code> {
     codes(&format!(
-        "{ITEMS} fn f(p: *i32, q: *V, n: *N, s: *[i32], canvas: *Canvas, part: *Part, empty: *Empty, i: usize, j: usize) {{
+        "{ITEMS} fn f(p: *i32, q: *V, n: *N, s: *[i32], canvas: *Canvas, part: *Part, empty: *Empty, holder: *Holder, i: usize, j: usize) {{
             let mut x = 1; let mut v = V {{ x: 1, y: 2 }}; let mut a = [1, 2, 3]; let mut z = Z {{ }};
-            let mut none: [i32; 0] = [];
+            let mut none: [i32; 0] = []; let to_none = &none;
             let mut two = [V {{ x: 1, y: 2 }}, V {{ x: 1, y: 2 }}]; let mut r = &v; let mut m = Maybe::Some(&v);
             {call};
         }}"
@@ -162,7 +166,15 @@ fn calls_that_keep_the_promise_or_may_do_so() {
         "swap(&v.x, &v.y)",
         // There is no memory in these.
         "values(&none, &none)",
+        "values(&none[..], &none[..])",
+        "values(&none, &none[..])",
+        "values(to_none, to_none)",
+        "values(&*to_none, &to_none[..])",
         "values(&empty.all, &empty.all)",
+        "values(holder.none, holder.none)",
+        "holder.take(&holder.all)",
+        "holder.take(&holder.all[..])",
+        "holder.take(holder.none)",
         "empty.take(empty.at)",
         "swap(&a[0], &a[1])",
         "swap(&a[i], &a[j])",

@@ -32,23 +32,12 @@ pub fn define(session: &Session, input: &Input) -> Globals {
             GlobalId::Static(_) => GlobalKind::ReadOnly,
         };
         let name = format!("crust.{}", global.path);
-        let mut ty = content.llvm_type(session, layout);
-        // A byte that nobody uses, so that no variable stands right behind this one. If a pointer to it was equal to the
-        // end of this one, LLVM would use that in its place, and lose changes.
-        let has_gap = kind == GlobalKind::Variable;
-        if has_gap {
-            ty = session.packed_type(&[ty, session.bytes_type(1)]);
-        }
-        let address = session.new_global(&name, ty, layout.align, kind);
+        let address = session.new_global(&name, content.llvm_type(session, layout), layout.align, kind);
         globals.insert(*id, address);
-        contents.push((address, layout, content, has_gap));
+        contents.push((address, layout, content));
     }
-    for (address, layout, content, has_gap) in contents {
-        let mut value = content.value(session, input, layout, &globals);
-        if has_gap {
-            value = session.packed(&[value, session.zeros(1)]);
-        }
-        session.set_global(address, value);
+    for (address, layout, content) in contents {
+        session.set_global(address, content.value(session, input, layout, &globals));
     }
     globals
 }
