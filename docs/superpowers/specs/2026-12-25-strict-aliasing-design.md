@@ -53,7 +53,7 @@ Structs, tuples, arrays, enums, slices and texts have no kind of their own. Read
 so with each value in it. In an enum, these are the tag and the values of the variant that it is. A slice is a pointer
 and a size. Padding has no kind.
 
-### 2.2 Fields **[proposed]**
+### 2.2 Fields **[decided]**
 
 A value that is reached through its struct, as in `p.x` or `p.m[i]`, also belongs to that field. The same goes for
 tuples and for the variants of an enum. If both the write and the read are done through a field, it has to be the same
@@ -163,6 +163,26 @@ Every test program also runs this way.
 It only finds what made a difference in this run. A program can break the rule in a place where the pass had no use for
 it.
 
+### 3.6 Values that are kept twice **[proposed]**
+
+A kept value can make a loop slower. The program with this one takes about 18% longer with `*brightest` kept, and also
+with `restrict` on every parameter, as the compiler is today:
+
+```crust
+if x > *brightest { *brightest = x; }                      // in every round
+```
+
+Where the function is inlined and `brightest` leads to a local variable, LLVM keeps that variable in a register by
+itself. Then there are two copies of the same value, the pass's and LLVM's. LLVM doesn't see that they are always equal,
+and calculates the maximum twice. With `restrict`, it makes both copies by itself.
+
+- **Repair:** LLVM's pass `newgvn` finds such copies. Run once at the end, it brought the program from 1.80 ms back to
+  1.53, and with `restrict` from 1.83 to 1.53. None of 31 loops got slower, and it took no measurable time to build.
+- **Before it goes in:** LLVM has it switched off by default. So it gets the tests of section 4 too, with random
+  programs. If it makes mistakes, a small pass of our own merges the copies.
+- **What doesn't work:** not keeping what a loop writes only in some rounds. Pushing the values above a limit to a list
+  then takes 3,055 ns instead of 990, and 1,220 as written.
+
 ## 4. How we know that it's right
 
 The trial of this pass gave no wrong result in about 20,000 random functions, and still had four mistakes. So:
@@ -181,11 +201,13 @@ Each one is finished, reviewed and measured before the next one starts.
 1. **A larger program,** about 1,000 lines with lists and structs that hold them, written before anything is tuned for
    it. It is measured as written, and with values kept by hand wherever the pass could do it. That shows the most that
    the pass can give. If it is less than 5%, the owner decides whether to go on.
-2. **The rule and the pass:** sections 2 and 3 without 3.4.
+2. **The rule and the pass:** sections 2 and 3 without 3.4. The merging in 3.6 comes first, since `restrict` needs it
+   today.
 3. **Inlining on the MIR** (3.4), measured with that program.
 4. **Following pointers** through the whole program, to know which variable or block of memory they can lead to. In a
    trial, this told "never the same memory" apart from "perhaps", also for equal types. The pass uses it as a reason in
-   3.2, and LLVM may be told, since it holds in both directions.
+   3.2, and LLVM may be told, since it holds in both directions. It is a lot of work, so it only starts if the
+   measurements up to then show loops that it would help.
 5. **Checking for overlap before a loop,** for bytes and equal types in arenas, if the measurements still show a need.
 
 **Done** means, with the best of five runs:
@@ -193,8 +215,9 @@ Each one is finished, reviewed and measured before the next one starts.
 - The loops over lists, particles and matrices from 4.3 of the language design take at most 1.1 times as long as with
   `restrict`.
 - The larger program reaches at least half of what keeping values by hand gives.
-- No loop takes more than 1.1 times as long as before, unless its machine code is the same. The trial had one such loop
-  without an explanation (a list with methods, 414 ns instead of 340). It has to be explained.
+- No loop takes more than 1.1 times as long as before, unless its machine code is the same. That includes the one in
+  3.6. The trial had one such loop without an explanation (a list with methods, 414 ns instead of 340). It has to be
+  explained.
 
 Known so far, from trials by hand: scaling a list in an arena took 60 ns instead of 321, filling one 60 instead of 399,
 and particles 245 instead of 1,300. But only 3 of 24 loops as written gained, and five small whole programs nothing,
