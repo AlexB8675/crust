@@ -846,6 +846,25 @@ fn unused_globals_are_left_out() {
     assert!(found.len() == 1 && found[0].starts_with("@crust.A = "), "{found:#?}");
 }
 
+/// Otherwise the end of one could be the address of another.
+#[test]
+fn the_byte_behind_a_global_survives_the_optimizer() {
+    let source = "extern \"C\" { fn getchar() -> i32; } static A: [i32; 3] = [1, 2, 3]; static mut B: [i32; 3] = [4, 5, 6];
+        static C: [u8; 3] = [7, 8, 9];
+        fn read(p: *const u8, end: *const u8) -> i32 { if p == end { *p as i32 } else { 0 } }
+        fn main() -> i32 {
+            let n = getchar() as usize; let (a, b, c) = (&A[n] as *const u8, &B[n] as *const u8, &C[n]);
+            let (d, e) = (\"uvw\".as_ptr() + n, \"xyz\".as_ptr() + n); B[n] = 1;
+            read(a, b) + read(b, c) + read(c, d) + read(d, e) + read(e, a) + read(e, b)
+        }";
+    let ir = ir(source, Release);
+    let globals: Vec<_> = ir.lines().filter(|line| line.starts_with('@') && line.contains("align")).collect();
+    for content in ["01\\00", "04\\00", "07\\08", "uvw", "xyz"] {
+        let line = globals.iter().find(|line| line.contains(content));
+        assert!(line.is_some_and(|line| line.contains("x i8], [1 x i8] }>")), "{content}: {globals:#?}");
+    }
+}
+
 #[test]
 fn release_knows_what_is_in_constant_globals() {
     let source = "struct Node { value: i32, next: *const Node }

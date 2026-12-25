@@ -109,6 +109,12 @@ impl Parser<'_> {
         found
     }
 
+    /// Where the bracket `open` is, which must be next.
+    fn position_of(&mut self, open: TokenKind) -> usize {
+        self.restrict_before(|next| next == open);
+        self.position
+    }
+
     /// Reads a name. `what` says what it is for: "a function name".
     fn name(&mut self, what: &str) -> Option<Ident> {
         self.restrict_before_name();

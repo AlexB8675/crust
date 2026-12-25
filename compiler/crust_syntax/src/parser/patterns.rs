@@ -42,6 +42,7 @@ impl Parser<'_> {
             return Pattern { kind: PatternKind::Error, span: start };
         }
         self.depth += 1;
+        self.restrict_before(starts_pattern);
         self.eat(TokenKind::Or);
         let mut alternatives = vec![self.single_pattern(what)];
         loop {

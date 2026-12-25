@@ -607,6 +607,14 @@ fn a_misplaced_restrict_is_one_error_and_changes_nothing_else() {
         ("fn f(p restrict: *i32) { }", param, "fn f(p: *i32) { }"),
         ("struct S { a restrict: *i32 }", param, "struct S { a: *i32 }"),
         ("static A restrict: *i32 = &B;", param, "static A: *i32 = &B;"),
+        ("fn f restrict (p: *i32) { }", param, "fn f(p: *i32) { }"),
+        ("extern \"C\" restrict { fn f(); }", param, "extern \"C\" { fn f(); }"),
+        ("enum E restrict { A, B }", param, "enum E { A, B }"),
+        (
+            "fn f() { match n { restrict | 1 | 2 => 3, _ => 4 } }",
+            param,
+            "fn f() { match n { | 1 | 2 => 3, _ => 4 } }",
+        ),
         // C++ has it there for the `this` of a method.
         ("fn f(p: *i32) restrict { }", param, "fn f(p: *i32) { }"),
         ("fn f(p: *i32) restrict -> i32 { 1 }", param, "fn f(p: *i32) -> i32 { 1 }"),
@@ -646,6 +654,15 @@ fn restrict_together_with_other_mistakes() {
     }
     for source in ["restrict fn f() { }", "restrict struct S { }", "fn f() { restrict p = 1; }"] {
         assert_eq!(codes(source), [E0100], "{source}");
+    }
+    // The brackets behind it still belong together.
+    for source in [
+        "extern \"C\" restrict { fn a(); 1; fn b(); }",
+        "enum E restrict { A B }",
+        "fn f restrict (a b: i32) { }",
+    ] {
+        assert_eq!(codes(source)[..1], [E0106], "{source}");
+        assert_eq!(codes(source)[1..], codes(&source.replace("restrict ", "")), "{source}");
     }
     // Without a `*`, it would be a second mistake.
     for start in ["const", "mut", "dyn"] {

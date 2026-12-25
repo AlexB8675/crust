@@ -204,8 +204,9 @@ int main(int argc, char **argv) {
 }
 ```
 
-So nothing stands right behind a global variable, a constant or a text. LLVM only did this with addresses that are
-constants. Local variables and the memory of arguments came out right in all tests, so they have no such byte.
+So nothing of a Crust program stands right behind a global variable, a constant or a text. LLVM only did this with
+addresses that are constants. Local variables and the memory of arguments came out right in all tests, so they have no
+such byte.
 
 ### What LLVM still gets wrong
 

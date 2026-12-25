@@ -401,7 +401,9 @@ gave the same picture later that day: 6.6 times for the list of `f64`, 3.8 for t
 that store their size, 2.6 for the text and 4.6 for the 4 x 4 matrices.
 
 If a function is inlined, LLVM often sees that nothing overlaps, and needs no mark. If it can't see that,
-the `restrict` of the inlined function still helps, because the function is optimized before (6.6).
+the `restrict` of the inlined function still helps, because the function is optimized before (6.6). When all
+of these loops were inlined into one small program, 49 of its 51 inner loops were the same code with and
+without `restrict`. Only the 4 x 4 matrices became faster, by 1.3 to 2.3 times.
 
 Five small whole programs without a mark took between 0.84 and 1.01 times as long as with every pointer
 parameter restrict, which was the rule before.

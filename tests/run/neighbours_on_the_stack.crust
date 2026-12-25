@@ -1,0 +1,65 @@
+// stdout: 0
+// The end of one local variable or argument can be the address of another. If they are equal, a change through one of the
+// two pointers must arrive, and reading through it must give the right value.
+
+extern "C" {
+    // With `by` 0, this is a number that LLVM can't know.
+    fn _rotl(n: u32, by: i32) -> u32;
+    fn putchar(c: i32) -> i32;
+}
+
+struct Four { v: [i64; 4] }
+
+fn pick(p: *i64, end: *i64) -> *i64 { if p == end { p } else { end } }
+
+fn add(p: *i64, end: *i64, n: usize) -> i64 {
+    let mut i = 0;
+    let mut sum = 0;
+    while i < 3 + n {
+        if p == end { *p += 5; sum += *p; }
+        i += 1;
+    }
+    sum
+}
+
+/// `p` leads to `first`. How many of the changes and values are wrong if that is `end` too?
+fn wrong(p: *i64, end: *i64, first: *i64, n: usize) -> i32 {
+    let is_near = p == end;
+    let mut wrong = 0;
+    *first = 1;
+    if p == end { *p = *first + 5; }
+    if is_near && *first != 6 { wrong += 1; }
+    *first = 1;
+    let picked = pick(p, end);
+    if p == end { *picked = 2; }
+    if is_near && *first != 2 { wrong += 1; }
+    *first = 1;
+    let sum = add(p, end, n);
+    if is_near && (*first != 16 || sum != 33) { wrong += 1; }
+    *first = 3;
+    let found = if p == end { *p } else { -1 };
+    if is_near && found != 3 { wrong += 1; }
+    if !is_near && (*first != 3 || sum != 0) { wrong += 1; }
+    wrong
+}
+
+fn arguments(a: Four, b: Four, c: Four, n: usize) -> i32 {
+    let (a, b, c) = (&a.v[0] as *i64, &b.v[0] as *i64, &c.v[0] as *i64);
+    wrong(a + n, b + 4, a, n) + wrong(a + n, c + 4, a, n) + wrong(b + n, a + 4, b, n)
+        + wrong(b + n, c + 4, b, n) + wrong(c + n, a + 4, c, n) + wrong(c + n, b + 4, c, n)
+}
+
+fn locals(n: usize) -> i32 {
+    let mut a = [n as i64; 4];
+    let mut b = [n as i64; 4];
+    let mut c = [n as i64; 4];
+    let (a, b, c) = (&a[0], &b[0], &c[0]);
+    wrong(a + n, b + 4, a, n) + wrong(a + n, c + 4, a, n) + wrong(b + n, a + 4, b, n)
+        + wrong(b + n, c + 4, b, n) + wrong(c + n, a + 4, c, n) + wrong(c + n, b + 4, c, n)
+}
+
+fn main() {
+    let n = _rotl(0, 0) as usize;
+    let four = Four { v: [n as i64; 4] };
+    putchar('0' as i32 + arguments(four, four, four, n) + locals(n));
+}

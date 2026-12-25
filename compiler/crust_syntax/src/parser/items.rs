@@ -233,7 +233,7 @@ impl Parser<'_> {
     /// Reads the functions between the braces of an `impl` or `extern` block.
     fn functions(&mut self, container: Container) -> Vec<FnItem> {
         let mut fns = Vec::new();
-        let open = self.position;
+        let open = self.position_of(TokenKind::LeftBrace);
         if !self.expect(TokenKind::LeftBrace) {
             return fns;
         }
@@ -310,7 +310,7 @@ impl Parser<'_> {
         let is_pub = self.eat(TokenKind::Pub);
         self.expect(TokenKind::Enum);
         let name = self.name("an enum name")?;
-        let (open, errors_before) = (self.position, self.recovery.count);
+        let (open, errors_before) = (self.position_of(TokenKind::LeftBrace), self.recovery.count);
         let variants = if self.expect(TokenKind::LeftBrace) {
             self.list(open, "a variant", starts_field, Self::variant)
         } else {
@@ -390,7 +390,7 @@ impl Parser<'_> {
         let name = self.name("a function name")?;
 
         let errors_before = self.recovery.count;
-        let open = self.position;
+        let open = self.position_of(TokenKind::LeftParen);
         let mut receiver = None;
         let params = if self.expect(TokenKind::LeftParen) {
             let first = self.position;
