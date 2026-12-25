@@ -424,12 +424,16 @@ way to express it:
 - Random tests only find this if they write neighbouring values as several types and use what they read
   later. 112,000 functions that used one address found nothing. With better tests, 1 in 90 was wrong.
 - Keeping the notes for LLVM only until vectorization still leaves LICM: 4 of 52,800 functions were wrong.
-- What may work: only GVN sees the notes, because it moves nothing but reads, and those only up. It needs
-  a first stage that ignores the notes, and their removal afterwards. All known cases were right, and so
-  were 9,600 random functions, but mistakes as rare as those of LICM need far more. It was as fast as
-  every parameter restrict for lists and particles, and half as fast for matrices that store their size.
-  Types can't help at all where both sides have the same one, as in 4 x 4 matrices, or where bytes are
-  written, so those would still need a `restrict`.
+- The most promising way is not to tell LLVM at all, but to use the rule in a pass of our own on the MIR.
+  It reads the length and the pointer of a list once before the loop, and LLVM gets an ordinary program.
+  Writes stay where they are, so memory can be reused. In a trial, lists and particles were as fast as with
+  `restrict`, without a mark. About 20,000 random functions were right, a third of them changed by the pass,
+  while the same tests found mistakes in a broken version of it and in LLVM's use of types.
+- The pass doesn't see into calls, so small functions such as `push` must be inlined on the MIR first. With
+  that done by hand, filling a list with room took 51 ns instead of 406, and matrices that store their size
+  33 µs instead of 241 (21 with `restrict`).
+- Types can't help where both sides have the same one, as in 4 x 4 matrices, or where bytes are written, so
+  those would still need a `restrict`.
 - The other way is a marker where memory changes its type, such as `mem::reuse`. Then LLVM's TBAA is
   right, but a forgotten marker gives wrong results in arenas and free lists.
 
@@ -562,11 +566,13 @@ error[E0302]: `text` was moved and can't be used again
 - `restrict` parameters become LLVM `noalias`, which promises the same. If the pointer may get into memory
   or a number, LLVM isn't told: it can mix up equal numbers that come from different pointers, which gave
   wrong results in a test. Slices, `str` and `dyn` pointers are passed as two separate values. **[proposed]**
-- Functions with a `restrict` parameter are optimized by themselves first, including the vectorization of
-  code without loops, and only then inlined. LLVM's own way is to keep the promise as notes on the inlined
-  code, but LLVM 23 takes those for a promise about all rounds of a loop around it, which gives wrong
-  results, in C too. So the notes are off. Inlined 4 x 4 matrices took 2.9 ns this way, 3.3 with LLVM's
-  notes and 9.3 with neither. **[proposed]**
+- A call from a function without `restrict` to one with it is only inlined after a first round of
+  optimization, which includes the vectorization of code without loops. Functions with it are inlined into
+  each other at once, since the promise of the outer one still holds. LLVM's own way is to keep the promise as
+  notes on the inlined code, but LLVM 23 takes those for a promise about all rounds of a loop around it, which
+  gives wrong results, in C too. So the notes are off. Inlined 4 x 4 matrices took 2.9 ns this way and 9.2
+  without the first round, which made building a large program 6 % slower. Only a loop that calls a small
+  `restrict` function in every round was faster with LLVM's notes, 278 instead of 420. **[proposed]**
 - `for` loops and slice operations read the pointer and length once. **[proposed]**
 - `List` has `extend`, which makes room and writes the length only once. Appending 1,000 `u64` that way took
   51 ns, and 440 ns with a `push` for each. Calling `reserve` before the loop isn't enough: each value could
