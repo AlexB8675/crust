@@ -476,22 +476,6 @@ floats have `x.to_bits()` and `f64::from_bits(n)`, and everything else can be co
 
 This is the complete list for v1. Anything not listed has defined behaviour. **[proposed]**
 
-LLVM breaks this for some pointers that are made from numbers: if something was added to the address of one
-variable and the result leads to another one, or if a program guesses the address of a local variable and
-compares it as a pointer. GCC does the first in C too. What to do about it is **[open]**:
-
-- **Put it on the list.** Rule 2 already forbids this for pointer arithmetic, so it would go for numbers too: an
-  address plus or minus something leads to the same variable. Marks in low bits, rounding up, `^` and numbers that
-  were stored stay allowed. This costs nothing. It covers all wrong results in 2,160 small programs: 34 of 720
-  that reach a variable by a number, and 72 of 1,440 that compare the end of one variable with the next one.
-- **Make it right.** The compiler hides from LLVM where a pointer from a number comes from, with an empty `asm`
-  at the cast. Then none of these programs was wrong. A loop that calculates an address as a number every round
-  is no longer vectorized: 884 ns instead of 96 for the sum of 4,000 `i32`. An arena that rounds up with a cast took
-  597 ns instead of 398 for 1,000 objects. Following links with marks and rounding up once before a loop cost
-  nothing. Hiding only after LLVM's optimizer costs nothing either, but left 66 of the 72 wrong.
-
-Guessing an address would be undefined in both cases. All this was only tested by the author.
-
 1. Breaking the promise of a `restrict` parameter (section 4).
 2. Accessing memory through a pointer that is dangling, out of bounds or misaligned, or freeing it
    twice. Pointer arithmetic that leaves the array it started in, other than to one past its end.
@@ -507,8 +491,21 @@ Guessing an address would be undefined in both cases. All this was only tested b
 8. Two threads accessing the same memory without synchronization, when one of them writes.
 9. Breaking the stated conditions of a function named `*_unchecked`.
 10. Calling a C function with the wrong signature.
+11. Using a pointer made from a number for a variable, unless the number was made from the address of that
+    variable. An address plus or minus something belongs to the variable that it started in. **[decided]**
 
 Every entry gets a page with an example, the symptom, and how to avoid it.
+
+Number 11 is what rule 2 says about pointer arithmetic, for numbers. Marks in low bits, rounding up, `^`, and numbers
+that were stored stay allowed. The rule covers all wrong results in 2,160 small programs: 34 of 720 that reach a
+variable by a number, and 72 of 1,440 that compare the end of one variable with the next one. Only the author has
+tested this.
+
+The alternative was to make it right: the compiler hides from LLVM where a pointer from a number comes from, with an
+empty `asm` at the cast. Then none of these programs was wrong, but some loops got slower. One that calculates an
+address as a number every round is no longer vectorized: 884 ns instead of 96 for the sum of 4,000 `i32`. An arena that
+rounds up with a cast took 597 ns instead of 398 for 1,000 objects. Hiding only after LLVM's optimizer costs
+nothing, but left 66 of the 72 wrong. A library function could still offer this for the rare program that needs it.
 
 ## 6. Compiler
 

@@ -18,17 +18,11 @@ compiler.
 8. [Data races](data-races.md)
 9. [Breaking the conditions of an `_unchecked` function](unchecked-functions.md)
 10. [Wrong signatures for C functions](wrong-signatures.md)
+11. [Reaching a variable with the wrong number](pointers-from-numbers.md): turning a number into a pointer to a variable
+    that the number wasn't made from
 
 What the pages say about release builds goes for dev builds too, except for the third one: a dev build stops at those
 mistakes with a message.
-
-Some pointers that are made from numbers go wrong in optimized builds without being on this list, because LLVM gets them
-wrong. C compilers have the same problem.
-
-- Something was added to the address of one variable, but the result leads to another one:
-  `(&a as usize + distance) as *i32`, with the distance to `b`.
-- The number is the address of a local variable by chance, because the program guessed it, and the two are compared as
-  pointers.
 
 What is *not* on it, unlike in C: overflowing numbers, shifting too far, loops without an end, converting a large `f64`
 to an `i32`, pointers that lead to the same memory, and reading memory as another type.

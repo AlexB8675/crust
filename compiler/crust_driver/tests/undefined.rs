@@ -24,7 +24,7 @@ fn pages() -> Vec<(String, String)> {
 fn examples_on_the_pages_about_undefined_behaviour() {
     let folder = folder("undefined");
     let pages = pages();
-    assert_eq!(pages.len(), 11, "the list, and a page for each kind");
+    assert_eq!(pages.len(), 12, "the list, and a page for each kind");
     let problems = side_by_side(pages.len(), |index| {
         let (name, page) = &pages[index];
         if name == "README" {

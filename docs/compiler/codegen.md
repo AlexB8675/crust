@@ -210,14 +210,6 @@ such byte.
 
 ### What LLVM still gets wrong
 
-Two kinds of pointers that are made from numbers, as in C:
-
-- Something was added to the address of one variable, but the result leads to another one, as in
-  `(&a as usize + distance) as *i32`. LLVM turns this back into a pointer to `a`, and then takes it for granted that `b`
-  doesn't change. `gcc -O1` does the same.
-- The number is the address of a local variable by chance, and the program compares the two as pointers. As long as
-  nobody else can know that address, LLVM takes it for granted that no other pointer changes the variable.
-
 The loop vectorizer of LLVM 23.1.7 crashes on some loops in which a variable takes over the value of a
 second one every round, that one the value of a third, and so on. The compiler then ends without a message, in dev and
 release builds. `clang -O2` crashes on this C function too, but not if `x` and `y` are declared in the other order:
