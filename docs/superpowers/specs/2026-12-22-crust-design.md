@@ -426,8 +426,9 @@ parameter restrict, which was the rule before.
 
 ### 4.5 Strict aliasing, perhaps later **[open]**
 
-Passes of our own for `restrict` and for this rule come next, before generics. **[decided]** What exactly the
-rule says and which passes there are is still open, and gets a design of its own.
+A pass of our own that reorganizes the code comes next, before generics, so that LLVM needn't know anything about
+types. **[decided]** What exactly the rule says is proposed in [a design of its own](2026-12-25-strict-aliasing-design.md).
+The rest of this section is what led to it.
 
 The rule would be: memory has the type that it was last written as, and may only be read as that type.
 Bytes are the exception, in both directions. So a write of one type can't change what is read as another
