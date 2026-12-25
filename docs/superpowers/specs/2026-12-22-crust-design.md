@@ -203,15 +203,24 @@ Details **[proposed]**:
 - `Option`, `Result` and `?`, which converts errors through `From`. **[proposed]**
 - A panic prints a message with its source location and ends the program. It does not unwind, so
   destructors do not run. **[proposed]**
-- Integer overflow panics in debug builds and wraps in release builds. Shifting by the type's width
-  or more panics in debug builds and uses the low bits of the shift in release. **[proposed]**
-- Dividing by zero, and dividing the smallest integer by -1, panic in every build. **[proposed]**
+- There are three builds. A **debug** build isn't optimized and checks the program while it runs. A
+  **release** build is optimized and checks nothing. A **dev** build is a release build with the checks
+  of a debug build. **[decided]**
+- A check that fails panics. The checks look for:
+  - integer overflow, and shifting by the type's width or more. A release build wraps, and uses the low
+    bits of the shift. **[proposed]**
+  - an index or a range that isn't inside its array, slice, list or text. `get_unchecked` is never
+    checked. **[decided]**
+  - dividing by zero, dividing the smallest integer by -1, a range that cuts a character of a text in
+    half, and the condition of a `match` arm that changes the matched value to one that no later arm
+    covers. **[proposed]**
+- Apart from overflow and shifts, what a check would find is undefined in a release build (section 5).
+  **[decided]** for indexes and ranges, **[proposed]** for the others.
+- What a program says itself, such as `panic!`, `assert!` and `unwrap()`, is in every build.
+  **[proposed]**
 - Converting a float to an integer clamps to the integer's range; NaN becomes 0. **[proposed]**
 - Loops that never end are allowed. Running out of stack ends the program. **[proposed]**
-- Indexing an array, slice or list, and taking a part of one or of a text, is bounds-checked in debug
-  builds only. In a release build, a value or a part that doesn't exist is undefined (section 5).
-  `get_unchecked` is never checked. **[decided]**
-- An index that the compiler knows to be out of range is an error in every build. **[proposed]**
+- A calculation or an index that the compiler knows to fail is an error in every build. **[proposed]**
 
 ### 3.8 Modules and libraries
 
@@ -328,8 +337,10 @@ This is the complete list for v1. Anything not listed has defined behaviour. **[
 1. Breaking the aliasing rule in section 4.
 2. Accessing memory through a pointer that is dangling, out of bounds or misaligned, or freeing it
    twice. Pointer arithmetic that leaves the array it started in, other than to one past its end.
-3. In a release build, an index or a range that isn't inside its array, slice, list or text, or a range
-   that ends before it starts. A debug build panics instead.
+3. In a release build, whatever a check of the other builds would find, except overflow and shifts: an
+   index or a range that isn't inside its array, slice, list or text, a range that ends before it starts
+   or cuts a character in half, dividing by zero or the smallest integer by -1, and changing a matched
+   value to one that no later arm covers.
 4. A `*T` or `*const T` that is null.
 5. Reading uninitialized memory, including the padding between struct fields.
 6. A value its type does not allow: a `bool` other than 0 or 1, an unknown enum tag, an invalid
@@ -483,14 +494,14 @@ it better. Telling LLVM that every index is in range, without checking it, gaine
 
 ### 6.8 The `crust` command **[proposed]**
 
-`crust build`, `run`, `check`, `test`, and `crust explain E0302`. `--release` selects the
-optimized build.
+`crust build`, `run`, `check`, `test`, and `crust explain E0302`. Without an option, the build is a
+debug build. `--dev` and `--release` select the others.
 
 ## 7. Testing **[proposed, except where section 6.3 says decided]**
 
 - **Error tests:** a source file and the exact errors expected. Every error code has one.
 - **Snapshot tests** for the AST, HIR and MIR printers.
-- **Run tests:** programs with expected output, in debug and release.
+- **Run tests:** programs with expected output, in every build.
 - **Aliasing tests:** every row of section 4.2, with and without `alias`.
 - **Speed tests:** key loops must still vectorize; the benchmark set is compared with C.
 - **Fuzzing:** random input never crashes the lexer or parser.
@@ -502,7 +513,7 @@ optimized build.
 | Cleanup | `defer`: nothing hidden, but manual frees. Automatic destructors: less to forget, but moves must be tracked. | Destructors **[decided]** |
 | Generics | Bounds checked at the definition: errors found early. Checked per use: less to write, but errors come late. | Required bounds **[decided]** |
 | Aliasing | No rule: about 5 to 6 times slower on list loops. Mixed rule based on types: as fast in tests, fails in fewer cases, but needs two undefined-behaviour rules. Restrict by default with `alias`: one rule, fails silently if `alias` is forgotten. | Restrict by default **[decided]** |
-| Bounds checks | In every build: a mistake always ends the program, but some loops are 4 to 10 times slower. In every build, with a switch: fast for those who ask for it. In debug builds only: always fast, but in release builds a mistake is undefined. | Debug builds only **[decided]** |
+| Checks while a program runs | In every build: a mistake always ends the program, but some loops are 4 to 10 times slower. In every build, with a switch: fast for those who ask for it. Not in release builds: those are always fast, but a mistake is undefined there, so a `dev` build has both speed and checks. | Not in release builds, and a `dev` build **[decided]** |
 | Compiler structure | Syntax tree straight to LLVM: least code, but destructors and moves become fragile. Stages with HIR and MIR: more code, each part inspectable. On-demand stages for incremental builds: best for editors, costly up front. | Stages with HIR and MIR **[decided]** |
 
 ## 9. Building it
@@ -541,7 +552,7 @@ as a whole, and are built. Smaller ones are on the pages with decisions beside t
 - Arrays and slices take a `usize` as index, pointers also an `isize`.
 - `p[i]` on a pointer to an array is the element `i` of that array, with a check, and will be the
   same for lists. In C it would step over whole arrays, which `*(p + i)` does here.
-- `&s[1..3]` on a `str` is a `str`, and cutting a character in half panics. `==` compares the text.
+- `&s[1..3]` on a `str` is a `str`, and cutting a character in half is a mistake (3.7). `==` compares the text.
 - Built-in types only have the methods `len()`, `as_ptr()`, `get_unchecked(i)` and `as_bytes()`.
 - A `static` without `mut` is in read-only memory.
 - A struct literal in a condition needs parentheses.

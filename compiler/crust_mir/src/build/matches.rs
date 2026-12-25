@@ -216,14 +216,14 @@ impl Builder<'_> {
         }
 
         let end = self.new_block();
-        let may_change = matcher.guards.iter().any(|guard| guard.may_change);
+        let is_checked = self.options.checks && matcher.guards.iter().any(|guard| guard.may_change);
         let otherwise = match (source, arms) {
             (MatchSource::IfLet, [_]) => end,
-            _ if may_change => self.new_block(),
+            _ if is_checked => self.new_block(),
             _ => matcher.unreachable,
         };
         self.build_rows(matcher, rows, otherwise);
-        if may_change {
+        if is_checked {
             self.enter(otherwise);
             self.panic_unless(Operand::Bool(false), PanicKind::MatchedValueChanged, span);
             self.terminate(TerminatorKind::Unreachable, span);

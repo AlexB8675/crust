@@ -16,7 +16,7 @@ use std::fmt::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use common::{Random, build, folder, side_by_side, text};
+use common::{PROFILES, Random, build, folder, side_by_side, text};
 use machine::{Machine, Stop};
 use program::{GIVEN, Test};
 use writer::Writer;
@@ -38,7 +38,7 @@ fn valid_test(random: &mut Random) -> (Test, String) {
     }
 }
 
-/// Runs one file of tests in both kinds of builds. Returns the tests with wrong results.
+/// Runs one file of tests in every kind of build. Returns the tests with wrong results.
 fn wrong_results(folder: &Path, seed: u64) -> Vec<String> {
     let mut random = Random(seed);
     let (mut source, mut calls, mut wanted) = (String::from(GIVEN), String::new(), String::new());
@@ -51,15 +51,15 @@ fn wrong_results(folder: &Path, seed: u64) -> Vec<String> {
     // The end of the input is -1.
     writeln!(source, "fn main() {{\n    Z = (getchar() + 1) as usize;\n{calls}}}").unwrap();
     let mut wrong = Vec::new();
-    for kind in ["debug", "release"] {
-        let exe = build(folder, &seed.to_string(), &source, kind == "release");
+    for profile in PROFILES {
+        let exe = build(folder, &seed.to_string(), &source, profile);
         let ran = Command::new(&exe).stdin(Stdio::null()).output().unwrap();
         let found = text(&ran.stdout);
         let different =
             wanted.lines().zip(found.lines()).enumerate().filter(|(_, (wanted, found))| wanted != found);
-        wrong.extend(different.map(|(index, _)| format!("seed {seed}, {kind}: test{index}")));
+        wrong.extend(different.map(|(index, _)| format!("seed {seed}, {profile:?}: test{index}")));
         if !ran.status.success() || wanted.lines().count() != found.lines().count() {
-            wrong.push(format!("seed {seed}, {kind}: {:?} {}", ran.status.code(), text(&ran.stderr)));
+            wrong.push(format!("seed {seed}, {profile:?}: {:?} {}", ran.status.code(), text(&ran.stderr)));
         }
     }
     wrong

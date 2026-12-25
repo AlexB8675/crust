@@ -11,7 +11,7 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output};
 
-use common::{crust, folder, side_by_side, text};
+use common::{PROFILES, Profile, crust, folder, option, side_by_side, text};
 
 /// The project in `tests/projects/debugging`.
 fn project() -> PathBuf {
@@ -19,15 +19,15 @@ fn project() -> PathBuf {
 }
 
 /// Builds a program, which must work.
-fn build(source: &Path, program: &Path, release: bool) {
-    let output = build_there(source, program, release);
+fn build(source: &Path, program: &Path, profile: Profile) {
+    let output = build_there(source, program, profile);
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
 }
 
 /// Runs `crust build` with a source file or project and the place of the program.
-fn build_there(source: &Path, program: &Path, release: bool) -> Output {
+fn build_there(source: &Path, program: &Path, profile: Profile) -> Output {
     let args = [OsStr::new("build"), source.as_os_str(), OsStr::new("-o"), program.as_os_str()];
-    crust(args.into_iter().chain(release.then_some(OsStr::new("--release"))))
+    crust(args.into_iter().chain(option(profile)))
 }
 
 /// One of LLVM's programs, which are where `crust_codegen/build.rs` finds its library.
@@ -54,7 +54,7 @@ fn assert_contains(text: &str, parts: &[&str]) {
 #[test]
 fn the_pdb_describes_the_program() {
     let program = folder("debugging_pdb").join("debugging.exe");
-    build(&project(), &program, false);
+    build(&project(), &program, Profile::Debug);
     let dump = |what: &str| {
         let output = llvm("llvm-pdbutil").args(["dump", what]).arg(program.with_extension("pdb")).output();
         text(&output.expect("`llvm-pdbutil` starts").stdout)
@@ -117,14 +117,15 @@ fn lldb_stops_and_shows_variables() {
         return;
     }
     let folder = folder("debugging_lldb");
-    let program = |release| {
-        let program = folder.join(if release { "release.exe" } else { "debug.exe" });
-        build(&project(), &program, release);
+    let program = |profile: Profile| {
+        let program = folder.join(profile.name()).with_extension("exe");
+        build(&project(), &program, profile);
         program
     };
     let debug = || {
         let inner = ("shapes.crust", line_of("shapes.crust", "size * steps"));
-        let shown = lldb(&program(false), &[inner], &["frame variable", "frame variable size", "bt"]);
+        let shown =
+            lldb(&program(Profile::Debug), &[inner], &["frame variable", "frame variable size", "bt"]);
         assert_contains(
             &shown,
             &[
@@ -141,7 +142,7 @@ fn lldb_stops_and_shows_variables() {
     };
     let release = || {
         let deep = ("main.crust", line_of("main.crust", "let before"));
-        let shown = lldb(&program(true), &[deep], &["frame variable", "bt"]);
+        let shown = lldb(&program(Profile::Release), &[deep], &["frame variable", "bt"]);
         let main = format!("main at main.crust:{}\n", line_of("main.crust", "fibonacci(10)"));
         assert_contains(&shown, &["(int) n = ", &format!(") at main.crust:{}\n", deep.1), &main]);
     };
@@ -153,7 +154,7 @@ fn lldb_stops_and_shows_variables() {
 #[ignore = "needs Visual Studio"]
 fn visual_studio_shows_values() {
     let program = folder("debugging_studio").join("debugging.exe");
-    build(&project(), &program, false);
+    build(&project(), &program, Profile::Debug);
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/visual_studio.ps1");
     let sources = project().join("src");
     let sources = sources.to_str().unwrap().trim_start_matches(r"\\?\");
@@ -217,14 +218,14 @@ fn builds_are_repeatable() {
     for file in ["crust.toml", "src/main.crust", "src/shapes.crust"] {
         fs::copy(project().join(file), copy.join(file)).unwrap();
     }
-    for release in [false, true] {
+    for profile in PROFILES {
         let [first, second] = ["first", "second"].map(|name| folder.join(name).join("debugging.exe"));
-        build(&project(), &first, release);
+        build(&project(), &first, profile);
         let built = files(&first);
         // Long enough for a time in the files to change.
         std::thread::sleep(std::time::Duration::from_millis(1100));
-        build(&project(), &first, release);
-        build(&copy, &second, release);
+        build(&project(), &first, profile);
+        build(&copy, &second, profile);
         assert!(built[0] == files(&first)[0], "two builds in the same folder differ");
         assert!(built[0] == files(&second)[0], "the folder changes the program");
     }
@@ -236,7 +237,7 @@ fn a_real_path_of_a_file() {
     let (_, source, program) = endless("debugging_real_path");
     let real = fs::canonicalize(&source).unwrap();
     assert!(real.to_str().unwrap().starts_with(r"\\?\"));
-    build(&real, &program, false);
+    build(&real, &program, Profile::Debug);
     let output =
         llvm("llvm-pdbutil").args(["dump", "-files", "-l"]).arg(program.with_extension("pdb")).output();
     let files = text(&output.unwrap().stdout);
@@ -248,8 +249,8 @@ fn a_real_path_of_a_file() {
 #[test]
 fn programs_are_small() {
     let (_, source, program) = endless("debugging_small");
-    for release in [false, true] {
-        build(&source, &program, release);
+    for profile in PROFILES {
+        build(&source, &program, profile);
         let size = files(&program)[0].len();
         assert!(size < 200_000, "{size}");
     }
@@ -270,18 +271,18 @@ fn run_there(source: &Path, options: &[&OsStr]) -> Output {
 fn run_leaves_debug_information_out() {
     let folder = folder("debugging_run");
     let source = folder.join("a.crust");
-    for (option, profile) in [(None, "debug"), (Some(OsStr::new("--release")), "release")] {
+    for profile in PROFILES {
         fs::write(&source, ENDLESS).unwrap();
-        let built = folder.join("build").join(profile).join("a.exe");
-        build(&source, &built, option.is_some());
+        let built = folder.join("build").join(profile.name()).join("a.exe");
+        build(&source, &built, profile);
         let before = files(&built);
         // Somebody may be debugging the other one meanwhile.
         let running = Running::start(&built);
         fs::write(&source, CHANGED).unwrap();
-        let output = run_there(&source, option.as_slice());
+        let output = run_there(&source, option(profile).as_slice());
         assert_eq!(output.status.code(), Some(5), "{}", text(&output.stderr));
         assert!(files(&built) == before && names_a_pdb(&built));
-        let place = folder.join("build/run").join(profile);
+        let place = folder.join("build/run").join(profile.name());
         assert_eq!(names(&place), ["a.exe"]);
         assert!(!names_a_pdb(&place.join("a.exe")));
         drop(running);
@@ -317,7 +318,7 @@ fn run_never_changes_a_pdb() {
     fs::remove_file(folder.join("notes.exe")).unwrap();
 
     // After a build that was stopped, the old `.pdb` gets its place back.
-    build(&source, &program, false);
+    build(&source, &program, Profile::Debug);
     let info = program.with_extension("pdb");
     let built = files(&program);
     fs::rename(&info, folder.join("endless.pdb.crust-old")).unwrap();
@@ -326,7 +327,7 @@ fn run_never_changes_a_pdb() {
     assert_eq!(run(&program), (Some(5), String::new()));
     assert!(files(&program)[1] == built[1]);
     assert_eq!(names(&folder), ["endless.crust", "endless.exe", "endless.pdb"]);
-    build(&source, &program, false);
+    build(&source, &program, Profile::Debug);
     assert!(belong_together(&program));
 }
 
@@ -375,7 +376,7 @@ fn in_debugger(path: &Path) -> fs::File {
 fn a_place_that_cant_be_locked() {
     let (folder, source, program) = endless("debugging_no_lock");
     fs::create_dir(folder.join("endless.pdb.crust-lock")).unwrap();
-    let output = build_there(&source, &program, false);
+    let output = build_there(&source, &program, Profile::Debug);
     assert_eq!(output.status.code(), Some(2));
     let message = text(&output.stderr);
     assert!(message.contains("can't replace") && !message.contains("another build"), "{message}");
@@ -389,14 +390,14 @@ fn after_a_build_that_was_almost_done() {
     fs::write(folder.join("endless.pdb.crust-old"), "from another program").unwrap();
     // The next one fails, and must not take that file for the right one.
     let busy = in_debugger(&program.with_extension("pdb"));
-    let output = build_there(&source, &program, false);
+    let output = build_there(&source, &program, Profile::Debug);
     assert_eq!(output.status.code(), Some(2));
     let message = text(&output.stderr);
     assert!(!message.contains("doesn't fit"), "{message}");
     assert_eq!(names(&folder), ["endless.crust", "endless.exe", "endless.pdb"]);
     drop(busy);
     let running = Running::start(&program);
-    assert_eq!(build_there(&source, &program, false).status.code(), Some(2));
+    assert_eq!(build_there(&source, &program, Profile::Debug).status.code(), Some(2));
     assert!(files(&program) == old);
     drop(running);
 }
@@ -406,7 +407,7 @@ fn endless(test: &str) -> (PathBuf, PathBuf, PathBuf) {
     let folder = folder(test);
     let (source, program) = (folder.join("endless.crust"), folder.join("endless.exe"));
     fs::write(&source, ENDLESS).unwrap();
-    build(&source, &program, false);
+    build(&source, &program, Profile::Debug);
     (folder, source, program)
 }
 
@@ -417,7 +418,7 @@ fn build_again<T>(test: &str, use_it: impl FnOnce(&Path) -> T) -> String {
     let old = files(&program);
     fs::write(&source, CHANGED).unwrap();
     let busy = use_it(&program);
-    let output = build_there(&source, &program, false);
+    let output = build_there(&source, &program, Profile::Debug);
     assert_eq!(output.status.code(), Some(2));
     assert!(old == files(&program), "the old files must stay");
     assert_eq!(names(&folder), ["endless.crust", "endless.exe", "endless.pdb"]);
@@ -436,7 +437,7 @@ fn a_running_program_without_a_pdb() {
     let (folder, source, program) = endless("debugging_no_pdb");
     fs::remove_file(program.with_extension("pdb")).unwrap();
     let running = Running::start(&program);
-    assert_eq!(build_there(&source, &program, false).status.code(), Some(2));
+    assert_eq!(build_there(&source, &program, Profile::Debug).status.code(), Some(2));
     assert_eq!(names(&folder), ["endless.crust", "endless.exe"]);
     drop(running);
 }
@@ -448,7 +449,7 @@ fn different_programs_in_one_place_at_once() {
     fs::write(&changed, CHANGED).unwrap();
     let build_many = |code| {
         let results = side_by_side(8, |index| {
-            build_there(if index % 2 == 0 { &source } else { &changed }, &program, index % 3 == 0)
+            build_there(if index % 2 == 0 { &source } else { &changed }, &program, PROFILES[index % 3])
         });
         for result in results {
             assert_eq!(result.status.code(), Some(code), "{}", text(&result.stderr));
@@ -458,7 +459,7 @@ fn different_programs_in_one_place_at_once() {
     };
     (0..4).for_each(|_| build_many(0));
     // None of them may take the `.pdb` of a program that runs.
-    build(&source, &program, false);
+    build(&source, &program, Profile::Debug);
     let (old, running) = (files(&program), Running::start(&program));
     (0..4).for_each(|_| build_many(2));
     assert!(files(&program) == old);
@@ -477,7 +478,7 @@ fn after_a_build_that_was_stopped() {
         fs::write(&info, &old[1][..5000]).unwrap();
         fs::write(folder.join("endless.exe.crust-new"), "new").unwrap();
         let running = is_running.then(|| Running::start(&program));
-        let output = build_there(&source, &program, false);
+        let output = build_there(&source, &program, Profile::Debug);
         assert_eq!(output.status.code(), Some(if is_running { 2 } else { 0 }), "{}", text(&output.stderr));
         assert!(files(&program)[0] == old[0] && belong_together(&program));
         assert_eq!(names(&folder), ["endless.crust", "endless.exe", "endless.pdb"]);

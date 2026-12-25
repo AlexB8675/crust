@@ -5,11 +5,14 @@
 
 mod common;
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use common::{build_and_start, crust, folder, junction, output_folder, text, write_files};
+use common::{
+    PROFILES, Profile, build_and_start, crust, folder, junction, option, output_folder, text, write_files,
+};
 
 /// Runs `crust` with a path as its last argument. Returns the exit code, the output and the errors.
 fn run(args: &[&str], path: &Path) -> (Option<i32>, String, String) {
@@ -34,25 +37,25 @@ fn projects_do_what_is_expected() {
     projects.sort();
     let mut problems = Vec::new();
     for project in projects {
-        for release in [false, true] {
+        for profile in PROFILES {
             let mut args = vec!["run", "-o", exe.to_str().unwrap()];
-            args.extend(release.then_some("--release"));
+            args.extend(option(profile).and_then(OsStr::to_str));
             let (code, output, errors) = run(&args, &project);
             let code = code.expect("it ends by itself");
             let found = format!("exit code: {code}\n\noutput:\n{output}\nerrors:\n{errors}");
             let expected_path = project.join("expected.txt");
-            if bless && !release {
+            if bless && profile == Profile::Debug {
                 fs::write(&expected_path, &found).unwrap();
             }
             let expected = fs::read(&expected_path).map(|bytes| text(&bytes)).unwrap_or_default();
             if found != expected {
                 let name = project.display();
-                problems.push(format!("{name}, release: {release}\nexpected:\n{expected}\nfound:\n{found}"));
+                problems.push(format!("{name}, {profile:?}\nexpected:\n{expected}\nfound:\n{found}"));
             }
-            let built = build_and_start(&project, &exe, release);
+            let built = build_and_start(&project, &exe, profile);
             if (built.status.code(), text(&built.stdout), text(&built.stderr)) != (Some(code), output, errors)
             {
-                problems.push(format!("{}, release: {release}: `crust build` differs", project.display()));
+                problems.push(format!("{}, {profile:?}: `crust build` differs", project.display()));
             }
         }
     }

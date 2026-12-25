@@ -69,8 +69,15 @@ This builds `crust` itself as `target/release/crust.exe`, which has these comman
 | `crust explain E0300` | Explains an error. |
 
 The first three take a file such as `hmm.crust`, the folder of a project, or nothing: then it is the project that the
-current folder is in. `--release` optimizes the program. `--dump=mir` and similar options show what the compiler makes
-of it.
+current folder is in. `--dump=mir` and similar options show what the compiler makes of it.
+
+There are three kinds of builds:
+
+| Option | Optimized | Stops with a message at an overflow, an index out of range or a division by zero |
+|---|---|---|
+| none, a debug build | no | yes |
+| `--dev` | yes | yes |
+| `--release` | yes | no: numbers wrap, and the others are [undefined](docs/undefined/release-builds.md) |
 
 ### Projects
 
@@ -106,7 +113,7 @@ devenv /debugexe build\debug\NAME.exe
 Press F11 to start, and it stops in `main`. Open a source file with File > Open and click beside a line to set a
 breakpoint. Variables, text, slices and enums look as they do in the source. LLVM's `lldb` works too.
 
-With `--release` there are breakpoints as well, but many variables have been optimized away.
+With `--dev` and `--release` there are breakpoints as well, but many variables have been optimized away.
 
 ## Working on the compiler
 

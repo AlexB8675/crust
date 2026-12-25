@@ -1,5 +1,5 @@
-// debug exit: 101
-// debug stderr: index_out_of_range.crust:7:30: index 5 is out of bounds for length 3
+// checked exit: 101
+// checked stderr: index_out_of_range.crust:7:30: index 5 is out of bounds for length 3
 // release undefined: the index is out of range
 
 fn at(i: usize) -> usize { i }

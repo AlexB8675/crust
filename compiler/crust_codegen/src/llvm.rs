@@ -177,7 +177,7 @@ fn create_machine(options: &Options) -> Result<LLVMTargetMachineRef, CodegenErro
     let (cpu, features) = find_cpu(&options.cpu)?;
     let level = match options.profile {
         Profile::Debug => LLVMCodeGenOptLevel::LLVMCodeGenLevelNone,
-        Profile::Release => LLVMCodeGenOptLevel::LLVMCodeGenLevelAggressive,
+        Profile::Dev | Profile::Release => LLVMCodeGenOptLevel::LLVMCodeGenLevelAggressive,
     };
     let (reloc, model) = (LLVMRelocMode::LLVMRelocDefault, LLVMCodeModel::LLVMCodeModelDefault);
     let llvm_options = LLVM_OPTIONS.map(CStr::as_ptr);
@@ -803,7 +803,7 @@ impl Session {
     }
 
     pub fn optimize(&self, profile: Profile) -> Result<(), CodegenError> {
-        if profile == Profile::Debug {
+        if !profile.is_optimized() {
             return self.run(c"default<O0>");
         }
         if !self.functions_with_scopes().is_empty() {

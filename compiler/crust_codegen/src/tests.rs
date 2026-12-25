@@ -5,7 +5,7 @@ use crust_source::{Interner, SourceMap};
 use crust_syntax::PrimitiveType;
 use crust_typeck::{Layouts, Types};
 
-use crate::Profile::{Debug, Release};
+use crate::Profile::{Debug, Dev, Release};
 use crate::*;
 
 mod aliasing;
@@ -49,7 +49,7 @@ fn compile(source: &str, profile: Profile) -> Compiled {
     let typed = crust_typeck::check(&hir, &names, &mut out);
     let errors = out.into_sorted();
     assert!(errors.is_empty(), "{source}: {errors:?}");
-    let mut program = crust_mir::build(&hir, &typed, &names, BuildOptions { debug_checks: profile == Debug });
+    let mut program = crust_mir::build(&hir, &typed, &names, BuildOptions { checks: profile.has_checks() });
     crust_mir::simplify(&mut program);
     assert_eq!(crust_mir::verify(&program, &typed.types), Ok(()));
     let reachable = crust_mono::reachable(&program, program.main.unwrap());
@@ -488,14 +488,58 @@ fn slices_are_two_values() {
 }
 
 #[test]
-fn only_debug_builds_check_bounds() {
+fn release_builds_check_nothing() {
     let source = format!(
         "{C} extern \"C\" {{ fn values(n: *usize) -> *f64; }}
         fn value(s: *const [f64], a: [f64; 9], i: usize) -> f64 {{ s[i] + a[i] + (&s[i..2 * i])[0] }}
         fn main() {{ let mut n = 0; let p = values(&n); put(value(&p[0..n], [get(); 9], n)); }}"
     );
     assert_eq!(ir(&source, Debug).matches("call void @crust_rt.panic_numbers(").count(), 5);
+    assert_contains(&ir(&source, Dev), &["call fastcc void @crust_rt.panic_numbers("]);
     assert!(!ir(&source, Release).contains("crust_rt.panic"));
+
+    let calls = "extern \"C\" { fn a() -> i32; fn b() -> i32; }";
+    for body in ["a() / b()", "a() % b()", "a() + b()", "-a()", "a() << b()"] {
+        let source = format!("{calls} fn main() -> i32 {{ {body} }}");
+        for (profile, has_checks) in [(Debug, true), (Dev, true), (Release, false)] {
+            let ir = ir(&source, profile);
+            assert_eq!(ir.contains("@crust_rt.panic("), has_checks, "{body}, {profile:?}:\n{ir}");
+        }
+    }
+}
+
+/// What a program says itself isn't a check.
+#[test]
+fn panics_are_in_every_build() {
+    let source = "extern \"C\" { fn a() -> i32; } fn main() { if a() == 0 { panic!(\"no\"); } }";
+    for profile in [Debug, Dev, Release] {
+        assert_contains(&ir(source, profile), &["@crust_rt.panic("]);
+    }
+}
+
+#[test]
+fn dev_builds_have_no_check_where_it_is_not_needed() {
+    let source = |body: &str| {
+        format!(
+            "{C} extern \"C\" {{ fn values(n: *usize) -> *f64; }}
+            fn total(s: *const [f64], a: [f64; 9]) -> f64 {{ let mut t = 0.0; let mut i = 0; {body} t }}
+            fn main() {{
+                let mut n = 0; let p = values(&n);
+                put(total(&p[0..n], [get(); 9]));
+            }}"
+        )
+    };
+    for body in [
+        "while i < s.len() { t += s[i]; i += 1; }",
+        "while i < a.len() { t += a[i]; i += 1; }",
+        "while i < 9 { t += a[i]; i += 1; }",
+        "let r = &s[..]; while i < r.len() { t += r[i]; i += 1; }",
+    ] {
+        let dev = ir(&source(body), Dev);
+        assert!(!dev.contains("crust_rt.panic"), "{body}:\n{dev}");
+    }
+    let too_far = ir(&source("while i <= s.len() { t += s[i]; i += 1; }"), Dev);
+    assert!(too_far.contains("void @crust_rt.panic_numbers("), "{too_far}");
 }
 
 /// A check for each value would keep LLVM from working on several at once.

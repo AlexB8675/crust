@@ -8,7 +8,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use common::{build, crust, folder, side_by_side, text};
+use common::{PROFILES, Profile, build, crust, folder, side_by_side, text};
 
 /// The names and texts of all pages, in order.
 fn pages() -> Vec<(String, String)> {
@@ -43,18 +43,32 @@ fn examples_on_the_pages_about_undefined_behaviour() {
         let returns: String = returns.chars().take_while(char::is_ascii_digit).collect();
 
         let mut problems = Vec::new();
-        for release in [false, true] {
-            build(&folder, &format!("{name}-wrong"), wrong, release);
-            let exe = build(&folder, name, right, release);
+        for profile in PROFILES {
+            build(&folder, &format!("{name}-wrong"), wrong, profile);
+            let exe = build(&folder, name, right, profile);
             let code = Command::new(exe).status().unwrap().code();
             if code != returns.parse().ok() {
-                problems.push(format!("{name}, release: {release}: returns {code:?}, not {returns}"));
+                problems.push(format!("{name}, {profile:?}: returns {code:?}, not {returns}"));
             }
         }
         problems
     });
     let problems = problems.concat();
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+}
+
+/// The page about release builds says that the others stop at the mistake.
+#[test]
+fn other_builds_find_what_release_builds_do_not_check() {
+    let folder = folder("not-checked");
+    let (_, page) = pages().into_iter().find(|(name, _)| name == "release-builds").unwrap();
+    let example = page.split("```crust\n").nth(1).unwrap().split("```").next().unwrap();
+    let message = page.split("```\npanic at example.crust:").nth(1).unwrap().lines().next().unwrap();
+    for profile in [Profile::Debug, Profile::Dev] {
+        let output = Command::new(build(&folder, "example", example, profile)).output().unwrap();
+        assert_eq!(output.status.code(), Some(101), "{profile:?}");
+        assert!(text(&output.stderr).trim_end().ends_with(message), "{}", text(&output.stderr));
+    }
 }
 
 /// The page about the aliasing rule says how to find a missing `alias`.

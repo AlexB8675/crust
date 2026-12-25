@@ -16,6 +16,7 @@ viewer/
   build/debug/viewer.exe
   build/debug/viewer.pdb   what debuggers need, see the page on code generation
   build/run/debug/viewer.exe    what `crust run` starts, without a .pdb
+  build/dev, build/release      the same for `--dev` and `--release`
 ```
 
 `crust build`, `run` and `check` take the folder of a project, or a single `.crust` file, which is a program with one

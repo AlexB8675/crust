@@ -22,15 +22,17 @@ PATH is a `.crust` file or the folder of a project, which has a `crust.toml`. Wi
 the project that the current folder is in.
 
 Options for build, run and check:
-  --release       Optimize the program, and let integers wrap instead of panic
+  --dev           Optimize the program, and let it check itself like a debug build
+  --release       Optimize the program, and leave the checks out: integers wrap, and other
+                  mistakes, such as an index out of range, can do anything
   --cpu NAME      Build for x86-64, x86-64-v2, x86-64-v3 (default), x86-64-v4 or native
   --assume-alias  Optimize without the aliasing rule, as if every parameter had an `alias`.
                   If that makes a wrong result disappear, an `alias` is missing
   --dump STAGE    Print what the compiler made of the program, and stop:
                   ast, hir, mir, mir-graph or llvm-ir
-  -o PATH         Where to put the program: a file, or a folder. The default is build/debug or
-                  build/release, in the project or beside the source file. For `run`, it is
-                  build/run/debug or build/run/release
+  -o PATH         Where to put the program: a file, or a folder. The default is build/debug,
+                  build/dev or build/release, in the project or beside the source file. For
+                  `run`, it is build/run/debug and so on
 ";
 
 #[derive(Debug)]
@@ -97,7 +99,7 @@ fn compile(action: Action, mut args: impl Iterator<Item = OsString>) -> Result<C
             Some((name, value)) if name.starts_with("--") => (name, Some(OsString::from(value))),
             _ => (text, None),
         };
-        if given.is_some() && matches!(name, "--release" | "--assume-alias" | "--help") {
+        if given.is_some() && matches!(name, "--dev" | "--release" | "--assume-alias" | "--help") {
             return Err(format!("`{name}` takes no value"));
         }
         let value = |what| {
@@ -105,7 +107,8 @@ fn compile(action: Action, mut args: impl Iterator<Item = OsString>) -> Result<C
             value.ok_or(format!("`{name}` needs {what}"))
         };
         match name {
-            "--release" => request.profile = Profile::Release,
+            "--dev" => choose(&mut request.profile, Profile::Dev)?,
+            "--release" => choose(&mut request.profile, Profile::Release)?,
             "--assume-alias" => request.assume_alias = true,
             "--cpu" => request.cpu = value("the name of a processor")?.display().to_string(),
             "--dump" => dump = Some(stage(&value("a stage")?)?),
@@ -119,6 +122,15 @@ fn compile(action: Action, mut args: impl Iterator<Item = OsString>) -> Result<C
         }
     }
     Ok(Command::Compile(Compile { action, path, dump, request }))
+}
+
+/// Sets the profile, unless there is an option for another one already.
+fn choose(profile: &mut Profile, wanted: Profile) -> Result<(), String> {
+    if *profile != Profile::Debug && *profile != wanted {
+        return Err("only one of `--dev` and `--release` can be given".into());
+    }
+    *profile = wanted;
+    Ok(())
 }
 
 fn stage(name: &OsString) -> Result<Dump, String> {
@@ -172,6 +184,18 @@ mod tests {
     }
 
     #[test]
+    fn each_build_has_its_option() {
+        for (args, profile) in [
+            ("build", Profile::Debug),
+            ("run a.crust --dev", Profile::Dev),
+            ("check --release", Profile::Release),
+            ("build --dev a.crust --dev", Profile::Dev),
+        ] {
+            assert_eq!(compiled(args).request.profile, profile, "{args}");
+        }
+    }
+
+    #[test]
     fn the_path_can_be_left_out() {
         for args in ["build", "run --release", "check --dump=mir"] {
             assert_eq!(compiled(args).path, None);
@@ -189,6 +213,9 @@ mod tests {
             ("build a.crust --cpu=", "`--cpu` needs the name of a processor"),
             ("check a.crust --dump=all", "unknown stage `all`; use ast, hir, mir, mir-graph or llvm-ir"),
             ("build a.crust --release=false", "`--release` takes no value"),
+            ("build a.crust --dev=1", "`--dev` takes no value"),
+            ("build a.crust --dev --release", "only one of `--dev` and `--release` can be given"),
+            ("run --release --cpu native --dev", "only one of `--dev` and `--release` can be given"),
             ("run a.crust --assume-alias=no", "`--assume-alias` takes no value"),
             ("check a.crust --help=build", "`--help` takes no value"),
             ("explain", "`crust explain` needs an error code, such as E0300"),

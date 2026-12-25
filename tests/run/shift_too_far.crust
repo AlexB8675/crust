@@ -1,5 +1,5 @@
-// debug exit: 101
-// debug stderr: shift amount too large
+// checked exit: 101
+// checked stderr: shift amount too large
 // release exit: 2
 
 fn shift(n: i32, by: i64) -> i32 { n << by }

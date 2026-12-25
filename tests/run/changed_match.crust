@@ -1,5 +1,6 @@
-// exit: 101
-// stderr: changed_match.crust:18:5: the matched value changed during the match
+// checked exit: 101
+// checked stderr: changed_match.crust:19:5: the matched value changed during the match
+// release undefined: no arm covers the new value
 
 // The arms cover every value, but the condition replaces it by one that the arms before have already refused.
 

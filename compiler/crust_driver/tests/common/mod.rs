@@ -10,6 +10,19 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+pub use crust_codegen::Profile;
+
+pub const PROFILES: [Profile; 3] = [Profile::Debug, Profile::Dev, Profile::Release];
+
+/// The option of `crust` that chooses a profile. Debug builds need none.
+pub fn option(profile: Profile) -> Option<&'static OsStr> {
+    match profile {
+        Profile::Debug => None,
+        Profile::Dev => Some("--dev".as_ref()),
+        Profile::Release => Some("--release".as_ref()),
+    }
+}
+
 /// Runs `crust` and waits for it.
 pub fn crust<A: AsRef<OsStr>>(args: impl IntoIterator<Item = A>) -> Output {
     Command::new(env!("CARGO_BIN_EXE_crust")).args(args).output().expect("`crust` starts")
@@ -17,9 +30,9 @@ pub fn crust<A: AsRef<OsStr>>(args: impl IntoIterator<Item = A>) -> Output {
 
 /// Builds a program with debug information and starts it, which must do the same as `crust run`. If it can't be built,
 /// this returns what the compiler says.
-pub fn build_and_start(source: &Path, program: &Path, release: bool) -> Output {
+pub fn build_and_start(source: &Path, program: &Path, profile: Profile) -> Output {
     let args = ["build".as_ref(), source.as_os_str(), "-o".as_ref(), program.as_os_str()];
-    let built = crust(args.into_iter().chain(release.then_some("--release".as_ref())));
+    let built = crust(args.into_iter().chain(option(profile)));
     if built.status.success() { Command::new(program).output().expect("the program starts") } else { built }
 }
 
@@ -154,21 +167,18 @@ pub fn side_by_side<T: Send>(count: usize, work: impl Fn(usize) -> T + Sync) -> 
     results.into_iter().map(|(_, result)| result).collect()
 }
 
-/// Builds a program. Each profile gets its own copy of the source, so that both can be built at the same time.
-pub fn build(folder: &Path, name: &str, source: &str, release: bool) -> PathBuf {
-    let (path, exe) =
-        (folder.join(format!("{name}{release}.crust")), folder.join(format!("{name}{release}.exe")));
+/// Builds a program. Each profile gets its own copy of the source, so that all can be built at the same time.
+pub fn build(folder: &Path, name: &str, source: &str, profile: Profile) -> PathBuf {
+    let file = |extension| folder.join(format!("{name}-{}.{extension}", profile.name()));
+    let (path, exe) = (file("crust"), file("exe"));
     fs::write(&path, source).unwrap();
-    let mut args = vec!["build".as_ref(), path.as_os_str(), "-o".as_ref(), exe.as_os_str()];
-    if release {
-        args.push("--release".as_ref());
-    }
-    let built = crust(args);
+    let args = ["build".as_ref(), path.as_os_str(), "-o".as_ref(), exe.as_os_str()];
+    let built = crust(args.into_iter().chain(option(profile)));
     assert!(built.status.success(), "{}", text(&built.stderr));
     exe
 }
 
-/// Compiles the same program in both languages and runs it, in Crust once for each profile (`true` stands for release).
+/// Compiles the same program in both languages and runs it, in Crust once for each profile.
 /// Neither text has a `main` or the function `put`, which prints a character: they start with `run`.
 /// Returns how the results differ.
 pub fn compare_with_rust(
@@ -176,7 +186,7 @@ pub fn compare_with_rust(
     name: &str,
     in_crust: &str,
     in_rust: &str,
-    releases: &[bool],
+    profiles: &[Profile],
 ) -> Vec<String> {
     let declaration = "extern \"C\" { fn putchar(c: i32) -> i32; }";
     let in_crust =
@@ -185,11 +195,11 @@ pub fn compare_with_rust(
         "{declaration}\nfn put(c: i32) {{ unsafe {{ putchar(c); }} }}\n{in_rust}#[allow(unused_unsafe)]\n\
          fn main() {{ unsafe {{ run(); }} }}\n"
     );
-    // Calculations that overflow end a debug program, and wrap in a release program.
-    let wanted = |release: bool| {
-        let checks = if release { "overflow-checks=off" } else { "overflow-checks=on" };
+    // Calculations that overflow end a program with checks, and wrap in one without.
+    let wanted = |has_checks: bool| {
+        let checks = if has_checks { "overflow-checks=on" } else { "overflow-checks=off" };
         let (path, exe) =
-            (folder.join(format!("{name}.rs")), folder.join(format!("{name}-rust{release}.exe")));
+            (folder.join(format!("{name}.rs")), folder.join(format!("{name}-rust-{has_checks}.exe")));
         fs::write(&path, &in_rust).unwrap();
         let mut rustc = Command::new("rustc");
         rustc.args(["--edition=2021", "--cap-lints=allow", "-C", checks, "-o"]).args([&exe, &path]);
@@ -197,9 +207,8 @@ pub fn compare_with_rust(
         assert!(built.status.success(), "{name}, Rust: {}", text(&built.stderr));
         Command::new(&exe).output().unwrap()
     };
-    let compare = |release: &bool| {
-        let wanted = wanted(*release);
-        let exe = build(folder, name, &in_crust, *release);
+    let compare = |profile: Profile, wanted: &Output| {
+        let exe = build(folder, name, &in_crust, profile);
         let found = Command::new(&exe).output().unwrap();
         if found.status.code() == wanted.status.code() && found.stdout == wanted.stdout {
             return None;
@@ -207,12 +216,20 @@ pub fn compare_with_rust(
         let (wanted_out, found_out) = (text(&wanted.stdout), text(&found.stdout));
         let line = wanted_out.lines().zip(found_out.lines()).position(|(a, b)| a != b);
         Some(format!(
-            "{name}, release: {release}: Rust {:?}, Crust {:?}, first different line {line:?}\n{}{}",
+            "{name}, {profile:?}: Rust {:?}, Crust {:?}, first different line {line:?}\n{}{}",
             wanted.status.code(),
             found.status.code(),
             text(&wanted.stderr),
             text(&found.stderr),
         ))
     };
-    releases.iter().filter_map(compare).collect()
+    let mut problems = Vec::new();
+    for has_checks in [true, false] {
+        let same: Vec<_> = profiles.iter().filter(|profile| profile.has_checks() == has_checks).collect();
+        if !same.is_empty() {
+            let wanted = wanted(has_checks);
+            problems.extend(same.into_iter().filter_map(|profile| compare(*profile, &wanted)));
+        }
+    }
+    problems
 }

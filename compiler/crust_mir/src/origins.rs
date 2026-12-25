@@ -454,7 +454,8 @@ impl<'a> Flow<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{Built, RELEASE, built};
+    use crate::BuildOptions;
+    use crate::tests::{Built, DEBUG, RELEASE, built};
 
     const ITEMS: &str = "
         struct N { value: i32, next: *N, at: *i32 }
@@ -585,7 +586,11 @@ mod tests {
 
     /// What escapes from the function `f`, what it returns, and what it touches.
     fn summary(source: &str) -> [String; 3] {
-        let built = built(&format!("{ITEMS} {source}"), RELEASE);
+        summary_in(source, RELEASE)
+    }
+
+    fn summary_in(source: &str, options: BuildOptions) -> [String; 3] {
+        let built = built(&format!("{ITEMS} {source}"), options);
         let (id, summaries) = summaries_of(&built, "f");
         let Summary { escapes, returns, touches } = summaries[id];
         let params = |params| describe(&built, id, &Origin { params, elsewhere: false });
@@ -613,8 +618,7 @@ mod tests {
             ("fn f(a: *N) -> *i32 { &a.next.value }", ["", "", "a"]),
             ("fn f(a: *N) -> *i32 { &a.next.next.value }", ["", "", "a elsewhere"]),
             ("fn f(a: *[i32], i: usize) -> i32 { a[i] }", ["", "", "a"]),
-            // Checks and messages can end the program.
-            ("fn f(a: *i32, b: i32) -> i32 { *a / b }", ["", "", "a elsewhere"]),
+            // Whatever ends the program could do anything before.
             ("fn f(a: *i32) { panic!(\"no\"); }", ["", "", "elsewhere"]),
             ("fn f(a: str, b: str) -> bool { a == b }", ["", "", "a b"]),
             ("fn f(a: Maybe) -> bool { match a { Maybe::None => true, _ => false } }", ["", "", ""]),
@@ -624,6 +628,9 @@ mod tests {
         ] {
             assert_eq!(summary(function), want, "{function}");
         }
+        // The same goes for checks.
+        let element = "fn f(a: *[i32], i: usize) -> i32 { a[i] }";
+        assert_eq!(summary_in(element, DEBUG), ["", "", "a elsewhere"]);
     }
 
     /// The bytes of whatever gets to memory can be read as a number, by whoever has another pointer to it.

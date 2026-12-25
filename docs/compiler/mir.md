@@ -46,9 +46,9 @@ flow of a program run here, and it is what code generation reads.
 - A `switch` is on a whole number, a `char` or a `bool`, and has each case once.
 - Every scope comes after the one around it, and the first one, the function, has none around it.
 
-Integer operators in an `Rvalue` always wrap. Where the language wants a panic, an `assert` comes first. Dividing by
-zero and shifting too far have no result at all, so something always comes before them that rules it out. Using a value
-that an array or a slice doesn't have is undefined, and only debug builds check it first.
+Integer operators in an `Rvalue` always wrap. Where the language wants a panic, an `assert` comes first. Shifting too
+far has no result at all, so something always comes before it that rules it out. Dividing by zero and using a value that
+an array or a slice doesn't have are undefined. A release build has no checks for them.
 
 ## Building
 
@@ -135,7 +135,7 @@ than the source, although a value may be tested twice in rare cases.
   one again. (Rust runs it for each alternative.)
 - **A condition that could change the matched value**, by an assignment or a call, makes everything known before it
   worthless. The rows below are then tested from the start, but never those above. If the value has become one that
-  they don't cover, the program panics with `the matched value changed during the match`.
+  they don't cover, the program panics with `the matched value changed during the match`, except in a release build.
 - **Values that don't exist**, such as an unknown variant, lead to a block that ends with `unreachable`.
 
 ### Arrays, slices and text
@@ -154,7 +154,7 @@ than the source, although a value may be tested twice in rare cases.
 | `read(&a)`, where a slice is needed | `_2 = &_1`, `_3 = slice(_2, 3)`, `read(_3)` |
 | `panic!("no")` | `panic "no"`, and nothing after it |
 
-The checks that a value or a part exists are only in debug builds. `is_char_start` is in every build.
+Release builds have none of these checks.
 
 An array is built in place like a struct, with the same exception for a variable that already exists. `a[i] = x`
 needs a value in all of `a`, because nobody knows which ones have one.
@@ -165,15 +165,16 @@ an index that is in a variable that can change is copied first, and so is the la
 
 ### Checks
 
-| Operation | Debug build | Release build |
+| Operation | Debug and dev builds | Release build |
 |---|---|---|
 | `+` `-` `*` on integers | panics if the result doesn't fit | wraps |
 | `-x` on integers | panics for the smallest value | wraps |
 | `<<` `>>` | panics if the amount is not below the width | uses the low bits of the amount |
-| `/` `%` on integers | panics for 0, and for the smallest value by -1 | the same |
-| `a[i]` on arrays and slices | panics if there is no such value | [undefined](../undefined/out-of-range.md) then |
+| `/` `%` on integers | panics for 0, and for the smallest value by -1 | [undefined](../undefined/release-builds.md) then |
+| `a[i]` on arrays and slices | panics if there is no such value | undefined then |
 | `&a[m..n]`, also on a pointer | panics if `m > n`, or if `n` is larger than the length, which a pointer doesn't have | undefined then |
-| `&t[m..n]` on text | also panics if an end is inside a character | the same, but only for this |
+| `&t[m..n]` on text | also panics if an end is inside a character | undefined then |
+| `match`, with a condition that may change the matched value | panics if no arm covers the new value | undefined then |
 
 Checks that a constant makes unnecessary are left out: `n / 2` has none.
 

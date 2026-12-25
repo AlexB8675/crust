@@ -8,8 +8,8 @@ use crust_typeck::{TypeId, Typed, check};
 
 use crate::*;
 
-const DEBUG: BuildOptions = BuildOptions { debug_checks: true };
-pub(crate) const RELEASE: BuildOptions = BuildOptions { debug_checks: false };
+pub(crate) const DEBUG: BuildOptions = BuildOptions { checks: true };
+pub(crate) const RELEASE: BuildOptions = BuildOptions { checks: false };
 const SUM: &str = include_str!("../../../tests/run/sum.crust");
 
 pub(crate) struct Built {
@@ -112,8 +112,9 @@ fn checks_depend_on_the_build() {
     let add = "fn f(a: i32, b: i32) -> i32 { a + b }";
     assert!(mir(add, DEBUG).contains("assert !_3, \"overflow in addition\" -> bb1;"));
     assert!(!mir(add, RELEASE).contains("assert"));
-    assert_eq!(count("fn f(a: i32, b: i32) -> i32 { a / b }", RELEASE), 2, "zero, and the smallest / -1");
-    assert_eq!(count("fn f(a: u32, b: u32) -> u32 { a / b }", RELEASE), 1);
+    assert_eq!(count("fn f(a: i32, b: i32) -> i32 { a / b }", DEBUG), 2, "zero, and the smallest / -1");
+    assert_eq!(count("fn f(a: u32, b: u32) -> u32 { a % b }", DEBUG), 1);
+    assert_eq!(count("fn f(a: i32, b: i32) -> i32 { a / b % b }", RELEASE), 0);
     assert_eq!(count("fn f(a: f64, b: f64) -> f64 { a / b }", DEBUG), 0);
     assert_eq!(count("fn f(a: i32) -> i32 { a % 7 }", DEBUG), 0, "7 is neither 0 nor -1");
     assert_eq!(count("fn f(a: i32) -> i32 { -a }", DEBUG), 1);
@@ -256,7 +257,9 @@ fn operands_are_evaluated_left_to_right() {
 #[test]
 fn dropped_values_are_not_computed_but_still_checked() {
     let text = blocks("fn f(a: i32) { a + 1; 7 / a; }", RELEASE);
-    assert!(!text.contains("_1 + 1") && !text.contains("7_i32 / _1"), "{text}");
+    assert!(!text.contains("_1"), "{text}");
+    let text = blocks("fn f(a: i32) { 7 / a; }", DEBUG);
+    assert!(!text.contains("7_i32 / _1"), "{text}");
     assert_in_order(&text, &["_1 == 0_i32", "\"division by zero\"", "return;"]);
     assert_in_order(&blocks("fn f(a: i32) { a + 1; }", DEBUG), &["overflows(_1 + 1_i32)", "assert"]);
 }
@@ -434,7 +437,7 @@ fn verifier_catches_wrong_types_and_bad_blocks() {
 
 #[test]
 fn the_graph_names_every_block_and_escapes_text() {
-    let built = built("fn f(a: i32, b: i32) -> i32 { a / b }", RELEASE);
+    let built = built("fn f(a: i32, b: i32) -> i32 { a / b }", DEBUG);
     let graph = print_graph(&built.program, &built.typed.types, &built.names);
     assert!(graph.contains("\"f.bb0\" -> \"f.bb1\""), "{graph}");
     assert!(graph.contains("\\\"division by zero\\\""), "{graph}");
@@ -445,10 +448,7 @@ fn the_example_in_the_documentation_is_right() {
     let page = include_str!("../../../docs/compiler/mir.md");
     let example = page.split_once("## Example").unwrap().1;
     let blocks: Vec<&str> = example.split("```").collect();
-    assert_eq!(
-        mir(blocks[1].strip_prefix("crust\n").unwrap(), RELEASE),
-        blocks[3].strip_prefix('\n').unwrap()
-    );
+    assert_eq!(mir(blocks[1].strip_prefix("crust\n").unwrap(), DEBUG), blocks[3].strip_prefix('\n').unwrap());
 }
 
 #[test]
@@ -758,7 +758,7 @@ fn parts_of_slices_are_checked() {
 }
 
 #[test]
-fn release_builds_have_no_bounds_checks() {
+fn release_builds_trust_every_index_and_range() {
     for (function, want) in [
         ("fn f(a: [i32; 3], i: usize) -> i32 { a[i] }", &["_0 = _1[_2];"][..]),
         (
@@ -784,17 +784,14 @@ fn release_builds_have_no_bounds_checks() {
                 "_0 = slice(_6, _7);",
             ],
         ),
-        // A text always has whole characters.
         (
             "fn f(t: str, a: usize) -> str { &t[a..] }",
             &[
                 "_3 = len(_1);",
-                "_4 = is_char_start(_1, _2);",
-                "assert _4, \"byte _2 is inside a character of a text with _3 bytes\" -> bb1;",
-                "_5 = pointer(_1);",
-                "_6 = offset(_5, _2);",
-                "_7 = _3 - _2;",
-                "_0 = slice(_6, _7);",
+                "_4 = pointer(_1);",
+                "_5 = offset(_4, _2);",
+                "_6 = _3 - _2;",
+                "_0 = slice(_5, _6);",
             ],
         ),
     ] {
@@ -1108,7 +1105,8 @@ fn guards_go_on_with_the_arms_below() {
             "fn check(p: *i32) -> bool {{ true }}
             fn f(w: (i32, i32), p: *(i32, i32)) -> i32 {{ let mut v = w; {arms} }}"
         );
-        let text = blocks(&source, RELEASE);
+        assert!(!blocks(&source, RELEASE).contains("the matched value changed"));
+        let text = blocks(&source, DEBUG);
         ["= check(", "the matched value changed", "switch"].map(|part| text.matches(part).count())
     };
     let guard = "if check(&v.0)";

@@ -1,5 +1,6 @@
-// exit: 101
-// stderr: inside_a_character.crust:9:17: byte 1 is inside a character of a text with 6 bytes
+// checked exit: 101
+// checked stderr: inside_a_character.crust:10:17: byte 1 is inside a character of a text with 6 bytes
+// release undefined: the range cuts a character in half
 
 fn at(i: usize) -> usize { i }
 

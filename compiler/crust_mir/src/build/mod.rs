@@ -19,9 +19,10 @@ use crate::mir::*;
 
 #[derive(Clone, Copy, Debug)]
 pub struct BuildOptions {
-    /// Whether the program panics where only debug builds do: when the result of `+`, `-`, `*`, a negation or a shift
-    /// doesn't fit, and when an index or a range isn't inside its array, slice or text.
-    pub debug_checks: bool,
+    /// Whether the program panics when a calculation has no result or one that doesn't fit, when an index or a range
+    /// isn't inside its array, slice or text, when a range cuts a character in half, and when a matched value changes
+    /// to one without an arm. Otherwise, integers wrap, and everything else must not happen.
+    pub checks: bool,
 }
 
 /// Builds every function and global variable of a program that has no errors.

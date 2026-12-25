@@ -96,8 +96,8 @@ passed as a whole byte that is 0 or 1.
 The two that end the program are marked `cold` and `noinline`, so LLVM moves the calls out of the way of the normal
 path.
 
-**Bounds checks** are only in debug builds. In a loop such as `while i < b.used { … b.items[i] … }` LLVM can't know that
-they always hold, and with a check for each value it wouldn't vectorize the loop.
+**Checks** are only in debug and dev builds. In a loop such as `while i < b.used { … b.items[i] … }` LLVM can't know
+that the index is always in range, and with a check for each value it wouldn't vectorize the loop.
 
 **Promises to LLVM.** Parameters and results of Crust functions are marked `noundef`, since they always have a
 value, and pointers also `nonnull`. An enum that uses null for a variant isn't `nonnull`, and what is passed beside
@@ -146,7 +146,7 @@ the rule. If a wrong result disappears with it, an `alias` is missing in the pro
 - Functions are marked `nounwind`, since panics end the program, and `uwtable`, so that debuggers and
   Windows can walk the stack.
 - The same input gives the same object file, byte for byte.
-- Debug information changes no instruction in release builds. In debug builds, a function also stores the addresses of
+- Debug information changes no instruction in optimized builds. In debug builds, a function also stores the addresses of
   its parameters that are in memory, because debuggers wouldn't find them later.
 
 ## Optimization
@@ -154,7 +154,7 @@ the rule. If a wrong result disappears with it, an `alias` is missing in the pro
 The whole program is one LLVM module, and every function except `main` is internal to it. LLVM therefore
 sees every call, as with link-time optimization in C.
 
-| | Debug | Release |
+| | Debug | Dev and release |
 |---|---|---|
 | Passes | `default<O0>` | `default<O3>`, with inlining and vectorization, after `thinlto-pre-link<O3>` if there are scopes |
 | Machine code | fast to generate | fast to run |
@@ -241,7 +241,7 @@ where LLVM puts them, which matters for `str`, slices and larger structs. So the
 `clang LLVM (crust VERSION)`.
 
 In a debug build, all variables are in memory, and can be seen from their `let` to the end of the block. The closing
-brace of a function still belongs to its last `let`, so all variables of the function can be seen there. In a release
+brace of a function still belongs to its last `let`, so all variables of the function can be seen there. In an optimized
 build, some are in registers or gone, and functions are copied into others.
 
 ## Cost

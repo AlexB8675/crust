@@ -36,10 +36,31 @@ pub const DEFAULT_CPU: &str = "x86-64-v3";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Profile {
-    /// Builds fast, without optimizing.
+    /// Builds fast, without optimizing. The program checks itself while it runs.
     Debug,
-    /// Optimizes as much as LLVM can.
+    /// A release build that checks itself like a debug build.
+    Dev,
+    /// Optimizes as much as LLVM can, and trusts the program to make no mistakes.
     Release,
+}
+
+impl Profile {
+    pub fn name(self) -> &'static str {
+        match self {
+            Profile::Debug => "debug",
+            Profile::Dev => "dev",
+            Profile::Release => "release",
+        }
+    }
+
+    pub fn is_optimized(self) -> bool {
+        self != Profile::Debug
+    }
+
+    /// Whether the program panics when an integer overflows, an index is out of range, and the like.
+    pub fn has_checks(self) -> bool {
+        self != Profile::Release
+    }
 }
 
 pub struct Options {

@@ -11,7 +11,7 @@ use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use common::{Random, build, crust, folder, side_by_side, text};
+use common::{PROFILES, Profile, Random, build, crust, folder, side_by_side, text};
 
 const COUNT: usize = 2_000;
 /// So few constants per file that the compiler prints all of their errors.
@@ -238,8 +238,8 @@ fn constants_calculate_like_programs() {
         writeln!(calls, "    test{index}();").unwrap();
     }
     writeln!(source, "fn main() {{\n{calls}}}").unwrap();
-    for output in side_by_side(2, |build_kind| {
-        Command::new(build(&folder, "equal", &source, build_kind == 1)).output().unwrap()
+    for output in side_by_side(PROFILES.len(), |index| {
+        Command::new(build(&folder, "equal", &source, PROFILES[index])).output().unwrap()
     }) {
         let different = text(&output.stdout);
         let shown = different.lines().map(|line| {
@@ -261,7 +261,7 @@ fn constants_calculate_like_programs() {
     source += "fn read() -> i32 { let mut n = 0; while true { let c = getchar(); if c < 48 { break; }
         n = n * 10 + c - 48; } n }\n";
     writeln!(source, "fn main() {{\n    let n = read();\n{calls}}}").unwrap();
-    let exe = build(&folder, "refused", &source, false);
+    let exe = build(&folder, "refused", &source, Profile::Debug);
     let refused: Vec<_> = refused.into_iter().collect();
     let survived = side_by_side(refused.len(), |place| {
         let index = refused[place];

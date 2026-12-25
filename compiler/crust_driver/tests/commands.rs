@@ -81,7 +81,7 @@ fn errors_are_printed_in_order() {
 #[test]
 fn output_goes_beside_the_source() {
     let file = source("beside", "a.b.crust", SUM);
-    for (option, profile) in [("--release", "release"), ("--cpu=x86-64", "debug")] {
+    for (option, profile) in [("--release", "release"), ("--dev", "dev"), ("--cpu=x86-64", "debug")] {
         let output = crust(["build", path(&file), option]);
         assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
         let exe = file.with_file_name("build").join(profile).join("a.b.exe");
@@ -307,8 +307,10 @@ fn dumps() {
             assert!(text(&output.stdout).contains(part), "{}", text(&output.stdout));
         }
     }
-    let release = crust(["check", path(&file), "--release", "--dump=mir"]);
-    assert!(!text(&release.stdout).contains("overflows"));
+    for (option, has_checks) in [("--dev", true), ("--release", false)] {
+        let mir = crust(["check", path(&file), option, "--dump=mir"]);
+        assert_eq!(text(&mir.stdout).contains("overflows"), has_checks);
+    }
     assert!(!file.with_file_name("build").exists());
 
     // The first stages can show a program with errors.
@@ -362,9 +364,8 @@ fn only_the_first_errors_are_printed() {
 #[test]
 fn declarations_of_functions_the_compiler_uses() {
     let declarations = "extern \"C\" { fn exit() -> bool; fn _write(a: bool, b: f64); }";
-    let file =
-        source("own_names", "a.crust", &format!("{declarations} fn main() -> i32 {{ let a = 0; 1 / a }}"));
-    for build in ["--release", "--cpu=x86-64"] {
-        assert_fails(&["run", path(&file), build], 101, &["division by zero"]);
+    let file = source("own_names", "a.crust", &format!("{declarations} fn main() {{ panic!(\"no\"); }}"));
+    for build in ["--release", "--dev", "--cpu=x86-64"] {
+        assert_fails(&["run", path(&file), build], 101, &["a.crust:1:", ": no"]);
     }
 }

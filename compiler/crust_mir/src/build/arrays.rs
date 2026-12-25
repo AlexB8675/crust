@@ -1,4 +1,4 @@
-//! Builds what works on several values at once: arrays, slices and text. Debug builds check that their parts exist.
+//! Builds what works on several values at once: arrays, slices and text, with the checks that their parts exist.
 
 use crust_hir::{BinaryOp, ExprId};
 use crust_source::{Id, Span};
@@ -96,9 +96,9 @@ impl Builder<'_> {
         }
     }
 
-    /// Lets debug builds check that there is a value with this index.
+    /// Checks that there is a value with this index, unless the program has no checks.
     fn check_index(&mut self, index: Operand, values: Values, span: Span) {
-        if self.options.debug_checks
+        if self.options.checks
             && let Some(len) = self.len(values, span)
         {
             let exists = self.store(Rvalue::Binary(BinaryOp::Lt, index, len), TypeId::BOOL, span);
@@ -130,7 +130,9 @@ impl Builder<'_> {
             self.check_order(end, len, PanicKind::SliceEnd { end, len }, span);
         }
         let ty = self.body_types.exprs[id];
-        if let (TypeId::STR, Values::Slice(text), Some(len)) = (ty, values, len) {
+        if self.options.checks
+            && let (TypeId::STR, Values::Slice(text), Some(len)) = (ty, values, len)
+        {
             for at in [from, to].into_iter().flatten().filter(|at| *at != usize(0)) {
                 let is_start = self.store(Rvalue::IsCharStart { text, at }, TypeId::BOOL, span);
                 self.panic_unless(is_start, PanicKind::InsideCharacter { at, len }, span);
@@ -152,14 +154,15 @@ impl Builder<'_> {
         Some(Rvalue::Slice { pointer, len })
     }
 
-    /// Lets debug builds check that one end of a slice doesn't come after another, unless that is already known.
+    /// Checks that one end of a slice doesn't come after another, unless that is already known or the program has no
+    /// checks.
     fn check_order(&mut self, first: Operand, second: Operand, panic: PanicKind, span: Span) {
         let is_known = match (first, second) {
             (Operand::Int(0, _), _) => true,
             (Operand::Int(first, _), Operand::Int(second, _)) => first <= second,
             _ => false,
         };
-        if self.options.debug_checks && !is_known {
+        if self.options.checks && !is_known {
             let fits = self.store(Rvalue::Binary(BinaryOp::Le, first, second), TypeId::BOOL, span);
             self.panic_unless(fits, panic, span);
         }

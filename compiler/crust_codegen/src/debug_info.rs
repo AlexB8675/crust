@@ -42,7 +42,7 @@ impl<'a> DebugInfo<'a> {
         // and reads parameters in another way.
         let compiler = concat!("clang LLVM (crust ", env!("CARGO_PKG_VERSION"), ")");
         let path = path(input, main);
-        let builder = InfoBuilder::new(session, &path, compiler, profile == Profile::Release);
+        let builder = InfoBuilder::new(session, &path, compiler, profile.is_optimized());
         let (files, types) = (FxHashMap::default(), FxHashMap::default());
         Self { input, session, builder, profile, files, types, open: Vec::new() }
     }
@@ -87,7 +87,7 @@ impl<'a> DebugInfo<'a> {
         let result = (signature.ret != TypeId::UNIT).then(|| self.ty(signature.ret));
         let params = signature.params.iter().map(|ty| Some(self.ty(*ty)));
         let types: Vec<_> = std::iter::once(result).chain(params).collect();
-        let (place, is_optimized) = (self.place(name.span), self.profile == Profile::Release);
+        let (place, is_optimized) = (self.place(name.span), self.profile.is_optimized());
         let whole = self.builder.function(declared, self.item_name(path), place, &types, is_optimized);
         let mut scopes = IdVec::<ScopeId, (Info, usize)>::new();
         for scope in body.scopes.iter() {
@@ -128,7 +128,7 @@ impl<'a> DebugInfo<'a> {
         let (file, line) = self.place(name.span);
         let mut at = (address, false);
         let is_copy = is_param && self.input.layouts.of(decl.ty).value == ValueKind::Memory;
-        if is_copy && self.profile == Profile::Debug {
+        if is_copy && !self.profile.is_optimized() {
             // The address is only in a register, which something else needs later. So it gets a place in memory.
             let pointer = self.session.allocate(self.session.pointer_type(), 8);
             self.session.store(address, pointer);

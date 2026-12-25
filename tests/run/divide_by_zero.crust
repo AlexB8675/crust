@@ -1,9 +1,9 @@
-// exit: 101
-// stderr: panic at
-// stderr: divide_by_zero.crust:7:5: division by zero
+// checked exit: 101
+// checked stderr: panic at
+// checked stderr: divide_by_zero.crust:7:5: division by zero
+// release undefined: it divides by zero
 
 fn divide(a: i32, b: i32) -> i32 {
-    // Panics in every build.
     a / b
 }
 

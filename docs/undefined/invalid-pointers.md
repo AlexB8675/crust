@@ -49,6 +49,7 @@ fn main() -> i32 {
 }
 ```
 
-- Pass a slice, `*[T]`, instead of a pointer and a length. Debug builds check the index of a slice or an array, and end
-  the program with a message when it is [out of range](out-of-range.md). The index of a `*T` is never checked.
+- Pass a slice, `*[T]`, instead of a pointer and a length. All but [release builds](release-builds.md) check the index
+  of a slice or an array, and end the program with a message when it is out of range. The index of a `*T` is never
+  checked, because nobody knows how many values it leads to.
 - Decide for each piece of memory who frees it, and set other pointers to it to an empty value afterwards.

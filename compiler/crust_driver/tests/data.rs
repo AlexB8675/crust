@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{Random, compare_with_rust, data, folder, side_by_side};
+use common::{PROFILES, Random, compare_with_rust, data, folder, side_by_side};
 
 /// How many functions are in one file.
 const FUNCTIONS: usize = 60;
@@ -16,7 +16,7 @@ fn random_data_is_the_same_as_in_rust() {
     let files = std::env::var("CRUST_SEEDS").map_or(12, |count| count.parse().unwrap());
     let problems = side_by_side(files, |seed| {
         let [in_crust, in_rust] = data::program(Random(seed as u64), FUNCTIONS);
-        compare_with_rust(&folder, &seed.to_string(), &in_crust, &in_rust, &[false, true])
+        compare_with_rust(&folder, &seed.to_string(), &in_crust, &in_rust, &PROFILES)
     });
     let problems = problems.concat();
     assert!(problems.is_empty(), "{} differ:\n{}", problems.len(), problems.join("\n"));

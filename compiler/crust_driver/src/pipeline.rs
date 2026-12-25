@@ -149,7 +149,7 @@ pub fn check(session: &mut Session, project: &Project, profile: Profile) -> Opti
     if diagnostics.has_errors() {
         return None;
     }
-    let options = BuildOptions { debug_checks: profile == Profile::Debug };
+    let options = BuildOptions { checks: profile.has_checks() };
     let mut program = mir::build(&hir, &typed, names, options);
     let Typed { types, layouts, bodies, .. } = typed;
     unused.push(Box::new((hir, bodies)));
@@ -234,7 +234,7 @@ pub fn build(
     let parts = Parts {
         object: &object,
         visualizers: debug_info.then_some(&rules),
-        is_optimized: request.profile == Profile::Release,
+        is_optimized: request.profile.is_optimized(),
         libraries: &project.linked,
         functions: functions.collect(),
     };
@@ -339,9 +339,8 @@ fn output_path(
     name.push(".exe");
     let mut output = match &request.output {
         None => {
-            let folder = if request.profile == Profile::Debug { "debug" } else { "release" };
             let build = if request.debug_info { project.build.clone() } else { project.build.join("run") };
-            build.join(folder).join(name)
+            build.join(request.profile.name()).join(name)
         }
         Some(path) if path.is_dir() || display_path(path).ends_with('/') => path.join(name),
         Some(path) => path.clone(),

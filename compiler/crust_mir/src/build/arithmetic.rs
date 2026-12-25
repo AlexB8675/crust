@@ -16,19 +16,19 @@ impl Builder<'_> {
         }
     }
 
-    /// Adds the checks for `left op right`, and returns the operation itself.
+    /// Adds the checks for `left op right`, if the program has any, and returns the operation itself.
     pub(super) fn arithmetic(&mut self, op: BinaryOp, left: Operand, right: Operand, span: Span) -> Rvalue {
         use BinaryOp::*;
         let Some((ty, id)) = self.int_type(left) else {
             return Rvalue::Binary(op, left, right);
         };
         let right = match op {
-            Add | Sub | Mul if self.options.debug_checks => {
+            Add | Sub | Mul if self.options.checks => {
                 let overflows = self.store(Rvalue::Overflows(op, left, right), TypeId::BOOL, span);
                 self.panic_if(overflows, PanicKind::Overflow(op), span);
                 right
             }
-            Div | Rem => {
+            Div | Rem if self.options.checks => {
                 self.check_division(left, right, ty, id, span);
                 right
             }
@@ -44,7 +44,7 @@ impl Builder<'_> {
         self.store(value, TypeId::BOOL, span)
     }
 
-    /// Dividing by zero, and the smallest integer by -1, panic in every build.
+    /// Dividing by zero, and the smallest integer by -1, has no result.
     fn check_division(&mut self, left: Operand, right: Operand, ty: IntType, id: TypeId, span: Span) {
         let can_be = |value| !matches!(right, Operand::Int(constant, _) if constant != value);
         if can_be(0) {
@@ -68,7 +68,7 @@ impl Builder<'_> {
         {
             return Operand::Int(constant, id);
         }
-        if self.options.debug_checks {
+        if self.options.checks {
             // As a `u64`, a negative amount is larger than any width.
             let unsigned = self.convert(amount, TypeId::U64, span);
             let limit = Operand::Int(bits, TypeId::U64);
@@ -89,7 +89,7 @@ impl Builder<'_> {
 
     /// Negating the smallest integer doesn't fit.
     pub(super) fn check_negation(&mut self, operand: Operand, span: Span) {
-        if self.options.debug_checks
+        if self.options.checks
             && let Some((ty, id)) = self.int_type(operand)
         {
             let is_smallest = self.equals(operand, ty.min(), id, span);

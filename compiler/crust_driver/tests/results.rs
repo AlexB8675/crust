@@ -8,7 +8,7 @@ mod common;
 use std::fmt::Write;
 use std::path::Path;
 
-use common::{Random, compare_with_rust, folder, side_by_side};
+use common::{Profile, Random, compare_with_rust, folder, side_by_side};
 
 const INTS: [&str; 8] = ["i32", "i8", "u8", "i16", "u16", "u32", "i64", "u64"];
 const FLOATS: [&str; 2] = ["f64", "f32"];
@@ -223,20 +223,25 @@ impl Writer {
 }
 
 /// Compiles one file of functions with both compilers. Returns how the results differ, if they do.
-fn compare(folder: &Path, seed: u64, release: bool) -> Vec<String> {
-    // A panic ends a debug program, so it only gets a few functions. Release programs run to the end.
-    let count = if release { 160 } else { 20 };
+fn compare(folder: &Path, seed: u64, profile: Profile) -> Vec<String> {
+    // A panic ends a program with checks, so it only gets a few functions. Release programs run to the end.
+    let count = if profile.has_checks() { 20 } else { 160 };
     let functions: String =
         (0..count).map(|index| Writer::function(Random(seed * 1_000 + index), index as usize)).collect();
     let calls: String = (0..count).map(|index| format!("    test_{index}();\n")).collect();
     let same: String = INTS.iter().map(|ty| format!("fn same_{ty}(n: {ty}) -> {ty} {{ n }}\n")).collect();
     let program = format!("{HELPERS}{same}{functions}fn run() {{\n{calls}}}\n");
-    compare_with_rust(folder, &seed.to_string(), &program, &program, &[release])
+    compare_with_rust(folder, &seed.to_string(), &program, &program, &[profile])
 }
 
 #[test]
 fn random_programs_compute_the_same_as_in_rust() {
     let folder = folder("results");
-    let problems = side_by_side(20, |seed| compare(&folder, seed as u64, seed % 5 == 0)).concat();
+    let profile = |seed| match seed % 5 {
+        0 => Profile::Release,
+        1 | 2 => Profile::Dev,
+        _ => Profile::Debug,
+    };
+    let problems = side_by_side(20, |seed| compare(&folder, seed as u64, profile(seed))).concat();
     assert!(problems.is_empty(), "{} differ:\n{}", problems.len(), problems.join("\n"));
 }
