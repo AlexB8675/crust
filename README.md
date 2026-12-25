@@ -39,9 +39,9 @@ fn main() {
 }
 ```
 
-Pointers are as free as in C, with one rule: a function can rely on its pointers leading to different memory, unless
-they are marked with `alias`. This and the few other ways to go wrong are explained in [Undefined
-behaviour](docs/undefined/README.md).
+Pointers are freer than in C: they may overlap, and memory may be read as another type. Where that costs speed, a
+parameter with `restrict` promises that nothing else is used to get to its memory. This and the few other ways to go
+wrong are explained in [Undefined behaviour](docs/undefined/README.md).
 
 ## Requirements
 

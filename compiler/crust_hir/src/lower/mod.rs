@@ -156,12 +156,12 @@ impl<'p> Lowerer<'_, 'p> {
         if let Some(receiver) = function.receiver {
             let name = Ident { name: Symbol::SELF_VALUE, span: receiver.span };
             let ty = self.receiver_type(receiver, owner);
-            params.push(Param { name, ty, alias: receiver.alias });
+            params.push(Param { name, ty, restrict: receiver.restrict });
             self.local(receiver.id, Local { name, mutable: false });
         }
         for param in &function.params {
             let ty = self.types.ty(&param.ty);
-            params.push(Param { name: param.name, ty, alias: param.alias });
+            params.push(Param { name: param.name, ty, restrict: param.restrict });
             self.local(param.id, Local { name: param.name, mutable: false });
         }
         let ret = function.ret.as_ref().map(|ty| self.types.ty(ty));

@@ -46,7 +46,6 @@ pub fn parse(tokens: &[Token], names: &Interner, out: &mut Diagnostics) -> File 
         height: 0,
         in_condition: false,
         misplaced: Vec::new(),
-        param_alias: None,
         lost: Lost::default(),
         recovery: Recovery::default(),
     };
@@ -69,8 +68,6 @@ struct Parser<'a> {
     in_condition: bool,
     /// The constants and `use` lines that were found inside functions, which has been reported.
     misplaced: Vec<Item>,
-    /// The index of the `alias` that belongs to the parameter being read.
-    param_alias: Option<usize>,
     lost: Lost,
     recovery: Recovery,
 }
@@ -113,6 +110,7 @@ impl Parser<'_> {
 
     /// Reads a name. `what` says what it is for: "a function name".
     fn name(&mut self, what: &str) -> Option<Ident> {
+        self.restrict_before_name();
         let token = self.peek();
         if let TokenKind::Ident(name) = token.kind {
             self.advance();

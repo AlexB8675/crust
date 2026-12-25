@@ -1,4 +1,4 @@
-//! Finds out where pointers come from, so that code generation knows through which parameters memory is used.
+//! Finds out where pointers come from, so that code generation knows which parameters stand for memory of their own.
 //!
 //! See the section about origins in `docs/compiler/mir.md`.
 
@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 
 use crust_resolve::FnId;
 use crust_source::{Id, IdVec};
-use crust_typeck::{Layouts, TypeId, Types, ValueKind};
+use crust_typeck::{Layouts, TypeId, Types};
 use rustc_hash::FxHashMap;
 
 use crate::bit_set::BitSet;
@@ -27,8 +27,15 @@ pub fn param_bit(index: usize) -> usize {
 }
 
 impl Origin {
-    pub const ELSEWHERE: Self = Self { params: BitSet::EMPTY, elsewhere: true };
-    const ANYWHERE: Self = Self { params: BitSet::FULL, elsewhere: true };
+    const ELSEWHERE: Self = Self { params: BitSet::EMPTY, elsewhere: true };
+
+    /// The only parameter that the pointers can come from. `None` if there is another possibility.
+    pub fn only_param(&self) -> Option<usize> {
+        let mut params = self.params.iter();
+        let only = params.next().filter(|_| !self.elsewhere && params.next().is_none());
+        // The last number can stand for several parameters.
+        only.filter(|param| *param != BitSet::LIMIT - 1)
+    }
 
     /// Adds everything in `other`, and returns whether anything was new.
     fn union(&mut self, other: &Self) -> bool {
@@ -38,51 +45,22 @@ impl Origin {
     }
 }
 
-/// The memory that a place is in, by how to get there.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Region {
-    /// A slot of the function itself.
-    Local,
-    /// What the pointers in a slot lead to.
-    Behind(Slot),
-    /// What pointers in other memory lead to.
-    Far,
-}
-
-impl Region {
-    /// The memory that a pointer leads to which is in this memory, or in `slot` if that is where it is.
-    pub fn behind(self, slot: Slot) -> Self {
-        match self {
-            Region::Local => Region::Behind(slot),
-            Region::Behind(_) | Region::Far => Region::Far,
-        }
-    }
-}
-
-impl Body {
-    /// The memory that a place is in.
-    pub fn region(&self, place: Place) -> Region {
-        let derefs = self.steps(place).iter().filter(|step| **step == Projection::Deref);
-        derefs.fold(Region::Local, |region, _| region.behind(place.slot))
-    }
-}
-
 /// What callers have to know about how a function uses pointers.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub struct Summary {
-    /// The parameters whose pointers can be in memory while the function runs or afterwards, or become a number. Memory
-    /// can hold both: somebody else may have a pointer to numbers that leads to the same place.
+    /// The parameters whose pointers LLVM can confuse with others that lead to the same address:
+    ///
+    /// - They can be in memory while the function runs or afterwards, or become a number. Memory can hold both: somebody
+    ///   else may have a pointer to numbers that leads to the same place.
+    /// - They are compared with a pointer that doesn't surely come from the same parameter.
     pub escapes: BitSet,
     /// The parameters whose pointers can be in the result.
     pub returns: BitSet,
-    /// Where the pointers come from through which the function uses memory. A function that does more than use memory
-    /// counts as one that uses memory elsewhere, so that calls to it stay in order.
-    pub touches: Origin,
 }
 
 impl Summary {
     /// Nothing is known about functions from C.
-    const FROM_C: Self = Self { escapes: BitSet::FULL, returns: BitSet::FULL, touches: Origin::ANYWHERE };
+    const FROM_C: Self = Self { escapes: BitSet::FULL, returns: BitSet::FULL };
 }
 
 /// The summaries of some functions, and of all that they call.
@@ -181,7 +159,6 @@ fn callees(function: &Function) -> Vec<FnId> {
 /// Where the pointers in a function come from. This holds for the whole function, in whatever order its statements run.
 pub struct Origins<'a> {
     body: &'a Body,
-    summaries: &'a Summaries,
     types: &'a Types,
     layouts: &'a Layouts,
     nodes: IdVec<Node, Origin>,
@@ -195,13 +172,13 @@ crust_source::define_id!(
 );
 
 impl<'a> Origins<'a> {
-    pub fn compute(body: &'a Body, summaries: &'a Summaries, types: &'a Types, layouts: &'a Layouts) -> Self {
+    pub fn compute(body: &'a Body, summaries: &Summaries, types: &'a Types, layouts: &'a Layouts) -> Self {
         let mut nodes: IdVec<Node, _> = body.slots.iter().map(|_| Origin::default()).collect();
         for index in 0..body.param_count as usize {
             nodes[Node::from_index(index + 1)].params.insert(param_bit(index));
         }
         nodes.push(Origin::ELSEWHERE);
-        let mut flow = Flow { origins: Self { body, summaries, types, layouts, nodes }, edges: Vec::new() };
+        let mut flow = Flow { origins: Self { body, types, layouts, nodes }, summaries, edges: Vec::new() };
         for block in body.blocks.iter() {
             block.statements.iter().for_each(|statement| flow.statement(&statement.kind));
             flow.terminator(&block.terminator.kind);
@@ -209,105 +186,26 @@ impl<'a> Origins<'a> {
         flow.spread()
     }
 
-    /// Where the pointers come from through which this memory is used. `None` for a slot of the function itself.
-    pub fn of_access(&self, region: Region) -> Option<Origin> {
-        match region {
-            Region::Local => None,
-            Region::Behind(slot) => Some(self.nodes[Node::from(slot)]),
-            Region::Far => Some(self.nodes[self.memory()]),
-        }
-    }
-
-    /// Where the pointers come from through which a call uses memory, both for its arguments and while it runs.
-    pub fn of_call(&self, callee: FnId, args: &[Operand], target: Place) -> Origin {
-        let touches = self.summaries[callee].touches;
-        let mut origin = if touches.elsewhere { self.nodes[self.memory()] } else { Origin::default() };
-        for (index, arg) in args.iter().enumerate() {
-            if touches.params.contains(param_bit(index)) {
-                origin.union(&self.of_value(arg));
-            }
-            // The function reads such an argument from memory of the caller, and writes such a result there.
-            origin.elsewhere |= self.is_in_memory(self.body.type_of(arg, self.types));
-        }
-        origin.elsewhere |= self.is_in_memory(self.body.place_type(target, self.types));
-        origin
-    }
-
     pub fn summary(&self) -> Summary {
-        let mut touches = Origin::default();
-        for block in self.body.blocks.iter() {
-            for statement in &block.statements {
-                self.touched_by_statement(&statement.kind, &mut touches);
-            }
-            self.touched_by_terminator(&block.terminator.kind, &mut touches);
-        }
-        let escapes = self.nodes[self.memory()].params;
-        let returns = self.nodes[Node::from(Slot::RETURN)].params;
-        Summary { escapes, returns, touches }
-    }
-
-    fn touched_by_statement(&self, statement: &StatementKind, touches: &mut Origin) {
-        match statement {
-            StatementKind::Assign { target, value } => {
-                self.touched_by_place(*target, touches);
-                value.for_each_operand(|operand| self.touched_by_operand(operand, touches));
-                match value {
-                    Rvalue::VariantOf(place) => self.touched_by_place(*place, touches),
-                    // This only uses the pointers on the way.
-                    Rvalue::AddressOf(place) => {
-                        let steps = self.body.steps(*place);
-                        if let Some(last) = steps.iter().rposition(|step| *step == Projection::Deref) {
-                            let path = Path { len: last as u32, ..place.path };
-                            self.touched_by_place(Place { path, ..*place }, touches);
-                        }
-                    }
-                    Rvalue::TextEqual(left, right) => {
-                        touches.union(&self.of_value(left));
-                        touches.union(&self.of_value(right));
-                    }
-                    Rvalue::IsCharStart { text, .. } => {
-                        touches.union(&self.of_value(text));
-                    }
-                    _ => {}
+        let mut escapes = self.nodes[self.memory()].params;
+        let statements = self.body.blocks.iter().flat_map(|block| &block.statements);
+        for statement in statements {
+            if let StatementKind::Assign { value: Rvalue::Binary(op, left, right), .. } = &statement.kind
+                && op.is_comparison()
+            {
+                let mut sides = self.of_value(left);
+                sides.union(&self.of_value(right));
+                // If both come from the same parameter, it doesn't matter which one is used.
+                if sides.only_param().is_none() {
+                    escapes.union(&sides.params);
                 }
             }
-            StatementKind::SetVariant { target, .. } => self.touched_by_place(*target, touches),
-            StatementKind::Declare(_) | StatementKind::Read(_) | StatementKind::Change(_) => {}
         }
-    }
-
-    fn touched_by_terminator(&self, terminator: &TerminatorKind, touches: &mut Origin) {
-        terminator.for_each_operand(|operand| self.touched_by_operand(operand, touches));
-        match terminator {
-            TerminatorKind::Call { callee, args, target, .. } => {
-                self.touched_by_place(*target, touches);
-                touches.union(&self.of_call(*callee, args, *target));
-            }
-            // They write a message and end the program.
-            TerminatorKind::Assert { .. } | TerminatorKind::Panic(_) => touches.elsewhere = true,
-            _ => {}
-        }
-    }
-
-    fn touched_by_operand(&self, operand: &Operand, touches: &mut Origin) {
-        if let Operand::Copy(place) = operand {
-            self.touched_by_place(*place, touches);
-        }
-    }
-
-    /// Adds the origins of a place and of the pointers on the way to it.
-    fn touched_by_place(&self, place: Place, touches: &mut Origin) {
-        let mut region = Region::Local;
-        for _ in self.body.steps(place).iter().filter(|step| **step == Projection::Deref) {
-            region = region.behind(place.slot);
-            if let Some(origin) = self.of_access(region) {
-                touches.union(&origin);
-            }
-        }
+        Summary { escapes, returns: self.nodes[Node::from(Slot::RETURN)].params }
     }
 
     /// Where the pointers in a value come from.
-    fn of_value(&self, value: &Operand) -> Origin {
+    pub fn of_value(&self, value: &Operand) -> Origin {
         match value {
             _ if !self.has_pointers(self.body.type_of(value, self.types)) => Origin::default(),
             Operand::Copy(place) => self.nodes[self.node_of(*place)],
@@ -317,19 +215,16 @@ impl<'a> Origins<'a> {
 
     /// What holds the pointers in a place.
     fn node_of(&self, place: Place) -> Node {
-        match self.body.region(place) {
-            Region::Local => place.slot.into(),
-            Region::Behind(_) | Region::Far => self.memory(),
-        }
+        if self.pointers_to(place) == 0 { place.slot.into() } else { self.memory() }
+    }
+
+    /// How many pointers have to be followed to get to a place.
+    fn pointers_to(&self, place: Place) -> usize {
+        self.body.steps(place).iter().filter(|step| **step == Projection::Deref).count()
     }
 
     fn memory(&self) -> Node {
         Node::from_index(self.body.slots.len())
-    }
-
-    /// Whether functions get and return values with this type through memory.
-    fn is_in_memory(&self, ty: TypeId) -> bool {
-        self.layouts.of(ty).value == ValueKind::Memory
     }
 
     fn has_pointers(&self, ty: TypeId) -> bool {
@@ -344,14 +239,15 @@ impl From<Slot> for Node {
 }
 
 /// Follows pointers through a function.
-struct Flow<'a> {
+struct Flow<'a, 's> {
     /// What is known without looking at the statements.
     origins: Origins<'a>,
+    summaries: &'s Summaries,
     /// Pointers get from the first node to the second one.
     edges: Vec<(Node, Node)>,
 }
 
-impl<'a> Flow<'a> {
+impl<'a> Flow<'a, '_> {
     fn statement(&mut self, statement: &StatementKind) {
         let StatementKind::Assign { target, value } = statement else { return };
         let origins = &self.origins;
@@ -374,14 +270,14 @@ impl<'a> Flow<'a> {
             | Rvalue::Pointer(value)
             | Rvalue::Offset { pointer: value, .. }
             | Rvalue::Slice { pointer: value, .. } => self.value(value, to),
-            Rvalue::AddressOf(place) => match body.region(*place) {
-                Region::Local => {
+            Rvalue::AddressOf(place) => match origins.pointers_to(*place) {
+                0 => {
                     self.origins.nodes[to].elsewhere = true;
                     // Whoever has the address can read and change what is in there.
                     self.edges.extend([(place.slot.into(), memory), (memory, place.slot.into())]);
                 }
-                Region::Behind(slot) => self.edges.push((slot.into(), to)),
-                Region::Far => self.edges.push((memory, to)),
+                1 => self.edges.push((place.slot.into(), to)),
+                _ => self.edges.push((memory, to)),
             },
             Rvalue::AddressOfGlobal(_) => self.origins.nodes[to].elsewhere = true,
             Rvalue::Unary(..)
@@ -396,7 +292,7 @@ impl<'a> Flow<'a> {
 
     fn terminator(&mut self, terminator: &TerminatorKind) {
         let TerminatorKind::Call { callee, args, target, .. } = terminator else { return };
-        let summary = self.origins.summaries[*callee];
+        let summary = self.summaries[*callee];
         let memory = self.origins.memory();
         let returns_pointers =
             self.origins.has_pointers(self.origins.body.place_type(*target, self.origins.types));
@@ -454,19 +350,18 @@ impl<'a> Flow<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::BuildOptions;
-    use crate::tests::{Built, DEBUG, RELEASE, built};
+    use crate::tests::{Built, RELEASE, built};
 
     const ITEMS: &str = "
         struct N { value: i32, next: *N, at: *i32 }
         struct S { a: *i32, n: i32 }
-        struct Big { a: *i32, all: [i32; 9] }
         enum Maybe { None, Some(*i32) }
         static mut NUMBER: i32 = 0;
         static mut HOLD: *i32 = &NUMBER;
         static mut WORD: usize = 0;
         static VIEW: **i32 = &WORD as **i32;
         extern \"C\" { fn c(a: *i32); fn make() -> *i32; }
+        fn see(p: *i32) { }
         fn same(q: *N) -> *N { q }
         fn hold(a: *i32) { HOLD = a; }
         fn get(s: S) -> *i32 { s.a }
@@ -491,92 +386,62 @@ mod tests {
         names.chain(origin.elsewhere.then_some("elsewhere")).collect::<Vec<_>>().join(" ")
     }
 
-    /// The origin of every access through a pointer in the function `f`, in the order of the statements. A statement
-    /// reads before it writes, and what is on the way to a place comes before it.
+    /// The origin of every argument for `see` in the function `f`.
     fn origins(source: &str) -> Vec<String> {
         let built = built(&format!("{ITEMS} {source}"), RELEASE);
         let (id, summaries) = summaries_of(&built, "f");
         let body = built.program.fns[id].body.as_ref().unwrap();
         let origins = Origins::compute(body, &summaries, &built.typed.types, &built.typed.layouts);
-        let mut found = Vec::new();
-        let mut visit = |place: Place| {
-            let mut region = Region::Local;
-            for _ in body.steps(place).iter().filter(|step| **step == Projection::Deref) {
-                region = region.behind(place.slot);
-                found.push(describe(&built, id, &origins.of_access(region).unwrap()));
-            }
-        };
-        for id in body.reverse_postorder() {
-            let block = &body.blocks[id];
-            for statement in &block.statements {
-                let StatementKind::Assign { target, value } = &statement.kind else { continue };
-                value.for_each_operand(|operand| {
-                    if let Operand::Copy(place) = operand {
-                        visit(*place)
-                    }
-                });
-                visit(*target);
-            }
-            let end = &block.terminator.kind;
-            end.for_each_operand(|operand| {
-                if let Operand::Copy(place) = operand {
-                    visit(*place)
+        let calls =
+            body.reverse_postorder().into_iter().filter_map(|id| match &body.blocks[id].terminator.kind {
+                TerminatorKind::Call { callee, args, .. } if built.program.fns[*callee].path == "see" => {
+                    Some(args)
                 }
+                _ => None,
             });
-        }
-        found
+        calls.map(|args| describe(&built, id, &origins.of_value(&args[0]))).collect()
     }
 
     #[test]
     fn origins_of_pointers() {
         for (function, want) in [
-            ("fn f(p: *i32) { *p = 1; }", vec!["p"]),
-            ("fn f(p: *i32) { let r = p + 1; *r = 1; r[2] = 1; }", vec!["p", "p"]),
-            ("fn f(p: *N) { let r = &p.value; *r = 1; let s = p as *i32; *s = 2; }", vec!["p", "p"]),
-            ("fn f(p: *i32, q: *i32, c: bool) { let r = if c { p } else { q }; *r = 1; }", vec!["p q"]),
-            ("fn f(p: *N) { p.next.value = 1; }", vec!["p", "elsewhere"]),
-            ("fn f(p: *[i32], q: *i32) { p[0] = *q; let s = &p[1..]; s[0] = 1; }", vec!["q", "p", "p"]),
+            ("fn f(p: *i32) { see(p); }", vec!["p"]),
+            ("fn f(p: *i32) { let r = p + 1; see(r); see(&r[2]); }", vec!["p", "p"]),
+            ("fn f(p: *N) { let r = &p.value; see(r); let s = p as *i32; see(s); }", vec!["p", "p"]),
+            ("fn f(p: *i32, q: *i32, c: bool) { let r = if c { p } else { q }; see(r); }", vec!["p q"]),
             (
-                "fn f(p: *i32) { HOLD = p; *HOLD = 1; *p = 1; }",
-                vec!["elsewhere", "elsewhere", "p elsewhere", "p"],
+                "fn f(p: *N) { see(p.at); see(&p.next.value); see(&p.value); }",
+                vec!["elsewhere", "elsewhere", "p"],
             ),
-            ("fn f(p: *i32) { hold(p); *HOLD = 1; }", vec!["elsewhere", "p elsewhere"]),
-            ("fn f(p: *N) { p.next.value = 1; c(p.at); }", vec!["p", "elsewhere", "p"]),
+            ("fn f(p: *[i32], q: *i32) { p[0] = *q; let s = &p[1..]; see(&s[0]); }", vec!["p"]),
+            ("fn f(p: *i32) { HOLD = p; see(HOLD); see(p); }", vec!["p elsewhere", "p"]),
+            ("fn f(p: *i32) { hold(p); see(HOLD); }", vec!["p elsewhere"]),
+            ("fn f(p: *N) { see(&p.next.value); c(p.at); see(p.at); }", vec!["elsewhere", "elsewhere"]),
+            ("fn f(p: *i32, q: *N) { c(p); see(&q.next.value); see(make()); }", vec!["p elsewhere"; 2]),
+            ("fn f(p: *i32, q: *N) { let r = same(q); see(&r.value); }", vec!["q elsewhere"]),
+            ("fn f(p: *N) { p.count(); see(&p.next.value); }", vec!["elsewhere"]),
             (
-                "fn f(p: *i32, q: *N) { c(p); q.next.value = 1; *make() = 1; }",
-                vec!["q", "p elsewhere", "p elsewhere"],
+                "fn f(p: *N, q: *N) { see(&p.follow().value); q.next = p; see(&q.value); }",
+                vec!["p elsewhere", "q"],
             ),
-            ("fn f(p: *i32, q: *N) { let r = same(q); r.value = 1; }", vec!["q elsewhere"]),
-            ("fn f(p: *N) { p.count(); p.next.value = 1; }", vec!["p", "elsewhere"]),
+            ("fn f(p: *N) { see(&p.follow().value); }", vec!["elsewhere"]),
+            ("fn f(q: *i32) { let r = get(S { a: q, n: 1 }); see(r); }", vec!["q elsewhere"]),
             (
-                "fn f(p: *N, q: *N) { p.follow().value = 1; q.next = p; p.follow().value = 1; }",
-                vec!["p elsewhere", "q", "p elsewhere"],
-            ),
-            ("fn f(p: *N) { p.follow().value = 1; }", vec!["elsewhere"]),
-            ("fn f(q: *i32) { let r = get(S { a: q, n: 1 }); *r = 1; }", vec!["q elsewhere"]),
-            (
-                "fn f(p: *i32, q: *i32, r: *i32) { *pick(p, S { a: q, n: 1 }, r, true) = 1; }",
+                "fn f(p: *i32, q: *i32, r: *i32) { see(pick(p, S { a: q, n: 1 }, r, true)); }",
                 vec!["p r elsewhere"],
             ),
-            ("fn f(q: *i32) { let r = *(&q); *r = 1; }", vec!["elsewhere", "q elsewhere"]),
-            ("fn f(p: *i32) { let n = p as usize; *(n as *i32) = 1; }", vec!["p elsewhere"]),
-            ("fn f(p: *i32) { *(4096 as *i32) = 1; c(p); }", vec!["p elsewhere"]),
+            ("fn f(q: *i32) { let r = *(&q); see(r); see(q); }", vec!["q elsewhere"; 2]),
+            ("fn f(p: *i32) { let n = p as usize; see(n as *i32); }", vec!["p elsewhere"]),
+            ("fn f(p: *i32) { see(4096 as *i32); c(p); }", vec!["p elsewhere"]),
+            ("fn f(p: *i32) { let s = S { a: p, n: 1 }; see(s.a); }", vec!["p"]),
+            ("fn f(p: *i32) { let a = [p, p]; let t = (1, a[0]); see(t.1); }", vec!["p"]),
+            ("fn f(s: S) { see(s.a); }", vec!["s"]),
+            ("fn f(m: Maybe) { match m { Maybe::Some(r) => see(r), Maybe::None => { } } }", vec!["m"]),
+            ("fn f(p: *i32) { let m = Maybe::Some(p); if let Maybe::Some(r) = m { see(r); } }", vec!["p"]),
+            ("fn f(p: *i32, q: *S) { q.a = p; see(q.a); }", vec!["p elsewhere"]),
+            ("fn f(p: *i32) { let mut x = 1; see(&x); }", vec!["elsewhere"]),
             (
-                "fn f(p: *i32, q: *i32) { let mut r = q; let rr = &r; *rr = p; *r = 1; *q = 1; }",
-                vec!["elsewhere", "p q elsewhere", "q"],
-            ),
-            ("fn f(p: *i32) { let s = S { a: p, n: 1 }; *s.a = 1; }", vec!["p"]),
-            ("fn f(p: *i32) { let a = [p, p]; let t = (1, a[0]); *t.1 = 1; }", vec!["p"]),
-            ("fn f(s: S) { *s.a = s.n; }", vec!["s"]),
-            (
-                "fn f(maybe: Maybe) { match maybe { Maybe::Some(r) => *r = 1, Maybe::None => { } } }",
-                vec!["maybe"],
-            ),
-            ("fn f(p: *i32) { let m = Maybe::Some(p); if let Maybe::Some(r) = m { *r = 1; } }", vec!["p"]),
-            ("fn f(p: *i32, q: *S) { q.a = p; *q.a = 1; }", vec!["q", "q", "p elsewhere"]),
-            ("fn f(p: *i32) { let mut x = 1; let r = &x; *r = *p; }", vec!["p", "elsewhere"]),
-            (
-                "fn f(p: *i32, q: *i32) { let mut a = p; let mut i = 0; while i < 2 { *a = 1; a = q; i += 1; } }",
+                "fn f(p: *i32, q: *i32) { let mut a = p; let mut i = 0; while i < 2 { see(a); a = q; i += 1; } }",
                 vec!["p q"],
             ),
         ] {
@@ -584,53 +449,36 @@ mod tests {
         }
     }
 
-    /// What escapes from the function `f`, what it returns, and what it touches.
-    fn summary(source: &str) -> [String; 3] {
-        summary_in(source, RELEASE)
-    }
-
-    fn summary_in(source: &str, options: BuildOptions) -> [String; 3] {
-        let built = built(&format!("{ITEMS} {source}"), options);
+    /// What escapes from the function `f`, and what it returns.
+    fn summary(source: &str) -> [String; 2] {
+        let built = built(&format!("{ITEMS} {source}"), RELEASE);
         let (id, summaries) = summaries_of(&built, "f");
-        let Summary { escapes, returns, touches } = summaries[id];
-        let params = |params| describe(&built, id, &Origin { params, elsewhere: false });
-        [params(escapes), params(returns), describe(&built, id, &touches)]
+        let Summary { escapes, returns } = summaries[id];
+        [escapes, returns].map(|params| describe(&built, id, &Origin { params, elsewhere: false }))
     }
 
     #[test]
     fn summaries_of_functions() {
         for (function, want) in [
-            ("fn f(a: *i32, b: *i32) { }", ["", "", ""]),
-            ("fn f(a: *i32, b: *i32) -> *i32 { *b = 1; a }", ["", "a", "b"]),
-            ("fn f(a: *i32, n: i32) -> i32 { let x = [n, 1]; x[0] }", ["", "", ""]),
-            ("fn f(a: *i32) { HOLD = a; }", ["a", "", "elsewhere"]),
-            ("fn f(a: *i32, b: *S) { b.a = a; }", ["a", "", "b"]),
-            ("fn f(a: *i32) -> usize { a as usize }", ["a", "", ""]),
-            ("fn f(a: *i32, b: *i32) -> isize { a - b }", ["a b", "", ""]),
-            ("fn f(a: *i32, b: *i32) -> bool { a == b }", ["", "", ""]),
-            ("fn f(a: *i32) { c(a); }", ["a", "", "a elsewhere"]),
-            ("fn f(a: *i32) { make(); }", ["", "", "elsewhere"]),
-            ("fn f(a: *i32) -> *i32 { hold(a); HOLD }", ["a", "a", "a elsewhere"]),
-            ("fn f(a: *N, b: *N) -> *N { a.count(); same(b) }", ["", "b", "a"]),
-            ("fn f(a: *N) -> *N { a.next.follow() }", ["", "", "a elsewhere"]),
-            // The address of a field is no access, but finding it can be one.
-            ("fn f(a: *N) -> *i32 { &a.value }", ["", "a", ""]),
-            ("fn f(a: *N) -> *i32 { &a.next.value }", ["", "", "a"]),
-            ("fn f(a: *N) -> *i32 { &a.next.next.value }", ["", "", "a elsewhere"]),
-            ("fn f(a: *[i32], i: usize) -> i32 { a[i] }", ["", "", "a"]),
-            // Whatever ends the program could do anything before.
-            ("fn f(a: *i32) { panic!(\"no\"); }", ["", "", "elsewhere"]),
-            ("fn f(a: str, b: str) -> bool { a == b }", ["", "", "a b"]),
-            ("fn f(a: Maybe) -> bool { match a { Maybe::None => true, _ => false } }", ["", "", ""]),
-            // These are passed through memory.
-            ("fn f(a: *Big) { *a = big(*a); } fn big(a: Big) -> Big { a }", ["", "", "a elsewhere"]),
-            ("fn f(a: Big) -> *i32 { *a.a = a.all[1]; a.a }", ["", "a", "a"]),
+            ("fn f(a: *i32, b: *i32) { }", ["", ""]),
+            ("fn f(a: *i32, b: *i32) -> *i32 { *b = 1; a }", ["", "a"]),
+            ("fn f(a: *i32, n: i32) -> i32 { let x = [n, 1]; x[0] }", ["", ""]),
+            ("fn f(a: *i32) { HOLD = a; }", ["a", ""]),
+            ("fn f(a: *i32, b: *S) { b.a = a; }", ["a", ""]),
+            ("fn f(a: *i32) { c(a); }", ["a", ""]),
+            ("fn f(a: *i32) { make(); }", ["", ""]),
+            ("fn f(a: *i32) -> *i32 { hold(a); HOLD }", ["a", "a"]),
+            ("fn f(a: *N, b: *N) -> *N { a.count(); same(b) }", ["", "b"]),
+            ("fn f(a: *N) -> *N { a.next.follow() }", ["", ""]),
+            ("fn f(a: *N) -> *i32 { &a.value }", ["", "a"]),
+            ("fn f(a: *N) -> *i32 { &a.next.value }", ["", ""]),
+            ("fn f(a: *[i32], i: usize) -> i32 { a[i] }", ["", ""]),
+            // This compares what they lead to.
+            ("fn f(a: str, b: str) -> bool { a == b }", ["", ""]),
+            ("fn f(a: Maybe) -> bool { match a { Maybe::None => true, _ => false } }", ["", ""]),
         ] {
             assert_eq!(summary(function), want, "{function}");
         }
-        // The same goes for checks.
-        let element = "fn f(a: *[i32], i: usize) -> i32 { a[i] }";
-        assert_eq!(summary_in(element, DEBUG), ["", "", "a elsewhere"]);
     }
 
     /// The bytes of whatever gets to memory can be read as a number, by whoever has another pointer to it.
@@ -639,7 +487,6 @@ mod tests {
         for (function, want) in [
             ("fn f(a: *i32, b: *i32) -> usize { *b = 1; a as usize }", "a"),
             ("fn f(a: *i32, b: *i32, c: *i32) -> isize { a - b }", "a b"),
-            ("fn f(a: *i32, b: *i32) -> bool { a == b || a < b }", ""),
             (
                 "fn f(a: *i32, b: *i32) -> usize { same_number(b) } fn same_number(a: *i32) -> usize { a as usize }",
                 "b",
@@ -656,39 +503,69 @@ mod tests {
         }
     }
 
+    /// After `p == q`, LLVM can use one in place of the other.
+    #[test]
+    fn pointers_that_are_compared_escape() {
+        for (function, want) in [
+            ("fn f(a: *i32, b: *i32, c: *i32) -> bool { a == b }", "a b"),
+            ("fn f(a: *i32, b: *i32) -> bool { a + 1 <= b }", "a b"),
+            ("fn f(a: *i32) -> bool { a != &NUMBER }", "a"),
+            ("fn f(a: *i32, b: **i32) -> bool { a == *b }", "a"),
+            ("fn f(a: *N) -> bool { &a.value == a.at }", "a"),
+            ("fn f(a: *i32) -> bool { a == 0 as *i32 }", "a"),
+            (
+                "fn f(a: *i32) -> bool { equal(&NUMBER, a) } fn equal(a: *i32, b: *i32) -> bool { a == b }",
+                "a",
+            ),
+            ("fn f(a: *i32, b: *i32) -> bool { let c = if *b > 0 { a } else { b }; c == a }", "a b"),
+            ("fn f(a: *i32, n: i32) -> *i32 { if n > 0 && f(a, n - 1) == a { return a; } a }", "a"),
+            // These surely come from the same one.
+            ("fn f(a: *i32) -> bool { a == a + 1 }", ""),
+            (
+                "fn f(a: *i32, n: usize) { let end = a + n; let mut p = a; while p != end { *p = 1; p = p + 1; } }",
+                "",
+            ),
+            ("fn f(a: *[i32], n: usize) -> bool { &a[0] < &a[n] }", ""),
+            // The example in docs/compiler/mir.md.
+            ("fn f(p: *N, q: *N, r: *i32) -> bool { q.next = p; r == &q.next.value }", "p r"),
+        ] {
+            assert_eq!(summary(function)[0], want, "{function}");
+        }
+    }
+
     #[test]
     fn functions_that_call_each_other() {
-        let quiet = "fn f(a: *i32, b: *alias i32, n: i32) { if n > 0 { g(b, a, n - 1); } }";
+        let quiet = "fn f(a: *i32, b: *i32, n: i32) { if n > 0 { g(b, a, n - 1); } }";
         for (other, want) in [
-            ("fn g(a: *i32, b: *i32, n: i32) { f(a, b, n); }", ["", "", ""]),
-            ("fn g(a: *i32, b: *i32, n: i32) { *a = 1; f(a, a, n); }", ["", "", "b"]),
-            ("fn g(a: *i32, b: *i32, n: i32) { *a = 1; f(a, b, n); }", ["", "", "a b"]),
-            ("fn g(a: *i32, b: *i32, n: i32) { hold(a); f(a, b, n); }", ["a b", "", "a b elsewhere"]),
-            ("fn g(a: *i32, b: *i32, n: i32) { hold(a); f(a, a, n); }", ["b", "", "b elsewhere"]),
+            ("fn g(a: *i32, b: *i32, n: i32) { f(a, b, n); }", ["", ""]),
+            ("fn g(a: *i32, b: *i32, n: i32) { hold(a); f(a, b, n); }", ["a b", ""]),
+            ("fn g(a: *i32, b: *i32, n: i32) { hold(a); f(a, a, n); }", ["b", ""]),
         ] {
             assert_eq!(summary(&format!("{quiet} {other}")), want, "{other}");
             assert_eq!(summary(&format!("{other} {quiet}")), want, "{other}");
         }
         assert_eq!(
             summary("fn f(a: *N, n: i32) -> *N { if n > 0 { return f(a.next, n - 1); } a }"),
-            ["", "a", "a elsewhere"]
+            ["", "a"]
         );
     }
 
     #[test]
     fn very_many_parameters_and_functions() {
         let params: Vec<_> = (0..1100).map(|index| format!("p{index}: *i32")).collect();
-        let [escapes, returns, touches] =
-            summary(&format!("fn f({}) -> *i32 {{ hold(p1050); *p1 = 1; p1022 }}", params.join(", ")));
+        let head = format!("fn f({}) -> *i32", params.join(", "));
+        let [escapes, returns] = summary(&format!("{head} {{ hold(p1050); p1022 }}"));
         // The last ones have one number together.
         assert_eq!(escapes.split(' ').count(), 1100 - 1023);
         assert!(escapes.starts_with("p1023 p1024 ") && escapes.ends_with(" p1099"));
-        assert_eq!((returns.as_str(), touches), ("p1022", format!("p1 {escapes} elsewhere")));
+        assert_eq!(returns, "p1022");
+        assert_eq!(summary(&format!("{head} {{ let b = p1022 == p1022 + 1; p0 }}"))[0], "");
+        assert_eq!(summary(&format!("{head} {{ let b = p1050 == p1051; p0 }}"))[0], escapes);
 
         // Each function calls the next one.
         let mut source = String::from("fn f(a: *i32) { f0(a); }");
         (0..20_000).for_each(|index| source += &format!("fn f{index}(a: *i32) {{ f{}(a); }}", index + 1));
         source += "fn f20000(a: *i32) { HOLD = a; }";
-        assert_eq!(summary(&source), ["a", "", "a elsewhere"]);
+        assert_eq!(summary(&source), ["a", ""]);
     }
 }

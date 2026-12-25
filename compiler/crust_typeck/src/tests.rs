@@ -7,9 +7,9 @@ use crust_syntax::{lex, parse};
 
 use crate::{Typed, check};
 
-mod aliasing;
 mod constants;
 mod modules;
+mod restrict;
 
 struct Checked {
     /// The name and final type of every variable, in order.

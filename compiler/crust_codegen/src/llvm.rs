@@ -44,15 +44,8 @@ const LLVM_OPTIONS: [&CStr; 4] = [
     c"-enable-noalias-to-md-conversion=false",
 ];
 
-/// Functions whose instructions have scopes have this attribute, until the scopes are removed. LLVM then doesn't turn
-/// calls into loops.
-const HAS_SCOPES: &CStr = c"disable-tail-calls";
-
-/// Says that scopes start here.
-const DECLARE_SCOPE: &str = "llvm.experimental.noalias.scope.decl";
-
-/// The kinds of notes that [`Session::set_scopes`] leaves on an instruction.
-const SCOPE_NOTES: [&str; 2] = ["alias.scope", "noalias"];
+/// The attribute of a call that isn't inlined.
+const NO_INLINING: &str = "noinline";
 
 const NO_NAME: *const c_char = c"".as_ptr();
 
@@ -72,17 +65,6 @@ pub struct Function {
     value: LLVMValueRef,
     ty: LLVMTypeRef,
 }
-
-/// A name for the memory that a function uses through one of its parameters.
-#[derive(Clone, Copy)]
-pub struct Scope(LLVMMetadataRef);
-
-/// All scopes of a function are in one domain. LLVM only compares scopes from the same one.
-#[derive(Clone, Copy)]
-pub struct ScopeDomain(LLVMMetadataRef);
-
-#[derive(Clone, Copy)]
-pub struct ScopeList(LLVMMetadataRef);
 
 /// A piece of debug information: a file, a type, a field, a function, a scope, or a position in the source.
 #[derive(Clone, Copy)]
@@ -608,6 +590,35 @@ impl Session {
         }
     }
 
+    /// Keeps LLVM from inlining a call in the first round of [`Self::optimize`].
+    pub fn hold_back(&self, call: Value) {
+        // SAFETY: the call and the attribute belong to this session, and the kind is one that LLVM knows.
+        unsafe {
+            let attribute = LLVMCreateEnumAttribute(self.context, attribute_kind(NO_INLINING), 0);
+            LLVMAddCallSiteAttribute(call.0, LLVMAttributeFunctionIndex, attribute);
+        }
+    }
+
+    /// The calls that [`Self::hold_back`] was used for, and copies of them.
+    fn held_back(&self) -> Vec<LLVMValueRef> {
+        let (place, kind) = (LLVMAttributeFunctionIndex, attribute_kind(NO_INLINING));
+        // SAFETY: the module is alive, and nothing changes while the list is made. Only calls are asked for attributes.
+        unsafe {
+            let functions = list(LLVMGetFirstFunction(self.module), |function| LLVMGetNextFunction(function));
+            let blocks = functions.flat_map(|function| {
+                list(LLVMGetFirstBasicBlock(function), |block| LLVMGetNextBasicBlock(block))
+            });
+            let instructions = blocks.flat_map(|block| {
+                list(LLVMGetFirstInstruction(block), |instruction| LLVMGetNextInstruction(instruction))
+            });
+            let is_held_back = |instruction: &LLVMValueRef| {
+                !LLVMIsACallInst(*instruction).is_null()
+                    && !LLVMGetCallSiteEnumAttribute(*instruction, place, kind).is_null()
+            };
+            instructions.filter(is_held_back).collect()
+        }
+    }
+
     /// One field of a value that has several.
     pub fn extract(&self, value: Value, index: u32) -> Value {
         // SAFETY: the value belongs to this session.
@@ -660,125 +671,6 @@ impl Session {
         Value(unsafe { LLVMBuildNot(self.builder, value.0, NO_NAME) })
     }
 
-    // Scopes. The labels are for people who read the IR.
-
-    pub fn new_scope_domain(&self, label: &str) -> ScopeDomain {
-        ScopeDomain(self.distinct_node(&[self.label(label)]))
-    }
-
-    pub fn new_scope(&self, domain: ScopeDomain, label: &str) -> Scope {
-        Scope(self.distinct_node(&[domain.0, self.label(label)]))
-    }
-
-    /// Says that a scope starts here. When LLVM copies this code, the copies get scopes of their own.
-    pub fn declare_scope(&self, scope: Scope) {
-        let list = self.scope_list(&[scope]).0;
-        // SAFETY: the context is alive, and the list belongs to it.
-        let list = Value(unsafe { LLVMMetadataAsValue(self.context, list) });
-        self.call(self.intrinsic(DECLARE_SCOPE, &[]), &[list]);
-    }
-
-    pub fn scope_list(&self, scopes: &[Scope]) -> ScopeList {
-        ScopeList(self.node(&scopes.iter().map(|scope| scope.0).collect::<Vec<_>>()))
-    }
-
-    /// Says that an instruction only uses memory of the first scopes, and none of the second ones.
-    pub fn set_scopes(&self, instruction: Value, uses: Option<ScopeList>, avoids: Option<ScopeList>) {
-        for (name, list) in SCOPE_NOTES.into_iter().zip([uses, avoids]) {
-            let Some(ScopeList(list)) = list else { continue };
-            // SAFETY: the instruction and the list belong to this session.
-            unsafe {
-                LLVMSetMetadata(instruction.0, self.note_kind(name), LLVMMetadataAsValue(self.context, list));
-            }
-        }
-    }
-
-    fn note_kind(&self, name: &str) -> u32 {
-        // SAFETY: the context is alive, and LLVM only reads the name.
-        unsafe { LLVMGetMDKindIDInContext(self.context, name.as_ptr().cast(), name.len() as u32) }
-    }
-
-    /// Must be called for every function with scopes. They are only right for one call of the function, so until
-    /// [`Self::optimize`] has removed them, it must not be copied into another one or become a loop.
-    pub fn keep_scopes_apart(&self, function: Function) {
-        self.add_attribute(function, AttributePlace::Function, "noinline", 0);
-        let (name, value) = (HAS_SCOPES.to_bytes(), "true");
-        // SAFETY: the context is alive, and LLVM copies both texts.
-        let attribute = unsafe {
-            LLVMCreateStringAttribute(
-                self.context,
-                name.as_ptr().cast(),
-                name.len() as u32,
-                value.as_ptr().cast(),
-                value.len() as u32,
-            )
-        };
-        self.attach(function, AttributePlace::Function, attribute);
-    }
-
-    /// The functions that [`Self::keep_scopes_apart`] was called for, and copies of them.
-    fn functions_with_scopes(&self) -> Vec<LLVMValueRef> {
-        // SAFETY: the module is alive, and nothing changes while the list is made.
-        unsafe {
-            let functions = list(LLVMGetFirstFunction(self.module), |function| LLVMGetNextFunction(function));
-            let (name, len) = (HAS_SCOPES.as_ptr(), HAS_SCOPES.count_bytes() as u32);
-            let has_scopes = |function: &LLVMValueRef| {
-                !LLVMGetStringAttributeAtIndex(*function, LLVMAttributeFunctionIndex, name, len).is_null()
-            };
-            functions.filter(has_scopes).collect()
-        }
-    }
-
-    /// Removes the scopes, and what [`Self::keep_scopes_apart`] did.
-    fn remove_scopes(&self) {
-        let kinds = SCOPE_NOTES.map(|name| self.note_kind(name));
-        let declares = self.intrinsic(DECLARE_SCOPE, &[]).value;
-        for function in self.functions_with_scopes() {
-            // SAFETY: the function belongs to this session. Its declarations of scopes have no result that anything
-            // could use, and are only removed once the list of instructions is complete.
-            unsafe {
-                let blocks = list(LLVMGetFirstBasicBlock(function), |block| LLVMGetNextBasicBlock(block));
-                let instructions = blocks.flat_map(|block| {
-                    list(LLVMGetFirstInstruction(block), |instruction| LLVMGetNextInstruction(instruction))
-                });
-                for instruction in instructions.collect::<Vec<_>>() {
-                    let is_builtin = !LLVMIsAIntrinsicInst(instruction).is_null();
-                    if is_builtin && LLVMGetCalledValue(instruction) == declares {
-                        LLVMInstructionEraseFromParent(instruction);
-                    } else {
-                        kinds.iter().for_each(|kind| LLVMSetMetadata(instruction, *kind, ptr::null_mut()));
-                    }
-                }
-                let place = LLVMAttributeFunctionIndex;
-                LLVMRemoveEnumAttributeAtIndex(function, place, attribute_kind("noinline"));
-                let (name, len) = (HAS_SCOPES.as_ptr(), HAS_SCOPES.count_bytes() as u32);
-                LLVMRemoveStringAttributeAtIndex(function, place, name, len);
-            }
-        }
-    }
-
-    fn label(&self, text: &str) -> LLVMMetadataRef {
-        // SAFETY: the context is alive, and LLVM copies the text.
-        unsafe { LLVMMDStringInContext2(self.context, text.as_ptr().cast(), text.len()) }
-    }
-
-    fn node(&self, parts: &[LLVMMetadataRef]) -> LLVMMetadataRef {
-        // SAFETY: the context is alive, all parts belong to it, and LLVM only reads the list.
-        unsafe { LLVMMDNodeInContext2(self.context, parts.as_ptr().cast_mut(), parts.len()) }
-    }
-
-    /// A node that is only equal to itself. Nodes with equal parts are the same one, so this has itself as its first
-    /// part.
-    fn distinct_node(&self, parts: &[LLVMMetadataRef]) -> LLVMMetadataRef {
-        // SAFETY: the context is alive. The second function replaces the temporary node everywhere and frees it.
-        unsafe {
-            let temporary = LLVMTemporaryMDNode(self.context, ptr::null_mut(), 0);
-            let node = self.node(&[&[temporary], parts].concat());
-            LLVMMetadataReplaceAllUsesWith(temporary, node);
-            node
-        }
-    }
-
     // Debug information
 
     /// Sets the position in the source that the instructions after this belong to, from [`InfoBuilder::position`].
@@ -806,10 +698,17 @@ impl Session {
         if !profile.is_optimized() {
             return self.run(c"default<O0>");
         }
-        if !self.functions_with_scopes().is_empty() {
-            // This one is made to come before another one. It leaves out what makes code larger, such as vectorization.
-            self.run(c"thinlto-pre-link<O3>")?;
-            self.remove_scopes();
+        if !self.held_back().is_empty() {
+            // The first one is made to come before another one. It leaves out all vectorization, but what it makes out of
+            // code without loops can't be found again once that is inlined.
+            self.run(c"thinlto-pre-link<O3>,function(slp-vectorizer)")?;
+            for call in self.held_back() {
+                // SAFETY: the call belongs to this session, and has this attribute.
+                unsafe {
+                    let kind = attribute_kind(NO_INLINING);
+                    LLVMRemoveCallSiteEnumAttribute(call, LLVMAttributeFunctionIndex, kind);
+                }
+            }
         }
         self.run(c"default<O3>")
     }
@@ -1169,7 +1068,8 @@ impl<'a> InfoBuilder<'a> {
                 ptr::null_mut(),
                 0,
             );
-            LLVMGlobalSetMetadata(global.0, self.session.note_kind("dbg"), info);
+            let kind = LLVMGetMDKindIDInContext(self.session.context, c"dbg".as_ptr(), 3);
+            LLVMGlobalSetMetadata(global.0, kind, info);
         }
     }
 

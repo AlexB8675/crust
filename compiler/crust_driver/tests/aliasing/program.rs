@@ -33,6 +33,8 @@ fn start() {
 }
 
 fn put(n: i32) { putchar(97 + (n & 15)); }
+fn same(p: *i32, q: *i32) -> bool { p == q }
+fn same_object(p: *S, q: *S) -> bool { p == q }
 fn mix(sum: i32, n: i32) -> i32 { (sum * 31 + n) & 65535 }
 fn number(sum: i32, p: *i32) -> i32 {
     let mut i = 0usize;
@@ -84,23 +86,22 @@ pub enum Ty {
 pub const PASSED: [Ty; 7] = [Ty::Pointer, Ty::Object, Ty::Slice, Ty::Maybe, Ty::Double, Ty::Small, Ty::Large];
 
 impl Ty {
-    /// How a parameter with this type is written, and whether it is a pointer that the rule is about.
-    fn written(self, alias: bool) -> &'static str {
-        match (self, alias) {
-            (Ty::Int, _) => "i32",
-            (Ty::Pointer, false) => "*i32",
-            (Ty::Pointer, true) => "*alias i32",
-            (Ty::Object, false) => "*S",
-            (Ty::Object, true) => "*alias S",
-            (Ty::Slice, false) => "*[i32]",
-            (Ty::Slice, true) => "*alias [i32]",
-            (Ty::Maybe, false) => "Maybe",
-            (Ty::Maybe, true) => "alias Maybe",
-            (Ty::Double, false) => "**i32",
-            (Ty::Double, true) => "*alias *i32",
-            (Ty::Small, _) => "H",
-            (Ty::Large, _) => "S",
+    fn written(self) -> &'static str {
+        match self {
+            Ty::Int => "i32",
+            Ty::Pointer => "*i32",
+            Ty::Object => "*S",
+            Ty::Slice => "*[i32]",
+            Ty::Maybe => "Maybe",
+            Ty::Double => "**i32",
+            Ty::Small => "H",
+            Ty::Large => "S",
         }
+    }
+
+    /// Whether a parameter with this type can be `restrict`.
+    pub fn is_pointer(self) -> bool {
+        !matches!(self, Ty::Int | Ty::Small | Ty::Large)
     }
 
     /// How many parts a value has. Each one is in a cell of its own.
@@ -139,6 +140,8 @@ pub enum Expr {
     ThroughNumber(Box<Expr>),
     /// The same with a number that is the difference of two pointers.
     ThroughDistance(Box<Expr>),
+    /// 0 if two pointers with this type are equal, otherwise 1.
+    Compare(Comparison, Ty, Box<[Expr; 2]>),
     /// The first value if the condition is even.
     Choose(Box<Expr>, Box<[Expr; 2]>),
     /// `&s[from..]`
@@ -150,6 +153,16 @@ pub enum Expr {
     Some(Box<Expr>),
     None,
     Small(Box<[Expr; 2]>),
+}
+
+/// How two pointers are compared.
+#[derive(Clone, Copy, Debug)]
+pub enum Comparison {
+    Equal,
+    /// LLVM makes the first one out of this.
+    NotLessOrGreater,
+    /// In a function that is called.
+    Called,
 }
 
 #[derive(Clone, Debug)]
@@ -167,6 +180,7 @@ pub enum Place {
     /// The same as `Number`, but the compiler knows the address.
     Known(usize),
     Object(usize),
+    KnownObject(usize),
     Hold,
     Link,
 }
@@ -200,7 +214,7 @@ pub struct Function {
     /// Those of the parameters come first. The last parameter is a number that limits recursion.
     pub vars: Vec<Ty>,
     pub params: usize,
-    pub alias: Vec<bool>,
+    pub restrict: Vec<bool>,
     pub ret: Ty,
     pub body: Vec<Stmt>,
     /// The arguments for calling itself at the end, which LLVM turns into a loop.
@@ -228,9 +242,10 @@ impl Expr {
             Expr::ThroughDistance(pointer) => {
                 format!("(((({} as *u8) - (1 as *u8)) as usize + 1) as *i32)", pointer.base())
             }
+            Expr::Compare(..) => format!("(if {} {{ 0 }} else {{ 1 }})", self.is_even()),
             Expr::Choose(condition, values) => {
                 let [even, odd] = values.each_ref().map(Expr::source);
-                format!("(if ({}) & 1 == 0 {{ {even} }} else {{ {odd} }})", condition.source())
+                format!("(if {} {{ {even} }} else {{ {odd} }})", condition.is_even())
             }
             Expr::Rest(slice, from) => format!("&{}[{from}..]", slice.base()),
             Expr::SomeNumbers(from, to) => format!("&NUMBERS[Z + {from}..Z + {to}]"),
@@ -241,6 +256,20 @@ impl Expr {
                 let [pointer, number] = parts.each_ref().map(Expr::source);
                 format!("H {{ p: {pointer}, n: {number} }}")
             }
+        }
+    }
+
+    /// The condition that this number is even.
+    fn is_even(&self) -> String {
+        let Expr::Compare(comparison, ty, pointers) = self else {
+            return format!("({}) & 1 == 0", self.source());
+        };
+        let [left, right] = pointers.each_ref().map(Expr::base);
+        match (comparison, ty) {
+            (Comparison::Equal, _) => format!("{left} == {right}"),
+            (Comparison::NotLessOrGreater, _) => format!("{left} <= {right} && {left} >= {right}"),
+            (Comparison::Called, Ty::Object) => format!("same_object({left}, {right})"),
+            (Comparison::Called, _) => format!("same({left}, {right})"),
         }
     }
 
@@ -270,6 +299,7 @@ impl Place {
             Place::Number(at) => format!("NUMBERS[Z + {at}]"),
             Place::Known(at) => format!("NUMBERS[{at}]"),
             Place::Object(at) => format!("OBJECTS[Z + {at}]"),
+            Place::KnownObject(at) => format!("OBJECTS[{at}]"),
             Place::Hold => "HOLD".into(),
             Place::Link => "LINK".into(),
         }
@@ -292,7 +322,7 @@ fn write_block(block: &[Stmt], test: usize, depth: &str, out: &mut String) {
             Stmt::Set(place, _, value) => writeln!(out, "{} = {};", place.source(), value.source()),
             Stmt::Put(value) => writeln!(out, "put({});", value.source()),
             Stmt::If(condition, [even, odd]) => {
-                writeln!(out, "if ({}) & 1 == 0 {{", condition.source()).unwrap();
+                writeln!(out, "if {} {{", condition.is_even()).unwrap();
                 write_block(even, test, &inner, out);
                 writeln!(out, "{depth}}} else {{").unwrap();
                 write_block(odd, test, &inner, out);
@@ -326,10 +356,12 @@ fn write_block(block: &[Stmt], test: usize, depth: &str, out: &mut String) {
 impl Test {
     pub fn write(&self, index: usize, out: &mut String) {
         for (number, function) in self.functions.iter().enumerate() {
-            let params = function.vars[..function.params - 1].iter().zip(&function.alias).enumerate();
-            let params: String =
-                params.map(|(var, (ty, alias))| format!("v{var}: {}, ", ty.written(*alias))).collect();
-            let ret = function.ret.written(false);
+            let params = function.vars[..function.params - 1].iter().zip(&function.restrict).enumerate();
+            let params = params.map(|(var, (ty, restrict))| {
+                let restrict = if *restrict && ty.is_pointer() { "restrict " } else { "" };
+                format!("{restrict}v{var}: {}, ", ty.written())
+            });
+            let (params, ret) = (params.collect::<String>(), function.ret.written());
             writeln!(out, "fn f{index}_{number}({params}n: i32) -> {ret} {{").unwrap();
             write_block(&function.body, index, "    ", out);
             if let Some(args) = &function.again {

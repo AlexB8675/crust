@@ -1,6 +1,5 @@
 //! Prints MIR as text, for tests and `--dump=mir`.
 
-use crust_hir::with_alias;
 use crust_source::{Id, Interner};
 use crust_typeck::{ConstValue, Step, Type, TypeId, Types};
 
@@ -115,11 +114,11 @@ impl Printer<'_> {
     }
 
     fn function(&self, function: &Function) -> String {
-        let params = function.signature.params.iter().zip(&function.signature.alias).enumerate();
+        let params = function.signature.params.iter().zip(&function.signature.restrict).enumerate();
         let params: Vec<_> = params
-            .map(|(index, (ty, alias))| {
-                let ty = self.ty(*ty);
-                format!("_{}: {}", index + 1, if *alias { with_alias(&ty) } else { ty })
+            .map(|(index, (ty, restrict))| {
+                let restrict = if *restrict { "restrict " } else { "" };
+                format!("{restrict}_{}: {}", index + 1, self.ty(*ty))
             })
             .collect();
         let keyword = if function.is_extern { "extern fn" } else { "fn" };

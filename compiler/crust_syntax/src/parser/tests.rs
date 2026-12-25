@@ -190,31 +190,6 @@ fn code_after_a_broken_function_is_still_parsed() {
     assert_eq!(functions("struct X { a: i32 } fn g() { }"), ["g"]);
 }
 
-/// An `alias` only starts an item together with the `struct` after it.
-#[test]
-fn an_alias_struct_after_broken_code_keeps_its_alias() {
-    let node = "alias struct N { n: *N }";
-    for (broken, want) in [
-        ("junk junk", vec![E0100]),
-        ("fn (x) { }", vec![E0100]),
-        ("fn f()", vec![E0100]),
-        ("fn f() { let x = 1;", vec![E0102]),
-        ("fn f() { let x = 1", vec![E0102, E0101]),
-        ("fn f() { let x = (1;", vec![E0102, E0102]),
-        ("fn f() { match 1 { 1 => 2,", vec![E0102]),
-        ("struct S { a: i32", vec![E0102]),
-    ] {
-        let source = format!("{broken}\n{node} fn g() {{ }}");
-        let mut found = codes(&source);
-        found.sort_by_key(|code| std::cmp::Reverse(*code == E0102));
-        assert_eq!(found, want, "{source}");
-        assert!(parsed(&source).tree.contains("(alias struct N (n *N))\n(fn g"), "{source}");
-    }
-    let source =
-        "fn f() { let alias = 1; let b = 2; } fn g(alias: i32, b: i32) { } struct S { alias: i32, b: i32 }";
-    assert_eq!(codes(source), [E0100; 3]);
-}
-
 #[test]
 fn code_after_a_broken_statement_is_still_parsed() {
     assert_eq!(
@@ -359,7 +334,7 @@ fn junk_in_an_extern_block_does_not_hide_the_rest() {
 #[test]
 fn keywords_of_later_versions_are_reserved() {
     for word in [
-        "alias", "const", "dyn", "enum", "for", "impl", "in", "loop", "match", "move", "self", "static",
+        "const", "dyn", "enum", "for", "impl", "in", "loop", "match", "move", "restrict", "self", "static",
         "struct", "super", "trait", "type", "use", "where",
     ] {
         assert_eq!(codes(&format!("fn f() {{ let {word} = 1; }}")), [E0100], "{word}");
@@ -443,7 +418,7 @@ fn references_and_mutable_pointers_get_a_hint() {
             "write `*T`; a pointer can change what it points to unless it is `*const T`",
         ),
         (
-            "fn f(p: *alias mut i32) { }",
+            "fn f(restrict p: *mut i32) { }",
             "write `*T`; a pointer can change what it points to unless it is `*const T`",
         ),
         ("fn f() { g(&mut x); }", "write `&x`; it can change `x` if that is declared with `let mut`"),
@@ -508,18 +483,18 @@ fn misplaced_and_borrowed_receivers_are_explained() {
     for (source, want) in [
         ("impl P { fn f(&self) { } }", borrowed),
         ("impl P { fn f(&mut self, a: i32) { } }", borrowed),
-        ("impl P { fn f(&alias self) { } }", borrowed),
-        ("impl P { fn f(alias &self) { } }", borrowed),
-        ("impl P { fn f(alias &mut self) { } }", borrowed),
+        ("impl P { fn f(&restrict self) { } }", borrowed),
+        ("impl P { fn f(restrict &self) { } }", borrowed),
+        ("impl P { fn f(restrict &mut self) { } }", borrowed),
         ("impl P { fn f(*&self) { } }", borrowed),
         ("impl P { fn f(&&self) { } }", borrowed),
         ("impl P { fn f(**self) { } }", "write `self`, `*self` or `*const self`"),
-        ("impl P { fn f(alias mut self) { } }", "write `self`, `*self` or `*const self`"),
+        ("impl P { fn f(restrict mut self) { } }", "write `self`, `*self` or `*const self`"),
         ("impl P { fn f(mut self, a: i32) { } }", "write `self`, `*self` or `*const self`"),
         ("impl P { fn f(mut &self) { } }", borrowed),
         ("impl P { fn f(*mut self) { } }", mutable),
-        ("impl P { fn f(*alias mut self) { } }", mutable),
-        ("impl P { fn f(*const alias mut self) { } }", mutable),
+        ("impl P { fn f(restrict *mut self) { } }", mutable),
+        ("impl P { fn f(restrict *const mut self) { } }", mutable),
         ("impl P { fn f(self: *P) { } }", "write `self`, `*self` or `*const self`, without a type"),
         ("impl P { fn f(a: i32, *self) { } }", "write it before the other parameters"),
         ("fn f(*self) { }", "put the function in an `impl` block, or give the parameter a name and a type"),
@@ -556,65 +531,89 @@ fn a_parameter_with_mut_is_explained() {
 }
 
 #[test]
-fn alias() {
-    let source = "fn f(a: *alias N, b: *const alias N, c: *alias [N], d: *const alias [N], e: alias str, f: *alias [N; 2], g: **N) { }";
-    let want = "(fn f ((a alias *N) (b alias *const N) (c alias *[N]) (d alias *const [N]) (e alias str) \
-                (f alias *[N; 2]) (g **N)) (block))\n";
+fn restrict() {
+    let source = "fn f(restrict a: *N, restrict b: *const N, c: *[N], restrict d: str, restrict e: M, restrict _: **N) { }";
+    let want = "(fn f ((restrict a *N) (restrict b *const N) (c *[N]) (restrict d str) (restrict e M) \
+                (restrict _ **N)) (block))\n";
     assert_eq!(tree(source), want);
-    let source = "pub alias struct N { n: *N } impl N { fn f(*alias self) { } fn g(*const alias self) { } fn h(alias self) { } } alias struct M;";
-    let want = "(pub alias struct N (n *N))\n\
-                (impl N (fn f (*alias self) (block)) (fn g (*const alias self) (block)) (fn h (alias self) (block)))\n(alias struct M)\n";
+    let source = "impl N { fn f(restrict *self, restrict p: *N) { } fn g(restrict *const self) { } fn h(restrict self) { } }";
+    let want = "(impl N (fn f (restrict *self (restrict p *N)) (block)) (fn g (restrict *const self) (block)) \
+                (fn h (restrict self) (block)))\n";
     assert_eq!(tree(source), want);
-    assert_eq!(tree("extern \"C\" { fn f(a: *alias u8); }"), "(extern \"C\" (fn f ((a alias *u8))))\n");
+    let source = "extern \"C\" { fn f(restrict a: *u8); }";
+    assert_eq!(tree(source), "(extern \"C\" (fn f ((restrict a *u8))))\n");
+    // It is a word like any other in the language before this one.
+    assert_eq!(codes("fn alias(alias: i32) { }"), []);
 }
 
 #[test]
-fn a_misplaced_alias_is_one_error_and_changes_nothing_else() {
-    let only = "only the type of a parameter can have it, as in `p: *alias T`";
+fn a_misplaced_restrict_is_one_error_and_changes_nothing_else() {
+    let param = "it belongs before the name of a parameter, as in `restrict p: *T`";
+    let receiver = "write it before the `*`, as in `restrict *self`";
+    let once = "write it once";
     for (source, want, without) in [
-        ("fn f() -> *alias i32 { p }", only, "fn f() -> *i32 { p }"),
-        ("struct S { a: *alias i32 }", only, "struct S { a: *i32 }"),
-        ("struct S(alias str);", only, "struct S(str);"),
-        ("fn f(q: *i32) { let p: *alias i32 = q; }", only, "fn f(q: *i32) { let p: *i32 = q; }"),
-        ("fn f(q: *i32) { q as *const alias u8; }", only, "fn f(q: *i32) { q as *const u8; }"),
-        ("static A: *alias i32 = &B;", only, "static A: *i32 = &B;"),
-        ("fn f(q: **alias i32) { }", only, "fn f(q: **i32) { }"),
-        ("fn f(q: *alias *alias i32) { }", only, "fn f(q: *alias *i32) { }"),
-        ("fn f(q: *alias alias i32) { }", only, "fn f(q: *alias i32) { }"),
-        ("fn f(q: (*alias i32, i32)) { }", only, "fn f(q: (*i32, i32)) { }"),
-        ("fn f(q: *alias [*alias i32]) { }", only, "fn f(q: *alias [*i32]) { }"),
-        ("fn f(q: alias *i32) { }", "write it after the `*`, as in `*alias T`", "fn f(q: *i32) { }"),
-        (
-            "fn f(q: alias *const [i32]) { }",
-            "write it after the `*`, as in `*alias T`",
-            "fn f(q: *const [i32]) { }",
-        ),
-        (
-            "impl P { fn f(alias *const self) { } }",
-            "write it after the `*`, as in `*alias self`",
-            "impl P { fn f(*const self) { } }",
-        ),
-        ("impl P { fn f(alias alias self) { } }", only, "impl P { fn f(alias self) { } }"),
+        ("fn f(q: *restrict i32) { }", param, "fn f(q: *i32) { }"),
+        ("fn f(q: *const restrict i32) { }", param, "fn f(q: *const i32) { }"),
+        ("fn f(q: *restrict const i32) { }", param, "fn f(q: *const i32) { }"),
+        ("fn f(q: restrict *const [i32]) { }", param, "fn f(q: *const [i32]) { }"),
+        ("fn f(q: *restrict [i32]) { }", param, "fn f(q: *[i32]) { }"),
+        ("fn f(q: **restrict i32) { }", param, "fn f(q: **i32) { }"),
+        ("fn f(q: *restrict restrict i32) { }", param, "fn f(q: *i32) { }"),
+        ("fn f(q: (*restrict i32, i32)) { }", param, "fn f(q: (*i32, i32)) { }"),
+        ("fn f(restrict q: *restrict i32) { }", param, "fn f(restrict q: *i32) { }"),
+        ("extern \"C\" { fn f(q: *restrict i32); }", param, "extern \"C\" { fn f(q: *i32); }"),
+        ("fn f() -> *restrict i32 { p }", param, "fn f() -> *i32 { p }"),
+        ("fn f() -> restrict str { p }", param, "fn f() -> str { p }"),
+        ("struct S { a: *restrict i32 }", param, "struct S { a: *i32 }"),
+        ("struct S { restrict a: *i32, b: i32 }", param, "struct S { a: *i32, b: i32 }"),
+        ("struct S(restrict str);", param, "struct S(str);"),
+        ("fn f(q: *i32) { let p: *restrict i32 = q; }", param, "fn f(q: *i32) { let p: *i32 = q; }"),
+        ("fn f(q: *i32) { let restrict p = q; }", param, "fn f(q: *i32) { let p = q; }"),
+        ("fn f(q: *i32) { let restrict mut p = q; }", param, "fn f(q: *i32) { let mut p = q; }"),
+        ("fn f(q: *i32) { q as *const restrict u8; }", param, "fn f(q: *i32) { q as *const u8; }"),
+        ("static A: *restrict i32 = &B;", param, "static A: *i32 = &B;"),
+        ("static mut restrict A: *i32 = &B;", param, "static mut A: *i32 = &B;"),
+        ("impl P { fn f(*restrict self) { } }", receiver, "impl P { fn f(*self) { } }"),
+        ("impl P { fn f(*const restrict self) { } }", receiver, "impl P { fn f(*const self) { } }"),
+        ("impl P { fn f(*restrict const self) { } }", receiver, "impl P { fn f(*const self) { } }"),
+        ("impl P { fn f(restrict restrict *self) { } }", once, "impl P { fn f(restrict *self) { } }"),
+        ("fn f(restrict restrict q: *i32) { }", once, "fn f(restrict q: *i32) { }"),
+        ("fn f(restrict restrict restrict q: *i32) { }", once, "fn f(restrict q: *i32) { }"),
     ] {
         assert_eq!(codes(source), [E0106], "{source}");
         assert_eq!(help(source), want, "{source}");
         assert_eq!(parsed(source).tree, tree(without), "{source}");
     }
+}
+
+#[test]
+fn restrict_together_with_other_mistakes() {
     for (source, want) in [
-        ("fn f(q: *alias const i32) { }", "write `*const alias T`"),
-        ("impl P { fn f(*alias const self) { } }", "write `*const alias T`"),
-        ("alias enum E { A }", "`alias` only works for structs and parameters"),
-        ("alias fn f() { }", "`alias` only works for structs and parameters"),
+        ("fn f(restrict: *i32, b: i32) { }", "`restrict` is a keyword; use another name"),
+        ("fn f(restrict) { }", "`restrict` is a keyword; use another name"),
+        ("fn f() { let restrict = 1; }", "`restrict` is a keyword; use another name"),
+        ("struct S { restrict: i32, b: i32 }", "`restrict` is a keyword; use another name"),
+        (
+            "fn f(restrict mut p: *i32) { }",
+            "leave out the `mut`; to change `p`, write `let mut p = p;` in the function",
+        ),
+        (
+            "fn f(mut restrict p: *i32) { }",
+            "leave out the `mut`; to change `p`, write `let mut p = p;` in the function",
+        ),
     ] {
         assert_eq!(codes(source), [E0100], "{source}");
         assert_eq!(help(source), want, "{source}");
     }
-    for ty in ["*mut const i32", "*mut const alias i32", "*const const alias [i32]"] {
-        assert_eq!(codes(&format!("fn f(q: {ty}) {{ }}")), [E0100], "{ty}");
+    for source in ["restrict fn f() { }", "restrict struct S { }", "fn f() { restrict p = 1; }"] {
+        assert_eq!(codes(source), [E0100], "{source}");
     }
-    let source = "fn f(p: &alias i32, q: *mut alias i32) { }";
+    for ty in ["*mut const i32", "*const const [i32]"] {
+        assert_eq!(codes(&format!("fn f(restrict q: {ty}) {{ }}")), [E0100], "{ty}");
+    }
+    let source = "fn f(restrict p: &i32, restrict q: *mut i32) { }";
     assert_eq!(codes(source), [E0100, E0100]);
-    assert_eq!(parsed(source).tree, tree("fn f(p: *const alias i32, q: *alias i32) { }"));
+    assert_eq!(parsed(source).tree, tree("fn f(restrict p: *const i32, restrict q: *i32) { }"));
 }
 
 #[test]
@@ -1150,7 +1149,6 @@ fn an_item_with_a_mistake_after_its_pub_is_still_public() {
         "pub extern \"C\" fn f() { }",
         "pub(crate) struct S { a: i32 }",
         "pub struct struct S { a: i32 }",
-        "pub(crate) alias struct S { a: i32 }",
         "pub(crate) enum E { A }",
         "pub(crate) const N: i32 = 1;",
         "pub const const N: i32 = 1;",

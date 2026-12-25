@@ -119,7 +119,7 @@ impl<'p> Adts<'p> {
             AdtItem::Struct(item) => {
                 let fields = self.fields((id, 0), &item.fields, types);
                 let variants = vec![Variant { name: item.name, shape: item.shape, fields }];
-                Adt { kind: AdtKind::Struct, is_alias: item.is_alias, name: item.name, module, variants }
+                Adt { kind: AdtKind::Struct, name: item.name, module, variants }
             }
             AdtItem::Enum(item) => {
                 let variants = (0..).zip(&item.variants).map(|(index, variant)| {
@@ -128,7 +128,7 @@ impl<'p> Adts<'p> {
                     Variant { name: variant.name, shape: variant.shape, fields }
                 });
                 let variants = variants.collect();
-                Adt { kind: AdtKind::Enum, is_alias: false, name: item.name, module, variants }
+                Adt { kind: AdtKind::Enum, name: item.name, module, variants }
             }
         };
         self.all.push(adt);

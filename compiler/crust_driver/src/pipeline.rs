@@ -57,8 +57,8 @@ pub enum Dump {
 pub struct BuildRequest {
     pub profile: Profile,
     pub cpu: String,
-    /// Whether the aliasing rule is switched off.
-    pub assume_alias: bool,
+    /// Whether to optimize as if no parameter was `restrict`.
+    pub ignore_restrict: bool,
     /// Whether debuggers can show the program. One without this has another place, unless `output` says where, so that
     /// it doesn't replace the one that somebody is debugging.
     pub debug_info: bool,
@@ -274,8 +274,8 @@ fn generate<T>(
     let (names, sources) = (&session.names, &session.sources);
     let (functions, globals) = (&functions, &globals);
     let input = Input { program, functions, globals, types, layouts, names, sources };
-    let BuildRequest { profile, assume_alias, .. } = *request;
-    emit(&input, Options { profile, cpu: request.cpu.clone(), assume_alias, debug_info: false })
+    let BuildRequest { profile, ignore_restrict, .. } = *request;
+    emit(&input, Options { profile, cpu: request.cpu.clone(), ignore_restrict, debug_info: false })
 }
 
 /// Finds where the program starts. `crust check` doesn't, so that it works with a file that isn't finished.

@@ -32,7 +32,7 @@ impl Parser<'_> {
             let start = self.peek().span;
             let mut item = match self.after_pub() {
                 TokenKind::Fn => self.function(Container::File).map(Item::Fn),
-                TokenKind::Struct | TokenKind::Alias => self.structure().map(Item::Struct),
+                TokenKind::Struct => self.structure().map(Item::Struct),
                 TokenKind::Enum => self.enumeration().map(Item::Enum),
                 TokenKind::Extern => self.extern_block().map(Item::Extern),
                 TokenKind::Impl => self.impl_block().map(Item::Impl),
@@ -270,11 +270,7 @@ impl Parser<'_> {
     fn structure(&mut self) -> Option<StructItem> {
         let start = self.peek().span;
         let is_pub = self.eat(TokenKind::Pub);
-        let is_alias = self.eat(TokenKind::Alias);
-        if !self.eat(TokenKind::Struct) {
-            self.unexpected_with_help("`struct`", Some("`alias` only works for structs and parameters"));
-            return None;
-        }
+        self.expect(TokenKind::Struct);
         let name = self.name("a struct name")?;
         let errors_before = self.recovery.count;
         let (shape, fields) = self.fields(false);
@@ -283,7 +279,7 @@ impl Parser<'_> {
         }
         let is_broken = self.recovery.count > errors_before;
         let span = self.span_from(start);
-        Some(StructItem { is_pub, is_alias, name, shape, fields, is_broken, span })
+        Some(StructItem { is_pub, name, shape, fields, is_broken, span })
     }
 
     /// Reads the fields of a struct or of a variant in an enum, if there are any.
@@ -472,7 +468,7 @@ impl Parser<'_> {
     /// explained.
     fn at_receiver(&self) -> bool {
         use TokenKind::*;
-        let is_in_front = |kind: &TokenKind| matches!(kind, Star | And | AndAnd | Const | Mut | Alias);
+        let is_in_front = |kind: &TokenKind| matches!(kind, Star | And | AndAnd | Const | Mut | Restrict);
         let mut kinds = self.tokens[self.position..].iter().map(|token| token.kind).skip_while(is_in_front);
         // With a type after it, this is a parameter with a name that doesn't work.
         kinds.next() == Some(SelfValue) && kinds.next() != Some(Colon)
@@ -490,8 +486,8 @@ impl Parser<'_> {
             self.advance();
         }
         let span = self.span_from(start.span);
-        if let Some((kind, alias)) = found {
-            return Some(Receiver { id: self.node(), kind, alias, span });
+        if let Some((kind, restrict)) = found {
+            return Some(Receiver { id: self.node(), kind, restrict, span });
         }
         let (message, help) = match container {
             Container::File => (
@@ -511,28 +507,29 @@ impl Parser<'_> {
         None
     }
 
-    /// Reads what stands in front of a `self`, and finds the `alias` in it. Reports whatever else is there.
+    /// Reads what stands in front of a `self`, and returns where its `restrict` is. Reports whatever else is there.
     fn receiver_kind(&mut self) -> (ReceiverKind, Option<Span>) {
         let errors_before = self.recovery.count;
-        let is_first = self.at(TokenKind::Alias);
-        let mut alias = self.find_alias();
-        self.skip_alias();
+        let restrict = self.restrict();
         let mut kind = ReceiverKind::Value;
         if self.eat(TokenKind::Star) {
-            kind = ReceiverKind::Pointer { mutable: self.after_star("`self`") };
-            if is_first && let Some(alias) = alias.take() {
-                self.misplaced_alias(alias, "write it after the `*`, as in `*alias self`");
-            }
+            let help = "write it before the `*`, as in `restrict *self`";
+            kind = ReceiverKind::Pointer { mutable: self.after_star("`self`", help) };
         }
         if !self.at(TokenKind::SelfValue) && self.recovery.count == errors_before {
             self.unexpected_with_help("`self`", Some("write `self`, `*self` or `*const self`"));
         }
-        (kind, alias)
+        (kind, restrict)
     }
 
     /// Reads a parameter, or returns `None` when its name is a keyword.
     fn param(&mut self) -> Option<Param> {
         let id = self.node();
+        self.mut_before_name();
+        // Without a name after it, it is meant as one itself.
+        let next = self.tokens.get(self.position + 1).map(|token| token.kind);
+        let is_name = matches!(next, Some(TokenKind::Colon | TokenKind::Comma | TokenKind::RightParen));
+        let restrict = if is_name { None } else { self.restrict() };
         self.mut_before_name();
         if self.at(TokenKind::SelfValue) {
             let help = "write `self`, `*self` or `*const self`, without a type";
@@ -546,8 +543,8 @@ impl Parser<'_> {
             }
         }
         self.expect(TokenKind::Colon);
-        let (ty, alias) = self.param_type();
-        name.map(|name| Param { id, name, ty, alias })
+        let ty = self.ty();
+        name.map(|name| Param { id, restrict, name, ty })
     }
 
     /// Skips and reports a `mut` in front of the name of a parameter.
@@ -559,7 +556,10 @@ impl Parser<'_> {
         if !self.at(TokenKind::Mut) {
             return;
         }
-        let next = self.tokens[self.position + 1].kind;
+        let mut next = self.tokens[self.position + 1].kind;
+        if next == TokenKind::Restrict {
+            next = self.tokens[self.position + 2].kind;
+        }
         let help = match next {
             TokenKind::Ident(name) => {
                 let name = self.names.get(name);

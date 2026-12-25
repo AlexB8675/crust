@@ -199,7 +199,7 @@ cargo test --release -p crust_driver --test speed -- --ignored --nocapture
 | `compiler/crust_driver/tests/results.rs` | 960 random functions with numbers. They must compute the same in Crust and in Rust. |
 | `compiler/crust_driver/tests/data.rs` | The same for 720 functions with structs, enums, arrays, slices, pointers and `match`. |
 | `compiler/crust_driver/tests/constants.rs` | 2,000 random constants. The compiler must calculate the same as a program does. |
-| `compiler/crust_driver/tests/aliasing` | 1,000 random functions whose pointers overlap wherever `alias` allows it. No change may get lost. |
+| `compiler/crust_driver/tests/aliasing` | 1,000 random programs whose pointers overlap wherever no `restrict` forbids it. No change may get lost. |
 | `compiler/crust_driver/tests/undefined.rs` | The examples on the pages about [undefined behaviour](../undefined/README.md). |
 
 `tests/common` holds what these share. With the variable `CRUST_SEEDS`, `data.rs` and `aliasing` test more programs

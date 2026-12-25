@@ -66,7 +66,7 @@ fn codes(folder: &Path, source: &str, is_linked: bool) -> Vec<Code> {
     let request = crust_driver::BuildRequest {
         profile: Profile::Debug,
         cpu,
-        assume_alias: false,
+        ignore_restrict: false,
         debug_info: true,
         output: None,
     };

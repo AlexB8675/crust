@@ -46,8 +46,6 @@ pub struct Program {
 /// A type that the program defines ("algebraic data type").
 pub struct Adt {
     pub kind: AdtKind,
-    /// Whether it is an `alias struct`.
-    pub is_alias: bool,
     pub name: Ident,
     pub module: ModuleId,
     /// A struct has exactly one.
@@ -99,8 +97,8 @@ pub struct Function {
 pub struct Param {
     pub name: Ident,
     pub ty: TypeRefId,
-    /// Where its `alias` is, if it has one.
-    pub alias: Option<Span>,
+    /// Where its `restrict` is, if it has one.
+    pub restrict: Option<Span>,
 }
 
 /// A constant or a global variable.

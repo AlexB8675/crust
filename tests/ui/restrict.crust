@@ -1,4 +1,4 @@
-// The same memory passed to two parameters, where the function can change it.
+// Calls that break the promise of a `restrict`, or perhaps do.
 
 struct V {
     x: i32,
@@ -7,17 +7,19 @@ struct V {
     next: *V,
 }
 
-fn swap(a: *i32, b: *i32) { }
-fn add(to: *V, by: *const V) { }
-fn copy(to: *[i32], from: *const [i32]) { }
-fn dot(a: *const V, b: *const V) { }
-fn free(a: *i32, b: *alias i32) { }
-fn sum(to: *alias V, a: *const V, b: *const V) { }
+fn swap(restrict a: *i32, b: *i32) { }
+fn add(to: *V, restrict by: *const V) { }
+fn copy(restrict to: *[i32], restrict from: *const [i32]) { }
+fn dot(restrict a: *const V, restrict b: *const V) { }
+fn free(a: *i32, b: *i32) { }
+fn sum(restrict to: *V, a: *const V, b: *const V) { }
 
 impl V {
-    fn absorb(*self, other: *const V) { }
-    fn grow(*self, by: *const i32) { }
-    fn link(*alias self, to: *V) { }
+    fn absorb(restrict *self, other: *const V) { }
+    fn grow(*self, restrict by: *const i32) { }
+    fn link(*self, to: *V) { }
+    fn count(restrict *self, in_all: *[i32]) { }
+    fn note(restrict *self, name: *u8) { }
 }
 
 static mut COUNT: i32 = 0;
@@ -35,8 +37,8 @@ fn main() {
     v.absorb(&v);
     // One is a part of the other.
     v.grow(&v.x);
-    p.grow(&p.all[2]);
-    // Changed through the first one.
+    p.count(&p.all);
+    // `to` changes what the other two lead to.
     sum(p, p, p);
 
     // The pointer comes out of the memory that the other one leads to.
@@ -50,4 +52,5 @@ fn main() {
     dot(p, p);
     free(&x, &x);
     v.link(&v);
+    p.note(p.at as *u8);
 }

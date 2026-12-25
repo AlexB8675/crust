@@ -220,7 +220,7 @@ fn program(kinds: Vec<ExprKind>) -> Program {
     let ty = types.push(TypeRef { kind: TypeRefKind::Unit, span });
     let field = || Field { name: Some(name), ty, is_pub: false };
     let variants = vec![Variant { name, shape: Shape::Named, fields: vec![field(), field()] }];
-    adts.push(Adt { kind: AdtKind::Struct, is_alias: false, name, module, variants });
+    adts.push(Adt { kind: AdtKind::Struct, name, module, variants });
     let (consts, statics, lengths) = (IdVec::new(), IdVec::new(), IdVec::new());
     let (adt_names, lost) = (IdVec::new(), IdVec::new());
     Program { modules, fns, adts, consts, statics, lengths, types, main: None, adt_names, lost }
@@ -315,7 +315,7 @@ fn the_verifier_rejects_types_that_do_not_exist() {
         |program, ty| program.adts.iter_mut().for_each(|adt| adt.variants[0].fields[1].ty = ty),
         |program, ty| program.fns.iter_mut().for_each(|function| function.ret = Some(ty)),
         |program, ty| {
-            let param = |function: &Function| Param { name: function.name, ty, alias: None };
+            let param = |function: &Function| Param { name: function.name, ty, restrict: None };
             program.fns.iter_mut().for_each(|function| function.params.push(param(function)));
         },
         |program, ty| {
@@ -362,19 +362,19 @@ fn with_types(source: &str) -> String {
 }
 
 #[test]
-fn alias() {
-    let source = "alias struct N { next: *N } impl N { fn f(*alias self, o: *const alias [N]) { } fn g(*const alias self) { } }
-        fn h(s: alias str, n: *N) { }";
+fn restrict() {
+    let source = "struct N { next: *N } impl N { fn f(restrict *self, restrict o: *const [N]) { } fn g(restrict *const self) { } }
+        fn h(restrict s: str, n: *N) { }";
     assert_eq!(
         hir(source),
         "\
-alias struct N { next: *N }
+struct N { next: *N }
 
-fn N::f(self: *alias N, o: *const alias [N]) -> () { }
+fn N::f(restrict self: *N, restrict o: *const [N]) -> () { }
 
-fn N::g(self: *const alias N) -> () { }
+fn N::g(restrict self: *const N) -> () { }
 
-fn h(s: alias str, n: *N) -> () { }
+fn h(restrict s: str, n: *N) -> () { }
 "
     );
 }

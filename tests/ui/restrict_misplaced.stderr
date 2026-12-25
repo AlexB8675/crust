@@ -1,0 +1,127 @@
+error[E0106]: `restrict` has no meaning here
+ --> restrict_misplaced.crust:4:9
+  |
+4 |     a: *restrict i32,
+  |         ^^^^^^^^
+  |
+  = help: it belongs before the name of a parameter, as in `restrict p: *T`
+
+error[E0106]: `restrict` has no meaning here
+ --> restrict_misplaced.crust:5:5
+  |
+5 |     restrict b: *i32,
+  |     ^^^^^^^^
+  |
+  = help: it belongs before the name of a parameter, as in `restrict p: *T`
+
+error[E0100]: expected an item, such as `fn` or `struct`, found `restrict`
+ --> restrict_misplaced.crust:8:1
+  |
+8 | restrict struct Node {
+  | ^^^^^^^^
+
+error[E0106]: `restrict` has no meaning for `i32`
+  --> restrict_misplaced.crust:14:11
+   |
+14 | fn number(restrict n: i32) { }
+   |           ^^^^^^^^
+   |
+   = help: only pointers, slices, text, and enums that are a pointer or null can have it
+
+error[E0106]: `restrict` has no meaning for `Pointers`
+  --> restrict_misplaced.crust:15:12
+   |
+15 | fn wrapped(restrict p: Pointers) { }
+   |            ^^^^^^^^
+   |
+   = help: only pointers, slices, text, and enums that are a pointer or null can have it
+
+error[E0106]: `restrict` has no meaning here
+  --> restrict_misplaced.crust:16:24
+   |
+16 | fn result(p: *i32) -> *restrict i32 { p }
+   |                        ^^^^^^^^
+   |
+   = help: it belongs before the name of a parameter, as in `restrict p: *T`
+
+error[E0106]: `restrict` has no meaning here
+  --> restrict_misplaced.crust:17:19
+   |
+17 | fn twice(restrict restrict p: *i32) { }
+   |                   ^^^^^^^^
+   |
+   = help: write it once
+
+error[E0106]: `restrict` has no meaning here
+  --> restrict_misplaced.crust:18:16
+   |
+18 | fn as_in_c(p: *restrict i32) { }
+   |                ^^^^^^^^
+   |
+   = help: it belongs before the name of a parameter, as in `restrict p: *T`
+
+error[E0106]: `restrict` has no meaning here
+  --> restrict_misplaced.crust:19:23
+   |
+19 | fn before_the_type(p: restrict *i32) { }
+   |                       ^^^^^^^^
+   |
+   = help: it belongs before the name of a parameter, as in `restrict p: *T`
+
+error[E0106]: `restrict` has no meaning here
+  --> restrict_misplaced.crust:20:17
+   |
+20 | fn inside(p: *[*restrict i32], q: *const *restrict i32) { }
+   |                 ^^^^^^^^
+   |
+   = help: it belongs before the name of a parameter, as in `restrict p: *T`
+
+error[E0106]: `restrict` has no meaning here
+  --> restrict_misplaced.crust:20:43
+   |
+20 | fn inside(p: *[*restrict i32], q: *const *restrict i32) { }
+   |                                           ^^^^^^^^
+   |
+   = help: it belongs before the name of a parameter, as in `restrict p: *T`
+
+error[E0100]: expected a parameter name, found `restrict`
+  --> restrict_misplaced.crust:21:12
+   |
+21 | fn no_name(restrict) { }
+   |            ^^^^^^^^
+   |
+   = help: `restrict` is a keyword; use another name
+
+error[E0106]: `restrict` has no meaning for `S`
+  --> restrict_misplaced.crust:24:17
+   |
+24 |     fn by_value(restrict self) { }
+   |                 ^^^^^^^^
+   |
+   = help: write `restrict *self` to get a pointer to the value
+
+error[E0106]: `restrict` has no meaning here
+  --> restrict_misplaced.crust:25:24
+   |
+25 |     fn after_the_star(*restrict self) { }
+   |                        ^^^^^^^^
+   |
+   = help: write it before the `*`, as in `restrict *self`
+
+error[E0106]: `restrict` has no meaning here
+  --> restrict_misplaced.crust:31:9
+   |
+31 |     let restrict p: *const i32 = &x;
+   |         ^^^^^^^^
+   |
+   = help: it belongs before the name of a parameter, as in `restrict p: *T`
+
+error[E0106]: `restrict` has no meaning here
+  --> restrict_misplaced.crust:32:25
+   |
+32 |     let q = p as *const restrict u8;
+   |                         ^^^^^^^^
+   |
+   = help: it belongs before the name of a parameter, as in `restrict p: *T`
+
+16 errors

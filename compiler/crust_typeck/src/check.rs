@@ -7,7 +7,6 @@ use crust_source::{IdVec, Interner, Span, Symbol};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::adts;
-use crate::aliasing::find_alias;
 use crate::constants::{self, Constants, Global, Lengths};
 use crate::errors::{declared_differently, not_for_c};
 use crate::evaluate::Evaluator;
@@ -17,6 +16,7 @@ use crate::members::{Adjustment, Member, Members};
 use crate::overlap::check_overlap;
 use crate::overlay::{Added, Remap};
 use crate::patterns::Pattern;
+use crate::restrict::check_restrict;
 use crate::sizes::check_sizes;
 use crate::types::{FloatType, IntType, Type, TypeId, TypeStore, Types, written_type};
 
@@ -24,9 +24,8 @@ use crate::types::{FloatType, IntType, Type, TypeId, TypeStore, Types, written_t
 #[derive(Clone, Debug)]
 pub struct Signature {
     pub params: Vec<TypeId>,
-    /// Whether the memory behind a parameter can be used in other ways while the function runs. Either the source
-    /// says so with `alias`, or it follows from the type.
-    pub alias: Vec<bool>,
+    /// Which parameters are `restrict`. All of these are pointers, see [`Layouts::pointer`].
+    pub restrict: Vec<bool>,
     pub ret: TypeId,
 }
 
@@ -97,7 +96,7 @@ pub fn check(program: &Program, names: &Interner, out: &mut Diagnostics) -> Type
     let bodies = bodies.into_iter().map(|body| body.map(&mut take_in)).collect();
     let bodies = finish_bodies(program, names, &types, &constants, bodies, out);
     let layouts = Layouts::compute(&types, &adts);
-    find_alias(program, &types, &layouts, &mut signatures, out);
+    check_restrict(program, &types, &layouts, &mut signatures, out);
     let Constants { consts, statics, .. } = constants;
     let typed = Typed { types, layouts, signatures, bodies, consts, statics };
     check_sizes(program, &typed, &values, out);
@@ -221,8 +220,8 @@ fn same_for_c(typed: &Typed, first: &Signature, second: &Signature) -> bool {
 fn signature(program: &Program, lengths: &Lengths, function: &hir::Function, types: &mut Types) -> Signature {
     let mut known = |ty| written_type(program, lengths, ty, types);
     let params = function.params.iter().map(|param| known(param.ty)).collect();
-    let alias = function.params.iter().map(|param| param.alias.is_some()).collect();
-    Signature { params, alias, ret: function.ret.map_or(TypeId::UNIT, known) }
+    let restrict = function.params.iter().map(|param| param.restrict.is_some()).collect();
+    Signature { params, restrict, ret: function.ret.map_or(TypeId::UNIT, known) }
 }
 
 /// The type that is needed somewhere, and why.

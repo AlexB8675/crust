@@ -1,6 +1,6 @@
 // stdout: 2222222222
-// A pointer can be made from a number, and the number from any pointer. The aliasing rule then doesn't know which
-// parameter it is through, so nothing may be promised.
+// A pointer can be made from a number, and the number from any pointer. LLVM can mix up equal numbers, so it isn't told
+// about the `restrict` of a pointer that can become one.
 
 extern "C" {
     // With `by` 0, this is a number that LLVM can't know.
@@ -11,7 +11,7 @@ extern "C" {
 fn unknown(n: u32) -> usize { _rotl(n, 0) as usize }
 
 // The difference of two pointers is a number too.
-fn distance(p: *i32, other: *alias i32, one: isize) -> i32 {
+fn distance(restrict p: *i32, one: isize) -> i32 {
     let n = (p as *u8) - (1 as *u8);
     let r = ((n + one) as usize) as *i32;
     *p = 1;
@@ -21,14 +21,15 @@ fn distance(p: *i32, other: *alias i32, one: isize) -> i32 {
 
 fn number(p: *i32) -> isize { (p as *u8) - (1 as *u8) }
 
-fn distance_of_a_call(p: *i32, other: *alias i32, one: isize) -> i32 {
+fn distance_of_a_call(restrict p: *i32, one: isize) -> i32 {
     let r = ((number(p) + one) as usize) as *i32;
     *p = 1;
     *r = 2;
     *p
 }
 
-fn distance_of_an_alias(p: *i32, other: *alias i32, one: isize) -> i32 {
+// Neither of these promises anything.
+fn distance_of_another(p: *i32, other: *i32, one: isize) -> i32 {
     let r = ((number(other) + one) as usize) as *i32;
     *p = 1;
     *r = 2;
@@ -38,7 +39,7 @@ fn distance_of_an_alias(p: *i32, other: *alias i32, one: isize) -> i32 {
 struct S { all: [i32; 4], next: i32 }
 
 // `end` is only compared. The pointer is made from the number of `q`, although the other number is the same.
-fn equal_numbers(end: *i32, q: *i32, k: usize, j: usize) -> i32 {
+fn equal_numbers(restrict end: *i32, restrict q: *i32, k: usize, j: usize) -> i32 {
     *q = 1;
     let n = q as usize ^ k;
     let m = end as usize ^ j;
@@ -48,7 +49,7 @@ fn equal_numbers(end: *i32, q: *i32, k: usize, j: usize) -> i32 {
 }
 
 // The same, but the numbers are read from the memory that the pointers are in.
-fn equal_bytes(end: *i32, q: *i32, k: usize, j: usize) -> i32 {
+fn equal_bytes(restrict end: *i32, restrict q: *i32, k: usize, j: usize) -> i32 {
     *q = 1;
     let n = *(&q as *usize) ^ k;
     let m = *(&end as *usize) ^ j;
@@ -61,7 +62,7 @@ struct PointerFirst { p: *i32, n: usize }
 struct NumberFirst { n: usize, p: *i32 }
 
 // The same with structs that both contain a pointer, but in different places.
-fn equal_bytes_in_structs(end: *i32, q: *i32, k: usize, j: usize) -> i32 {
+fn equal_bytes_in_structs(restrict end: *i32, restrict q: *i32, k: usize, j: usize) -> i32 {
     *q = 1;
     let (at_q, at_end) = (PointerFirst { p: q, n: 0 }, PointerFirst { p: end, n: 0 });
     let n = (&at_q as *const NumberFirst).n ^ k;
@@ -72,7 +73,7 @@ fn equal_bytes_in_structs(end: *i32, q: *i32, k: usize, j: usize) -> i32 {
 }
 
 // The numbers are in variables of their own, and pointers are written over them.
-fn equal_bytes_of_numbers(end: *i32, q: *i32, k: usize, j: usize) -> i32 {
+fn equal_bytes_of_numbers(restrict end: *i32, restrict q: *i32, k: usize, j: usize) -> i32 {
     *q = 1;
     let (mut n, mut m) = (0usize, 0usize);
     *(&n as **i32) = q;
@@ -88,7 +89,7 @@ static mut NUMBER: usize = 0;
 static AS_POINTER: **i32 = &NUMBER as **i32;
 
 // No function has a conversion here.
-fn equal_bytes_of_a_global(end: *i32, q: *i32, k: usize, j: usize) -> i32 {
+fn equal_bytes_of_a_global(restrict end: *i32, restrict q: *i32, k: usize, j: usize) -> i32 {
     *q = 1;
     *AS_POINTER = q;
     let n = NUMBER ^ k;
@@ -102,7 +103,7 @@ fn equal_bytes_of_a_global(end: *i32, q: *i32, k: usize, j: usize) -> i32 {
 struct Views { slot: **i32, view: *usize }
 
 // The conversion is in another function.
-fn equal_bytes_through_views(end: *i32, q: *i32, at: Views, k: usize, j: usize) -> i32 {
+fn equal_bytes_through_views(restrict end: *i32, restrict q: *i32, at: Views, k: usize, j: usize) -> i32 {
     *q = 1;
     *at.slot = q;
     let n = *at.view ^ k;
@@ -117,7 +118,7 @@ fn write_and_read(at: Views, p: *i32) -> usize { *at.slot = p; *at.view }
 
 fn read_back(at: Views, n: usize) -> *i32 { *at.view = n; *at.slot }
 
-fn equal_bytes_through_calls(end: *i32, q: *i32, at: Views, k: usize, j: usize) -> i32 {
+fn equal_bytes_through_calls(restrict end: *i32, restrict q: *i32, at: Views, k: usize, j: usize) -> i32 {
     *q = 1;
     let n = write_and_read(at, q) ^ k;
     let m = write_and_read(at, end) ^ j;
@@ -126,11 +127,11 @@ fn equal_bytes_through_calls(end: *i32, q: *i32, at: Views, k: usize, j: usize) 
 }
 
 fn main() {
-    let (mut x, mut y) = (0, 0);
+    let mut x = 0;
     let one = unknown(1) as isize;
-    putchar('0' as i32 + distance(&x, &y, one));
-    putchar('0' as i32 + distance_of_a_call(&x, &y, one));
-    putchar('0' as i32 + distance_of_an_alias(&x, &x + unknown(0), one));
+    putchar('0' as i32 + distance(&x, one));
+    putchar('0' as i32 + distance_of_a_call(&x, one));
+    putchar('0' as i32 + distance_of_another(&x, &x + unknown(0), one));
     let mut s = S { all: [0; 4], next: 0 };
     putchar('0' as i32 + equal_numbers(&s.all[0] + unknown(4), &s.next, unknown(0), unknown(0)));
     putchar('0' as i32 + equal_bytes(&s.all[0] + unknown(4), &s.next, unknown(0), unknown(0)));

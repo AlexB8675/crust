@@ -2,13 +2,13 @@
 //!
 //! See `docs/compiler/codegen.md`.
 
-mod aliasing;
 mod calls;
 mod constants;
 mod debug_info;
 mod function;
 mod llvm;
 mod memory;
+mod restrict;
 mod runtime;
 #[cfg(test)]
 mod tests;
@@ -18,16 +18,16 @@ mod visualizers;
 use std::fmt;
 use std::path::Path;
 
-use crust_mir::{self as mir, GlobalId, Summaries};
+use crust_mir::{self as mir, GlobalId};
 use crust_resolve::FnId;
 use crust_source::{IdVec, Interner, SourceMap};
 use crust_typeck::{Layouts, Types};
 
-use aliasing::Rule;
 use constants::Globals;
 use debug_info::DebugInfo;
 use llvm::Session;
 pub use llvm::llvm_version;
+use restrict::Restrict;
 use runtime::Runtime;
 pub use visualizers::visualizers;
 
@@ -66,8 +66,8 @@ impl Profile {
 pub struct Options {
     pub profile: Profile,
     pub cpu: String,
-    /// Whether every pointer parameter counts as one with an `alias`.
-    pub assume_alias: bool,
+    /// Whether to optimize as if no parameter was `restrict`.
+    pub ignore_restrict: bool,
     /// Whether to describe the program to debuggers. The code stays the same, except that debug builds store the
     /// addresses of parameters in memory.
     pub debug_info: bool,
@@ -133,13 +133,10 @@ fn generate(input: &Input, options: &Options) -> Result<Session, CodegenError> {
 
 /// Writes the whole program into the module of the session.
 fn write_program(session: &Session, input: &Input, options: &Options) {
-    // Without the rule, it doesn't matter where pointers come from.
-    let needed = if options.assume_alias { &[] } else { input.functions };
-    let summaries = Summaries::compute(input.program, input.types, input.layouts, needed);
-    let rule = |id: FnId| if options.assume_alias { Rule::Nothing } else { Rule::of(id, input, &summaries) };
+    let restrict = Restrict::new(input, options);
     let mut functions: IdVec<FnId, _> = input.program.fns.iter().map(|_| None).collect();
     for id in input.functions {
-        functions[*id] = Some(calls::declare(session, input, *id, rule(*id)));
+        functions[*id] = Some(calls::declare(session, input, *id, &restrict));
     }
     let globals = constants::define(session, input);
     let mut debug_info = options.debug_info.then(|| DebugInfo::new(session, input, options.profile));
@@ -147,11 +144,10 @@ fn write_program(session: &Session, input: &Input, options: &Options) {
         input.globals.iter().for_each(|id| debug_info.global(*id, globals[id]));
     }
     let runtime = Runtime::default();
-    let mut module = Module { session, input, functions, globals, runtime, debug_info };
+    let mut module = Module { session, input, functions, globals, restrict: &restrict, runtime, debug_info };
     for id in input.functions {
         if let Some(body) = &input.program.fns[*id].body {
-            let summaries = (rule(*id) == Rule::Scopes).then_some(&summaries);
-            function::define(&mut module, *id, body, summaries);
+            function::define(&mut module, *id, body);
         }
     }
     module.runtime.define(session);
@@ -166,6 +162,7 @@ struct Module<'a> {
     input: &'a Input<'a>,
     functions: IdVec<FnId, Option<llvm::Function>>,
     globals: Globals,
+    restrict: &'a Restrict<'a>,
     runtime: Runtime,
     debug_info: Option<DebugInfo<'a>>,
 }

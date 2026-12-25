@@ -60,8 +60,6 @@ pub enum Type {
 #[derive(Clone, Debug)]
 pub struct Adt {
     pub kind: AdtKind,
-    /// Whether it is an `alias struct`.
-    pub is_alias: bool,
     pub name: Ident,
     /// Its name in messages, with the module that it is in: `shapes::Circle`
     pub path: String,

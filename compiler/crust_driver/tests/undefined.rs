@@ -71,15 +71,15 @@ fn other_builds_find_what_release_builds_do_not_check() {
     }
 }
 
-/// The page about the aliasing rule says how to find a missing `alias`.
+/// The page about `restrict` says how to find one that is wrong.
 #[test]
-fn assume_alias_makes_a_wrong_result_disappear() {
-    let folder = folder("assume-alias");
-    let (_, page) = pages().into_iter().find(|(name, _)| name == "aliasing").unwrap();
+fn ignore_restrict_makes_a_wrong_result_disappear() {
+    let folder = folder("ignore-restrict");
+    let (_, page) = pages().into_iter().find(|(name, _)| name == "restrict").unwrap();
     let example = page.split("```crust\n").nth(1).unwrap().split("```").next().unwrap();
     let (path, exe) = (folder.join("example.crust"), folder.join("example.exe"));
     fs::write(&path, example).unwrap();
-    let args = ["build", "--release", "--assume-alias", "-o"].map(OsStr::new);
+    let args = ["build", "--release", "--ignore-restrict", "-o"].map(OsStr::new);
     let built = crust(args.into_iter().chain([exe.as_os_str(), path.as_os_str()]));
     assert!(built.status.success(), "{}", text(&built.stderr));
     assert_eq!(Command::new(exe).status().unwrap().code(), Some(16));

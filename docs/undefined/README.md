@@ -7,7 +7,7 @@ another part of the program. Often a debug build seems to work and an optimized 
 This list is complete. Everything else is defined: if a result is wrong without any of these, it is a mistake in the
 compiler.
 
-1. [Breaking the aliasing rule](aliasing.md)
+1. [Breaking the promise of a `restrict`](restrict.md)
 2. [Using memory that isn't there](invalid-pointers.md): dangling, out of bounds, misaligned, or freed twice
 3. [Mistakes that release builds don't check](release-builds.md): an index out of range, dividing by zero, and a few
    others
@@ -23,4 +23,4 @@ What the pages say about release builds goes for dev builds too, except for the 
 mistakes with a message.
 
 What is *not* on it, unlike in C: overflowing numbers, shifting too far, loops without an end, converting a large `f64`
-to an `i32`, and reading memory as another type.
+to an `i32`, pointers that lead to the same memory, and reading memory as another type.

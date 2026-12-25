@@ -26,8 +26,9 @@ Options for build, run and check:
   --release       Optimize the program, and leave the checks out: integers wrap, and other
                   mistakes, such as an index out of range, can do anything
   --cpu NAME      Build for x86-64, x86-64-v2, x86-64-v3 (default), x86-64-v4 or native
-  --assume-alias  Optimize without the aliasing rule, as if every parameter had an `alias`.
-                  If that makes a wrong result disappear, an `alias` is missing
+  --ignore-restrict
+                  Optimize as if no parameter was `restrict`. If that makes a wrong result
+                  disappear, one of them breaks its promise
   --dump STAGE    Print what the compiler made of the program, and stop:
                   ast, hir, mir, mir-graph or llvm-ir
   -o PATH         Where to put the program: a file, or a folder. The default is build/debug,
@@ -87,7 +88,7 @@ fn compile(action: Action, mut args: impl Iterator<Item = OsString>) -> Result<C
     let mut request = BuildRequest {
         profile: Profile::Debug,
         cpu: DEFAULT_CPU.into(),
-        assume_alias: false,
+        ignore_restrict: false,
         // It takes long, and nobody debugs a program that is started right away.
         debug_info: action != Action::Run,
         output: None,
@@ -99,7 +100,7 @@ fn compile(action: Action, mut args: impl Iterator<Item = OsString>) -> Result<C
             Some((name, value)) if name.starts_with("--") => (name, Some(OsString::from(value))),
             _ => (text, None),
         };
-        if given.is_some() && matches!(name, "--dev" | "--release" | "--assume-alias" | "--help") {
+        if given.is_some() && matches!(name, "--dev" | "--release" | "--ignore-restrict" | "--help") {
             return Err(format!("`{name}` takes no value"));
         }
         let value = |what| {
@@ -109,7 +110,7 @@ fn compile(action: Action, mut args: impl Iterator<Item = OsString>) -> Result<C
         match name {
             "--dev" => choose(&mut request.profile, Profile::Dev)?,
             "--release" => choose(&mut request.profile, Profile::Release)?,
-            "--assume-alias" => request.assume_alias = true,
+            "--ignore-restrict" => request.ignore_restrict = true,
             "--cpu" => request.cpu = value("the name of a processor")?.display().to_string(),
             "--dump" => dump = Some(stage(&value("a stage")?)?),
             "-o" => request.output = Some(value("a path")?.into()),
@@ -177,8 +178,8 @@ mod tests {
         let compile = compiled("run a=b.crust");
         assert_eq!((compile.action, compile.path), (Action::Run, Some("a=b.crust".into())));
         assert_eq!((compile.request.profile, compile.request.output), (Profile::Debug, None));
-        assert_eq!((compile.request.cpu.as_str(), compile.request.assume_alias), ("x86-64-v3", false));
-        assert!(compiled("run a.crust --assume-alias").request.assume_alias);
+        assert_eq!((compile.request.cpu.as_str(), compile.request.ignore_restrict), ("x86-64-v3", false));
+        assert!(compiled("run a.crust --ignore-restrict").request.ignore_restrict);
         assert!(compiled("build --release").request.debug_info && !compiled("run").request.debug_info);
         assert_eq!(compiled("check --dump mir-graph a.crust").dump, Some(Dump::MirGraph));
     }
@@ -216,7 +217,7 @@ mod tests {
             ("build a.crust --dev=1", "`--dev` takes no value"),
             ("build a.crust --dev --release", "only one of `--dev` and `--release` can be given"),
             ("run --release --cpu native --dev", "only one of `--dev` and `--release` can be given"),
-            ("run a.crust --assume-alias=no", "`--assume-alias` takes no value"),
+            ("run a.crust --ignore-restrict=no", "`--ignore-restrict` takes no value"),
             ("check a.crust --help=build", "`--help` takes no value"),
             ("explain", "`crust explain` needs an error code, such as E0300"),
         ] {

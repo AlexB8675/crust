@@ -1,4 +1,4 @@
-//! Runs programs, and finds out whether they follow the aliasing rule.
+//! Runs programs, and finds out whether they keep the promise of every `restrict`.
 
 use std::collections::HashMap;
 
@@ -25,9 +25,10 @@ struct Pointer {
 /// Why a program can't be used as it is.
 #[derive(Debug)]
 pub enum Stop {
-    /// It breaks the aliasing rule for this parameter of a function.
+    /// It breaks the promise of this parameter of a function.
     Overlap(usize, usize),
-    /// It uses memory that doesn't exist (any more), or runs for too long.
+    /// It uses memory that doesn't exist (any more), or runs for too long. Comparing a pointer to such memory counts too:
+    /// something else can be there now.
     Invalid,
 }
 
@@ -123,7 +124,7 @@ impl<'a> Machine<'a> {
         Ok(())
     }
 
-    /// Notes for every call that is running how it uses a cell, and checks the aliasing rule.
+    /// Notes for every call that is running how it uses a cell, and checks the promises.
     fn touch(&mut self, cell: usize, through: &[(usize, usize)], changes: bool) -> Result<(), Stop> {
         for call in &mut self.calls {
             let uses = call.uses.entry(cell).or_default();
@@ -135,17 +136,16 @@ impl<'a> Machine<'a> {
             if !uses.changed {
                 continue;
             }
-            let alias = &self.test.functions[call.function].alias;
-            let mut exclusive =
-                (0..alias.len()).filter(|param| uses.params & (1 << param) != 0 && !alias[*param]);
-            if let Some(first) = exclusive.next() {
-                let second = exclusive.next();
-                if uses.elsewhere || second.is_some() {
-                    // Any of them would do.
-                    let param =
-                        second.filter(|_| !uses.elsewhere && self.steps.is_multiple_of(2)).unwrap_or(first);
-                    return Err(Stop::Overlap(call.function, param));
-                }
+            if !uses.elsewhere && uses.params.count_ones() == 1 {
+                continue;
+            }
+            let restrict = &self.test.functions[call.function].restrict;
+            let mut broken =
+                (0..restrict.len()).filter(|param| uses.params & (1 << param) != 0 && restrict[*param]);
+            if let Some(first) = broken.next() {
+                // Any of them would do.
+                let param = broken.next().filter(|_| self.steps.is_multiple_of(2)).unwrap_or(first);
+                return Err(Stop::Overlap(call.function, param));
             }
         }
         Ok(())
@@ -209,6 +209,14 @@ impl<'a> Machine<'a> {
             Expr::Moved(pointer) | Expr::ThroughNumber(pointer) | Expr::ThroughDistance(pointer) => {
                 self.value(pointer, ty, vars)?
             }
+            Expr::Compare(_, ty, pointers) => {
+                let left = self.pointer(&pointers[0], *ty, vars)?;
+                let right = self.pointer(&pointers[1], *ty, vars)?;
+                if self.cells[left.cell].is_none() || self.cells[right.cell].is_none() {
+                    return Err(Stop::Invalid);
+                }
+                Value::Int((left.cell != right.cell).into())
+            }
             Expr::Choose(condition, values) => {
                 let which = self.int(condition, vars)? & 1;
                 self.value(&values[which as usize], ty, vars)?
@@ -257,7 +265,7 @@ impl<'a> Machine<'a> {
                 Ok(Pointer { cell: slice.cell + at, len: 1, ..slice })
             }
             Place::Number(at) | Place::Known(at) => known(*at),
-            Place::Object(at) => known(object_cell(*at)),
+            Place::Object(at) | Place::KnownObject(at) => known(object_cell(*at)),
             Place::Hold => known(HOLD_CELL),
             Place::Link => known(LINK_CELL),
         }

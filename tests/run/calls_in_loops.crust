@@ -1,5 +1,5 @@
 // stdout: 10 10 10 10 135 10 10
-// The aliasing rule is about one call. When LLVM copies functions into a loop or makes a loop of a function that calls
+// A `restrict` is about one call. When LLVM copies functions into a loop or makes a loop of a function that calls
 // itself, pointers of different rounds can still lead to the same memory. LLVM 23 doesn't know that by itself.
 
 extern "C" {
@@ -20,7 +20,7 @@ fn print_next(n: i32) {
     print(n);
 }
 
-fn step(from: *const i32, to: *i32, k: usize) {
+fn step(restrict from: *const i32, restrict to: *i32, k: usize) {
     to[0] = 1;
     to[k] += from[0];
 }
@@ -53,7 +53,7 @@ fn back_and_forth() -> i32 {
 }
 
 // In odd rounds both pointers can lead to the same number, but it is only read.
-fn read_or_count(p: *i32, q: *i32, odd: bool) -> i32 {
+fn read_or_count(restrict p: *i32, restrict q: *i32, odd: bool) -> i32 {
     if odd { *p } else { *q += 1; 0 }
 }
 
@@ -70,8 +70,8 @@ fn reads_and_writes() -> i32 {
     sum
 }
 
-// The same for a function with an `alias`.
-fn read_or_note(p: *i32, q: *i32, odd: bool, log: *alias i32) -> i32 {
+// The same with a third pointer.
+fn read_or_note(restrict p: *i32, restrict q: *i32, odd: bool, log: *i32) -> i32 {
     if odd { *p } else { *q += 1; *log += 1; 0 }
 }
 
@@ -90,22 +90,22 @@ fn reads_and_notes() -> i32 {
 
 struct Two { at: *i32, n: i32 }
 
-fn triple(p: *i32, s: Two, log: *alias i32, k: usize, n: i32) -> i32 {
+fn triple(restrict p: *i32, s: Two, k: usize, n: i32) -> i32 {
     p[0] = *s.at;
     p[k] = p[k] * 3;
-    if n > 0 { triple(s.at, Two { at: p, n: 7 }, log, k, n - 1) } else { p[0] }
+    if n > 0 { triple(s.at, Two { at: p, n: 7 }, k, n - 1) } else { p[0] }
 }
 
-fn step_again(from: *i32, to: *i32, k: usize, n: usize, log: *alias i32) -> i32 {
+fn step_again(restrict from: *i32, restrict to: *i32, k: usize, n: usize) -> i32 {
     if n == 0 { return from[0]; }
     to[0] = 1;
     to[k] += from[0];
-    step_again(to, from, k, n - 1, log)
+    step_again(to, from, k, n - 1)
 }
 
 enum From { Nothing, Some(*const i32) }
 
-fn read_if_there(from: From, to: *i32) -> i32 {
+fn read_if_there(restrict from: From, restrict to: *i32) -> i32 {
     match from {
         From::Some(p) => *p,
         From::Nothing => { *to += 1; 0 }
@@ -131,9 +131,9 @@ fn main() {
     print_next(back_and_forth());
     print_next(reads_and_writes());
     print_next(reads_and_notes());
-    let (mut a, mut b, mut log) = (2, 5, 0);
-    print_next(triple(&a, Two { at: &b, n: 5 }, &log, unknown(0), unknown(2) as i32));
+    let (mut a, mut b) = (2, 5);
+    print_next(triple(&a, Two { at: &b, n: 5 }, unknown(0), unknown(2) as i32));
     let (mut c, mut d) = (0, 0);
-    print_next(step_again(&c, &d, unknown(0), unknown(10), &log));
+    print_next(step_again(&c, &d, unknown(0), unknown(10)));
     print_next(sometimes_nothing());
 }

@@ -60,7 +60,7 @@ impl Printer<'_> {
             }
             Item::Struct(item) => {
                 self.text(if item.is_pub { "(pub " } else { "(" });
-                self.text(if item.is_alias { "alias struct " } else { "struct " });
+                self.text("struct ");
                 self.fields(item.name.name, &item.fields);
             }
             Item::Enum(item) => {
@@ -128,17 +128,19 @@ impl Printer<'_> {
         self.name(function.name.name);
         self.text(" (");
         if let Some(receiver) = function.receiver {
+            self.text(if receiver.restrict.is_some() { "restrict " } else { "" });
             self.text(match receiver.kind {
                 ReceiverKind::Value => "",
                 ReceiverKind::Pointer { mutable: true } => "*",
                 ReceiverKind::Pointer { mutable: false } => "*const ",
             });
-            self.text(if receiver.alias.is_some() { "alias self" } else { "self" });
+            self.text("self");
         }
         for (index, param) in function.params.iter().enumerate() {
             self.text(if index == 0 && function.receiver.is_none() { "(" } else { " (" });
+            self.text(if param.restrict.is_some() { "restrict " } else { "" });
             self.name(param.name.name);
-            self.text(if param.alias.is_some() { " alias " } else { " " });
+            self.text(" ");
             self.ty(&param.ty);
             self.text(")");
         }

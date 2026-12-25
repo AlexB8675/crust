@@ -4,7 +4,7 @@
 
 use crust_hir::{BinaryOp, UnaryOp};
 use crust_mir::{
-    BlockId, Body, Operand, PanicMessage, Rvalue, ScopeId, Slot, Statement, StatementKind, Summaries,
+    BlockId, Body, Operand, Origins, PanicMessage, Rvalue, ScopeId, Slot, Statement, StatementKind,
     Terminator, TerminatorKind,
 };
 use crust_resolve::FnId;
@@ -13,16 +13,14 @@ use crust_typeck::{Layout, Type, TypeId, ValueKind};
 use llvm_sys::{LLVMIntPredicate, LLVMOpcode, LLVMRealPredicate};
 
 use crate::Module;
-use crate::aliasing::Scopes;
 use crate::constants::c_text;
 use crate::debug_info::FunctionInfo;
 use crate::llvm::{Block, Function, Session, Value};
 use crate::memory::{Loaded, allocate, scalar_type};
 use crate::runtime::RuntimeFunction;
 
-/// Writes the body of a function that has been declared. If it needs scopes for the aliasing rule, `summaries` has all
-/// functions that it calls.
-pub fn define(module: &mut Module, id: FnId, body: &Body, summaries: Option<&Summaries>) {
+/// Writes the body of a function that has been declared.
+pub fn define(module: &mut Module, id: FnId, body: &Body) {
     let (session, function) = (module.session, module.function(id));
     let start = session.block(function, "start");
     let names = (0..body.blocks.len()).map(|index| format!("bb{index}"));
@@ -42,14 +40,22 @@ pub fn define(module: &mut Module, id: FnId, body: &Body, summaries: Option<&Sum
         has_memory.then(|| allocate(session, layout))
     });
     let slots = slots.collect();
-    let scopes = summaries.map(|summaries| {
-        session.keep_scopes_apart(function);
-        Scopes::declare(session, module.input, id, summaries)
-    });
+    let origins = module.restrict.origins(id, body);
     let info = module.debug_info.as_mut().map(|debug_info| debug_info.function(id, function, body));
     let is_main = id == module.input.main();
-    let mut generator =
-        FunctionGenerator { module, session, function, is_main, body, slots, start, blocks, scopes, info };
+    let mut generator = FunctionGenerator {
+        module,
+        session,
+        id,
+        function,
+        is_main,
+        body,
+        slots,
+        start,
+        blocks,
+        origins,
+        info,
+    };
     generator.receive();
     generator.describe_variables();
     // Nothing up to here has a position in the source, so a debugger stops after it.
@@ -96,6 +102,7 @@ impl Kind {
 pub struct FunctionGenerator<'a, 'm> {
     pub module: &'a mut Module<'m>,
     pub session: &'m Session,
+    pub id: FnId,
     pub function: Function,
     pub is_main: bool,
     pub body: &'a Body,
@@ -104,8 +111,8 @@ pub struct FunctionGenerator<'a, 'm> {
     /// The first block, which reserves the memory.
     pub start: Block,
     blocks: IdVec<BlockId, Block>,
-    /// For functions where some parameters have an `alias`, and others don't.
-    pub scopes: Option<Scopes<'a>>,
+    /// If it matters for the functions that it calls, see [`Restrict`](crate::restrict::Restrict).
+    pub origins: Option<Origins<'a>>,
     /// If debuggers are told about the program.
     info: Option<FunctionInfo>,
 }

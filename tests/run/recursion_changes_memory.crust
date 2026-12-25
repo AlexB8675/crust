@@ -8,7 +8,7 @@ extern "C" {
 
 static mut NUMBERS: [i32; 2] = [10; 2];
 
-fn double(from: *alias i32, to: *const *i32, n: i32) {
+fn double(from: *i32, to: *const *i32, n: i32) {
     **to = (*from + *from) & 1023;
     if n > 0 {
         double(from, to, n - 1);

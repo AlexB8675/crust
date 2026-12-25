@@ -1,0 +1,146 @@
+// stdout: 5 7 1 4 4 5 5 5 5 5 6 9 45 3
+// After `p == q`, LLVM uses one pointer in place of the other. If one of them is `restrict`, it then takes a write for
+// one that this pointer can't see. The same goes wrong in C: `clang -O1` makes 1 of the first number. So LLVM isn't
+// told about the `restrict` of a pointer that is compared with one from elsewhere.
+
+extern "C" {
+    // With `by` 0, this is a number that LLVM can't know.
+    fn _rotl(n: u32, by: i32) -> u32;
+    fn putchar(c: i32) -> i32;
+}
+
+static mut G: i32 = 0;
+static mut ALL: [i32; 4] = [0; 4];
+
+fn unknown(n: u32) -> usize { _rotl(n, 0) as usize }
+
+fn print(n: i32) {
+    if n >= 10 { print(n / 10); }
+    putchar('0' as i32 + n % 10);
+}
+
+fn print_next(n: i32) {
+    putchar(' ' as i32);
+    print(n);
+}
+
+// All of these only use the memory through `p`, or not through it at all.
+
+fn global(restrict p: *i32) -> i32 {
+    *p = 1;
+    if p == &G { *p = 5; }
+    *p
+}
+
+fn element(restrict p: *i32) -> i32 {
+    *p = 1;
+    let mut i = 0;
+    while i < 3 {
+        if &ALL[2] == p { *p += 2; }
+        i += 1;
+    }
+    *p
+}
+
+fn only_the_other(restrict p: *i32, q: *i32) -> i32 {
+    *q = 1;
+    if p == q { *q = 4; }
+    *q
+}
+
+fn chosen(restrict p: *i32, q: *i32, other: *i32) -> i32 {
+    *q = 1;
+    let r = if p == q { q } else { other };
+    *r = 4;
+    *q
+}
+
+fn between(restrict p: *i32, q: *i32) -> i32 {
+    *p = 1;
+    if p <= q && p >= q { *p = 5; }
+    *p
+}
+
+// This is only called with the address of `G`.
+fn always_global(restrict p: *i32, q: *i32) -> i32 {
+    *p = 1;
+    if p == q { *p = 5; }
+    *p
+}
+
+fn equal(p: *i32, q: *i32) -> bool { p == q }
+
+fn in_a_call(restrict p: *i32) -> i32 {
+    *p = 1;
+    if equal(p, &G) { *p = 5; }
+    *p
+}
+
+fn in_a_variable(restrict p: *i32) -> i32 {
+    let mut at = p;
+    *p = 1;
+    if at == &G { *at = 5; }
+    *p
+}
+
+// Both sides can come from `p`, but one of them doesn't have to. This is only called with `false`.
+fn perhaps_the_same(restrict p: *i32, same: bool) -> i32 {
+    *p = 1;
+    let q = if same { p } else { &G };
+    if p == q { *p = 5; }
+    *p
+}
+
+struct Holder { at: *i32 }
+
+fn from_memory(restrict p: *i32, h: *const Holder) -> i32 {
+    *p = 1;
+    if p != h.at { return 0; }
+    *p += 5;
+    *p
+}
+
+fn slices(restrict values: *[i32]) -> i32 {
+    values[1] = 4;
+    if &values[0] == &ALL[0] { values[1] += 5; }
+    values[1]
+}
+
+// Both sides come from the same parameter.
+fn up_to_the_end(restrict sum: *i32, restrict from: *const i32, n: usize) -> i32 {
+    let end = from + n;
+    let mut p = from;
+    *sum = 0;
+    while p != end {
+        *sum += *p;
+        p = p + 1;
+    }
+    *sum
+}
+
+fn null(restrict p: *i32) -> i32 {
+    if p == 0 as *i32 { return 0; }
+    *p = 3;
+    *p
+}
+
+fn main() {
+    let (mut x, mut y) = (0, 0);
+    let no = unknown(0);
+    print(global(&G + no));
+    print_next(element(&ALL[2] + no));
+    print_next(element(&x));
+    print_next(only_the_other(&x + no, &x + no));
+    print_next(chosen(&x + no, &x + no, &y));
+    print_next(between(&x + no, &x + no));
+    print_next(always_global(&G + no, &G));
+    print_next(in_a_call(&G + no));
+    print_next(in_a_variable(&G + no));
+    print_next(perhaps_the_same(&G + no, false));
+    let h = Holder { at: &x + no };
+    print_next(from_memory(&x + no, &h));
+    print_next(slices(&ALL[no..]));
+    let mut all = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+    print_next(up_to_the_end(&x, &all[no], 9));
+    print_next(null(&y + no));
+}

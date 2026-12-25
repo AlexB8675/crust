@@ -12,7 +12,7 @@ uses LLVM.
 | `lib.rs` | The interface of the crate, and the declarations of all functions. |
 | `function.rs` | The body of one function. |
 | `calls.rs` | How functions get their arguments and return their results. |
-| `aliasing.rs` | What LLVM is told about the aliasing rule. |
+| `restrict.rs` | What LLVM is told about `restrict`, and which calls it inlines late. |
 | `memory.rs` | Reading and writing places, and addresses. |
 | `constants.rs` | The content of constants and global variables. |
 | `runtime.rs` | The functions `crust_rt.…`. What depends on the operating system is only here. |
@@ -107,37 +107,25 @@ C functions get none of this. Two things are never promised: that a pointer lead
 because it may dangle while nobody uses it, and that memory doesn't change because a `*const T` leads to it
 (`readonly`), because other pointers may change it.
 
-**Aliasing.** The aliasing rule lets LLVM keep values in registers, move them out of loops and vectorize. It is told
-in one of two ways, depending on the parameters that are pointers, slices, text, or an enum that is a pointer or null:
+**`restrict`** lets LLVM keep values in registers, move them out of loops and vectorize. A `restrict` parameter gets the
+attribute `noalias`, which makes the same promise, but only if LLVM can't confuse the pointer with another one. A pointer
+that gets to memory, becomes a number or is compared with a pointer from elsewhere gets nothing (see
+[MIR](mir.md#origins)). This program is right, and returns 5. With `noalias` it would return 1, as it does in C with
+`clang -O1`:
 
-- If none has an `alias` or escapes to memory, each one gets the attribute `noalias`.
-- Otherwise the attribute would promise too much: on a parameter without an `alias`, it is also a promise about the
-  others. And the bytes of a pointer in memory can be a number for somebody else, also for a C function that gets
-  it. LLVM may replace a number by an equal one that was made from another pointer, even without knowing that they
-  are pointers. So every parameter without an `alias` gets a *scope* instead, and every load, store, copy and call
-  says what is known from its `Origin` (see [MIR](mir.md#origins)): `!alias.scope` lists the parameters that it
-  surely goes through one of, and `!noalias` those that it surely doesn't go through. LLVM concludes that two uses
-  of memory don't overlap if all scopes of one are excluded by the other.
-
-| Origin | `!alias.scope` | `!noalias` |
-|---|---|---|
-| only parameters without `alias` | these | all others without `alias` |
-| `elsewhere`, or a pointer in a struct | | all without `alias` that it can't be |
-| can be a parameter with `alias` | | |
-| a copy between two places | both lists, if both places have one | what both places exclude |
-
-The scopes are declared at the start of the function with `llvm.experimental.noalias.scope.decl`. They are about one
-call of it, which LLVM forgets when the function becomes a part of a loop (see [Optimization](#optimization)). So
-functions with scopes are optimized by themselves first, and then the scopes are removed. Each scope is a node of its
-own, which is why it refers to itself:
-
-```llvm
-!1 = distinct !{!1, !2, !"crust.Canvas::grow_all: self"}
-!2 = distinct !{!2, !"crust.Canvas::grow_all"}
+```c
+static int number;
+static int f(int *restrict p) { *p = 1; if (p == &number) *p = 5; return *p; }
+int main(int argc, char **argv) { return f(&number + argc - 1); }
 ```
 
-`--assume-alias` leaves all of this out, except for the memory of arguments and results, which has nothing to do with
-the rule. If a wrong result disappears with it, an `alias` is missing in the program.
+LLVM turns the second write into one to `number`, because the addresses are equal there. That is no longer a write
+through `p`, so `*p` is still 1. In a loop, the same happens with `p <= q && p >= q`, and with a comparison in a function
+that is called.
+
+Of a slice or a text, only the pointer is `noalias`. Declarations of C functions get nothing. `--ignore-restrict` leaves
+all of this out, except for the memory of arguments and results, which has nothing to do with it. If a wrong result
+disappears with it, a promise is wrong.
 
 ## Invariants
 
@@ -156,11 +144,11 @@ sees every call, as with link-time optimization in C.
 
 | | Debug | Dev and release |
 |---|---|---|
-| Passes | `default<O0>` | `default<O3>`, with inlining and vectorization, after `thinlto-pre-link<O3>` if there are scopes |
+| Passes | `default<O0>` | `default<O3>`, with inlining and vectorization, after a first round if a call has to wait for it |
 | Machine code | fast to generate | fast to run |
 
-The aliasing rule tells LLVM more than most languages do, and so runs into mistakes of LLVM 23.1. Two things are
-switched off for that. Both also go wrong in C.
+Programs that use `noalias` run into mistakes of LLVM 23.1. Two things are switched off for that. Both also go wrong in
+C.
 
 **`argpromotion`** passes what a pointer leads to instead of the pointer. If a function calls itself with the same
 pointer, it gets the value from the start again, although the memory has changed since then. This returns 160, but 20
@@ -172,9 +160,9 @@ static void twice(int *a, int **b, int n) { **b = (*a + *a) & 1023; if (n > 0) t
 int main(int argc, char **argv) { int *p = &numbers[argc - 1]; twice(p, &p, 3); return numbers[0]; }
 ```
 
-**`noalias` after inlining.** When LLVM copies a function into another one, it turns `noalias` into scopes. In a loop,
-it then takes them for a promise about all rounds, although pointers of different rounds may lead to the same memory.
-This returns 10, but 2 with `clang -O2`:
+**`noalias` after inlining.** When LLVM copies a function into another one, it turns `noalias` into notes at each use of
+memory. In a loop, it then takes them for a promise about all rounds, although pointers of different rounds may lead to
+the same memory. This returns 10, but 2 with `clang -O2`:
 
 ```c
 static void step(const int *restrict from, int *restrict to, long long k) { to[0] = 1; to[k] += from[0]; }
@@ -185,10 +173,16 @@ int main(int argc, char **argv) {
 }
 ```
 
-So LLVM must not make scopes (`-enable-noalias-to-md-conversion=false`), and functions with scopes of our own are
-neither inlined nor turned into loops until the scopes are gone. Little is lost: a function is optimized with all that
-is known about it before it is copied anywhere. After that, vectorized loops check at the start whether their memory
-overlaps.
+So LLVM must not make these notes (`-enable-noalias-to-md-conversion=false`), and forgets `noalias` when it inlines a
+function. It has to use the promise before that. A call of a function with a `noalias` parameter therefore has to wait:
+it is marked `noinline` in a first round, `thinlto-pre-link<O3>`, which is made to come before another one. This round
+leaves out the vectorization of loops, but not that of code without loops (`slp-vectorizer`), because LLVM couldn't see
+any more that this is allowed once the function is inlined. Then the marks are removed, and `default<O3>` inlines what
+is left.
+
+A call doesn't have to wait if the caller promises the same: each `noalias` parameter gets a pointer that comes from a
+`noalias` parameter of the caller, and no other argument comes from that one too. If no call has to wait, there is no
+first round. All of this only matters for speed, not for the result.
 
 One weakness remains, as in C: if a pointer is made from a number, and that number is equal to the address of a local
 variable that the program compares it with, LLVM can mix up the two.

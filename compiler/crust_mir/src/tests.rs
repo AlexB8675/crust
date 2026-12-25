@@ -1338,17 +1338,17 @@ fn a_method_can_only_change_a_copy_of_a_constant() {
 }
 
 #[test]
-fn parameters_show_their_alias() {
+fn parameters_show_their_restrict() {
     let text = mir(
-        "alias struct N { next: *N } extern \"C\" { fn c(p: *const u8, n: i32); }
-        fn f(a: *i32, b: *const alias [i32], n: *N, s: alias str) { }",
+        "extern \"C\" { fn c(restrict p: *const u8, n: i32); }
+        fn f(a: *i32, restrict b: *const [i32], restrict s: str) { }",
         RELEASE,
     );
     assert_in_order(
         &text,
         &[
-            "extern fn c(_1: *const alias u8, _2: i32) -> ();",
-            "fn f(_1: *i32, _2: *const alias [i32], _3: *alias N, _4: alias str) -> () {",
+            "extern fn c(restrict _1: *const u8, _2: i32) -> ();",
+            "fn f(_1: *i32, restrict _2: *const [i32], restrict _3: str) -> () {",
         ],
     );
 }

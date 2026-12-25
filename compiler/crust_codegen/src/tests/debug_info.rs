@@ -268,7 +268,7 @@ fn debug_information_changes_no_code() {
         let [with, without] = [true, false].map(|debug| debug_ir(&compiled, profile, debug));
         assert!(with.contains("!DICompileUnit(") && !without.contains("!DI"));
         let (with, without) = (without_notes(&with), without_notes(&without));
-        // LLVM numbers the notes about aliasing together with those for debuggers.
+        // LLVM numbers its own notes together with those for debuggers.
         let same = |text: &str| {
             let words = text.split_inclusive([' ', ',', '\n']);
             words.map(|word| if word.starts_with('!') { "!" } else { word }).collect::<String>()

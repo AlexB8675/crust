@@ -80,9 +80,9 @@ macro_rules! token_kinds {
 }
 
 token_kinds! {
-    Alias "alias" As "as" Break "break" Const "const" Continue "continue" Dyn "dyn" Else "else" Enum "enum"
+    As "as" Break "break" Const "const" Continue "continue" Dyn "dyn" Else "else" Enum "enum"
     Extern "extern" False "false" Fn "fn" For "for" If "if" Impl "impl" In "in" Let "let" Loop "loop"
-    Match "match" Move "move" Mut "mut" Pub "pub" Return "return" SelfValue "self" SelfType "Self"
+    Match "match" Move "move" Mut "mut" Pub "pub" Restrict "restrict" Return "return" SelfValue "self" SelfType "Self"
     Static "static" Struct "struct" Super "super" Trait "trait" True "true" Type "type" Use "use"
     Where "where" While "while" Underscore "_"
 

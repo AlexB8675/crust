@@ -28,8 +28,6 @@ pub struct Layout {
     pub never_null: Option<u64>,
     /// Whether a pointer can be in the value.
     pub has_pointers: bool,
-    /// Whether an `alias struct` can be in the value, so that every pointer to it counts as one with an `alias`.
-    pub is_alias: bool,
 }
 
 /// What tells the variants of an enum apart.
@@ -105,8 +103,8 @@ impl Layouts {
         &self.all[ty]
     }
 
-    /// The pointer, slice or text that a parameter with this type is, for the aliasing rule: the type itself, or
-    /// what is in an enum that is a pointer or null.
+    /// The pointer, slice or text that a parameter with this type is, if it can be `restrict`: the type itself, or what
+    /// is in an enum that is a pointer or null.
     pub fn pointer(&self, ty: TypeId, types: &Types) -> Option<TypeId> {
         match types.get(ty) {
             Type::Pointer { .. } | Type::Slice { .. } | Type::Str => Some(ty),
@@ -163,8 +161,7 @@ impl Computer<'_> {
             }
             _ => self.with_tag(&variants),
         };
-        let is_alias = layout.is_alias || self.types.adt(id).is_alias;
-        self.done[ty] = Some(Layout { is_alias, ..layout });
+        self.done[ty] = Some(layout);
     }
 
     fn layout(&mut self, ty: TypeId) -> Layout {
@@ -185,12 +182,12 @@ impl Computer<'_> {
                 ..nothing()
             },
             Type::Array { of, len } => {
-                let &Layout { size, align, value, never_null, has_pointers, is_alias, .. } = self.require(of);
+                let &Layout { size, align, value, never_null, has_pointers, .. } = self.require(of);
                 let is_empty = len == 0 || value == ValueKind::Nothing;
                 let value = if is_empty { ValueKind::Nothing } else { ValueKind::Memory };
                 let never_null = never_null.filter(|_| !is_empty);
                 let size = size.saturating_mul(len);
-                Layout { size, align, value, never_null, has_pointers, is_alias, ..nothing() }
+                Layout { size, align, value, never_null, has_pointers, ..nothing() }
             }
             Type::Tuple(parts) => self.fields(self.types.list(parts)),
             // Only a type that contains itself isn't finished yet, and that is an error.
@@ -209,11 +206,10 @@ impl Computer<'_> {
         // The fields with content. The first one is always at the start.
         let mut values = Vec::new();
         let mut never_null = None;
-        let (mut has_pointers, mut is_alias) = (false, false);
+        let mut has_pointers = false;
         for index in order {
             let field = self.require(fields[index]);
             has_pointers |= field.has_pointers;
-            is_alias |= field.is_alias;
             offsets[index] = size;
             if field.value != ValueKind::Nothing {
                 values.push((field.value, size));
@@ -231,7 +227,7 @@ impl Computer<'_> {
             _ => ValueKind::Memory,
         };
         let size = size.checked_next_multiple_of(align).unwrap_or(u64::MAX);
-        Layout { size, align, value, variants: vec![offsets], tag: None, never_null, has_pointers, is_alias }
+        Layout { size, align, value, variants: vec![offsets], tag: None, never_null, has_pointers }
     }
 
     /// Lets null stand for a variant without content, if the other one has a pointer that is never null.
@@ -257,12 +253,11 @@ impl Computer<'_> {
         let align = content.align.max(empty.align);
         // Even fields without content can't be outside of the value.
         let size = content.size.max(empty.size).checked_next_multiple_of(align).unwrap_or(u64::MAX);
-        let is_alias = content.is_alias || empty.is_alias;
         let mut variants = [content.variants, empty.variants].concat();
         if index == 0 {
             variants.reverse();
         }
-        Some(Layout { size, align, value, variants, tag, never_null: None, has_pointers: true, is_alias })
+        Some(Layout { size, align, value, variants, tag, never_null: None, has_pointers: true })
     }
 
     /// Puts a number for the variant first, and then the fields of each variant in order of rising alignment, so that
@@ -275,7 +270,7 @@ impl Computer<'_> {
         };
         let tag = Scalar::Int(bits);
         let (mut largest, mut align) = (tag.size(), tag.size());
-        let (mut has_content, mut has_pointers, mut is_alias) = (false, false, false);
+        let (mut has_content, mut has_pointers) = (false, false);
         let mut all = Vec::with_capacity(variants.len());
         for fields in variants {
             let mut order: Vec<usize> = (0..fields.len()).collect();
@@ -290,7 +285,6 @@ impl Computer<'_> {
                 align = align.max(field.align);
                 has_content |= field.value != ValueKind::Nothing;
                 has_pointers |= field.has_pointers;
-                is_alias |= field.is_alias;
             }
             largest = largest.max(size);
             all.push(offsets);
@@ -303,7 +297,6 @@ impl Computer<'_> {
             tag: Some(Tag::Number(bits)),
             never_null: None,
             has_pointers,
-            is_alias,
         }
     }
 }
@@ -317,7 +310,6 @@ fn nothing() -> Layout {
         tag: None,
         never_null: None,
         has_pointers: false,
-        is_alias: false,
     }
 }
 
@@ -387,23 +379,21 @@ mod tests {
     }
 
     #[test]
-    fn what_is_in_a_value() {
+    fn values_with_pointers() {
         let items =
-            "struct P(i32, *i32); enum E { A, B(str), C(i32) } enum M { No, Yes(*i32) } alias struct A(i32);
-            struct Holder(*A);";
+            "struct P(i32, *i32); enum E { A, B(str), C(i32) } enum M { No, Yes(*i32) } struct A(i32);";
         for (ty, want) in [
-            ("i32", (false, false)),
-            ("str", (true, false)),
-            ("P", (true, false)),
-            ("(i32, [P; 2])", (true, false)),
-            ("E", (true, false)),
-            ("M", (true, false)),
-            ("A", (false, true)),
-            ("[(A, P); 2]", (true, true)),
-            ("Holder", (true, false)),
+            ("i32", false),
+            ("str", true),
+            ("P", true),
+            ("(i32, [P; 2])", true),
+            ("E", true),
+            ("M", true),
+            ("A", false),
+            ("[(A, A); 2]", false),
+            ("[(A, P); 2]", true),
         ] {
-            let found = layout(items, ty);
-            assert_eq!((found.has_pointers, found.is_alias), want, "{ty}");
+            assert_eq!(layout(items, ty).has_pointers, want, "{ty}");
         }
     }
 

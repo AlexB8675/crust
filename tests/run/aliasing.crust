@@ -1,7 +1,8 @@
 // exit: 0
 
-// Memory that is used through several pointers, with `alias` where the aliasing rule needs it. In a release build, a
-// missing `alias` gives a wrong result for most of these. Each check that fails gives another exit code.
+// Memory that is used through several pointers. That is always allowed, unless one of them is `restrict`: with one more
+// of those, most of these functions would give a wrong result in a release build. Each check that fails gives another
+// exit code.
 
 extern "C" {
     fn exit(code: i32);
@@ -29,7 +30,7 @@ fn callback() {
 }
 
 impl Button {
-    fn fire(*alias self) -> i32 {
+    fn fire(*self) -> i32 {
         self.clicks = 1;
         callback();
         if self.is_on { self.clicks } else { -1 }
@@ -51,7 +52,7 @@ struct Node {
     before: *Node,
 }
 
-fn connect(a: *Node, b: *alias Node) -> i32 {
+fn connect(a: *Node, b: *Node) -> i32 {
     a.value = 1;
     b.value = 2;
     a.next = b;
@@ -94,7 +95,8 @@ impl Canvas {
         self.items.len()
     }
 
-    fn grow_all(*self, by: *const alias Circle) {
+    // The circles are elsewhere, so the canvas itself is only used through `self`.
+    fn grow_all(restrict *self, by: *const Circle) {
         let mut i = 0;
         while i < self.len() {
             self.items[i].radius += by.radius();
@@ -122,7 +124,7 @@ fn canvases() {
 
 static mut TOTAL: i32 = 5;
 
-fn add_to(target: *alias i32, times: i32) -> i32 {
+fn add_to(target: *i32, times: i32) -> i32 {
     let mut i = 0;
     while i < times {
         *target += 1;
@@ -140,7 +142,7 @@ fn globals() {
 
 // Copies within an array, where one round reads what an earlier one has written
 
-fn copy(to: *[i32], from: *const alias [i32]) {
+fn copy(to: *[i32], from: *const [i32]) {
     let mut i = 0;
     while i < from.len() {
         to[i] = from[i];
@@ -148,7 +150,7 @@ fn copy(to: *[i32], from: *const alias [i32]) {
     }
 }
 
-fn sum_into(sum: *alias i32, values: *const [i32]) {
+fn sum_into(sum: *i32, values: *const [i32]) {
     let mut i = 0;
     while i < values.len() {
         *sum += values[i];
@@ -173,7 +175,7 @@ fn arrays() {
 
 // Changed through one of them, then read through the other
 
-fn swap(a: *i32, b: *alias i32) {
+fn swap(a: *i32, b: *i32) {
     let old = *a;
     *a = *b;
     *b = old;
@@ -185,14 +187,15 @@ struct V {
     z: f64,
 }
 
-fn add(to: *alias V, a: *const V, b: *const V) {
+// `to` and `a` can be the same.
+fn add(to: *V, a: *const V, restrict b: *const V) {
     to.x = a.x + b.x;
     to.y = a.y + b.x;
     to.z = a.z + b.y;
 }
 
 // All three can lead to the same memory.
-fn add_any(to: *alias V, a: *const alias V, b: *const V) {
+fn add_any(to: *V, a: *const V, b: *const V) {
     to.x = a.x + b.x;
     to.y = a.y + b.x;
     to.z = a.z + b.y;
@@ -219,34 +222,34 @@ fn vectors() {
 
 // Functions that are copied into others. The promises of one call must not be mixed up with those of another one.
 
-fn write_and_read(to: *i32, from: *const i32, _other: *alias i32) -> i32 {
+fn write_and_read(restrict to: *i32, restrict from: *const i32) -> i32 {
     *to += 1;
     *from
 }
 
-fn both_ways(a: *alias i32, b: *alias i32) -> i32 {
-    let first = write_and_read(a, b, a);
-    let second = write_and_read(b, a, a);
+fn both_ways(a: *i32, b: *i32) -> i32 {
+    let first = write_and_read(a, b);
+    let second = write_and_read(b, a);
     first * 100 + second
 }
 
-fn in_a_loop(values: *alias [i32]) -> i32 {
+fn in_a_loop(values: *[i32]) -> i32 {
     let mut sum = 0;
     let mut i = 1;
     // What is written in one round is read in the next one.
     while i < values.len() {
-        sum += write_and_read(&values[i], &values[i - 1], values.as_ptr());
+        sum += write_and_read(&values[i], &values[i - 1]);
         i += 1;
     }
     sum
 }
 
-fn recursive(a: *i32, b: *i32, n: i32, _other: *alias i32) -> i32 {
+fn recursive(restrict a: *i32, restrict b: *i32, n: i32) -> i32 {
     if n == 0 {
         return *a * 1000 + *b;
     }
     *a += *b;
-    recursive(b, a, n - 1, _other)
+    recursive(b, a, n - 1)
 }
 
 fn copies_of_functions() {
@@ -256,7 +259,7 @@ fn copies_of_functions() {
     let mut values = [1, 2, 3, 4, 5, 6, 7, 8];
     check(in_a_loop(&values) == 34, 61);
     let (mut c, mut d) = (1, 1);
-    check(recursive(&c, &d, 10, &c) == 89144, 62);
+    check(recursive(&c, &d, 10) == 89144, 62);
 }
 
 // Pointers that come back out of memory, a number, a call or a struct
@@ -276,7 +279,7 @@ fn through(h: Holder) -> *i32 {
     h.at
 }
 
-fn escapes(p: *i32, q: *i32, other: *alias i32) -> i32 {
+fn escapes(restrict p: *i32, q: *i32, other: *i32) -> i32 {
     *q = 1;
     keep(p);
     *p = 2;
@@ -309,7 +312,7 @@ fn escaping() {
 
 static mut LARGE: V = V { x: 1.0, y: 1.0, z: 1.0 };
 
-fn copies(p: *V, q: *const V, other: *alias V) -> f64 {
+fn copies(p: *V, restrict q: *const V, other: *V) -> f64 {
     *p = LARGE;
     LARGE.x = 99.0;
     let first = p.x;
@@ -330,26 +333,14 @@ fn large_values() {
     check(copies(&a, &b, &c) == 1.0 + 30.0 + 6.0, 81);
 }
 
-// Every pointer to an `alias struct` counts as one with an `alias`
-
-alias struct Item {
-    value: i32,
-    next: *Item,
-}
+// Pointers that can be null
 
 enum Maybe {
     None,
     Some(*i32),
 }
 
-fn link(a: *Item, b: *Item) -> i32 {
-    a.value = 1;
-    b.value = 2;
-    a.next = b;
-    a.value
-}
-
-fn optional(p: *i32, m: alias Maybe) -> i32 {
+fn optional(p: *i32, m: Maybe) -> i32 {
     *p = 1;
     match m {
         Maybe::Some(q) => *q = 2,
@@ -358,13 +349,19 @@ fn optional(p: *i32, m: alias Maybe) -> i32 {
     *p
 }
 
-static mut NO_ITEM: Item = Item { value: 0, next: &NO_ITEM };
+fn optional_and_restrict(p: *i32, restrict m: Maybe) -> i32 {
+    match m {
+        Maybe::Some(q) => { *q = 2; *p = 1; *q }
+        Maybe::None => 0
+    }
+}
 
-fn types() {
-    let mut item = Item { value: 0, next: &NO_ITEM };
-    check(link(&item, &item) == 2 && item.next == &item, 90);
+fn null_pointers() {
     let mut x = 0;
-    check(optional(&x, Maybe::Some(&x)) == 2 && optional(&x, Maybe::None) == 1, 91);
+    check(optional(&x, Maybe::Some(&x)) == 2 && optional(&x, Maybe::None) == 1, 90);
+    let mut y = 0;
+    check(optional_and_restrict(&x, Maybe::Some(&y)) == 2 && x == 1 && y == 2, 91);
+    check(optional_and_restrict(&x, Maybe::None) == 0, 92);
 }
 
 fn main() {
@@ -377,5 +374,5 @@ fn main() {
     copies_of_functions();
     escaping();
     large_values();
-    types();
+    null_pointers();
 }

@@ -24,7 +24,6 @@ pub(crate) fn declare(program: &Program, names: &Interner, types: &mut Types) {
         });
         types.adts.push(Adt {
             kind: adt.kind,
-            is_alias: adt.is_alias,
             name: adt.name,
             path: program.adt_name(id, names),
             variants: variants.collect(),

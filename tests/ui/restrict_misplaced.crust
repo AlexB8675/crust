@@ -1,0 +1,33 @@
+// `restrict` stands before the name of a parameter that is a pointer, and nowhere else.
+
+struct S {
+    a: *restrict i32,
+    restrict b: *i32,
+}
+
+restrict struct Node {
+    next: *Node,
+}
+
+struct Pointers(*i32);
+
+fn number(restrict n: i32) { }
+fn wrapped(restrict p: Pointers) { }
+fn result(p: *i32) -> *restrict i32 { p }
+fn twice(restrict restrict p: *i32) { }
+fn as_in_c(p: *restrict i32) { }
+fn before_the_type(p: restrict *i32) { }
+fn inside(p: *[*restrict i32], q: *const *restrict i32) { }
+fn no_name(restrict) { }
+
+impl S {
+    fn by_value(restrict self) { }
+    fn after_the_star(*restrict self) { }
+    fn right(restrict *self, restrict other: *const S) { }
+}
+
+fn main() {
+    let x = 1;
+    let restrict p: *const i32 = &x;
+    let q = p as *const restrict u8;
+}

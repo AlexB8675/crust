@@ -25,8 +25,8 @@ expressions, patterns, types, `use` lines and recovery.
 | `ast::Pattern` | What a `let`, an arm of a `match` or an `if let` compares a value with, and the variables it defines. |
 | `ast::Arm` | One line of a `match`: a pattern, maybe an `if` with a condition, and an expression. |
 | `ast::Path` | One or more names with `::` in between, as in `shapes::Point::new`. |
-| `ast::Receiver` | The `self`, `*self` or `*const self` at the start of a method's parameters, and its `alias` if it has one. |
-| `ast::Param` | A name and a type. An `alias` in the type is stored here instead, since it says something about the parameter. |
+| `ast::Receiver` | The `self`, `*self` or `*const self` at the start of a method's parameters, and where its `restrict` is, if it has one. |
+| `ast::Param` | A name and a type, and where the `restrict` before the name is, if there is one. |
 | `NodeId` | A number for every expression, pattern and parameter, unique in its file. Name resolution uses it as a key. |
 
 ## Invariants
@@ -66,6 +66,9 @@ The escapes are `\n`, `\r`, `\t`, `\0`, `\\`, `\'`, `\"`, `\x41` up to `\x7f`, a
 
 **Parsing** is recursive descent for items and statements, and precedence climbing for operators. It never
 goes back over tokens it has read, so a correct file takes time proportional to its length.
+
+**`restrict` in a wrong place**, such as `p: *restrict T` as in C, or in front of a variable, is reported once (E0106).
+The rest is read as if it weren't there, so nothing else gets reported because of it.
 
 **Depth.** `nested` counts how deep the recursion is, and `expr` counts how high the tree has become, which matters
 where a loop builds it, as in `a + b + c`. Their sum is checked, so many long chains inside each other are caught

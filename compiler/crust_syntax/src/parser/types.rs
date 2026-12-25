@@ -6,77 +6,62 @@ use crate::token::TokenKind;
 use crust_diagnostics::{Code, Diagnostic};
 use crust_source::{Ident, Span, Symbol};
 
+/// The help for a `restrict` in a type or in front of another name.
+const RESTRICT_PLACE: &str = "it belongs before the name of a parameter, as in `restrict p: *T`";
+
 /// Whether this token can start a type.
 pub(super) fn starts_type(kind: TokenKind) -> bool {
     use TokenKind::*;
-    // `&` and `alias` don't, but they get a better error than a missing type.
-    matches!(kind, Ident(_) | SelfType | LeftParen | LeftBracket | Star | And | AndAnd | Alias)
+    // `&` and `restrict` don't, but they get a better error than a missing type.
+    matches!(kind, Ident(_) | SelfType | LeftParen | LeftBracket | Star | And | AndAnd | Restrict)
+}
+
+/// Whether this token is a name, or can stand in front of one.
+fn is_name_or_mut(kind: TokenKind) -> bool {
+    matches!(kind, TokenKind::Ident(_) | TokenKind::Underscore | TokenKind::Mut)
 }
 
 impl Parser<'_> {
-    /// Reads the type of a parameter, and finds the `alias` in it.
-    pub(super) fn param_type(&mut self) -> (TypeExpr, Option<Span>) {
-        let is_first = self.at(TokenKind::Alias);
-        let alias = self.find_alias();
-        let ty = self.ty();
-        if let Some(alias) = alias
-            && is_first
-            && matches!(ty, TypeExpr::Pointer { .. } | TypeExpr::Slice { .. })
-        {
-            self.misplaced_alias(alias, "write it after the `*`, as in `*alias T`");
-            return (ty, None);
-        }
-        (ty, alias)
+    /// Reads the `restrict` of a parameter, if it has one, and returns where it is. Reports a second one.
+    pub(super) fn restrict(&mut self) -> Option<Span> {
+        let first = self.peek().span;
+        let is_here = self.eat(TokenKind::Restrict);
+        self.skip_restrict("write it once");
+        is_here.then_some(first)
     }
 
-    /// Finds the `alias` that belongs to the parameter whose type starts here: the one behind the first `*`, or the one
-    /// in front of a type without a `*`. It isn't reported when it is read.
-    pub(super) fn find_alias(&mut self) -> Option<Span> {
-        let mut at = self.position;
-        if matches!(self.peek().kind, TokenKind::Star | TokenKind::And) {
-            at += 1;
-            while matches!(self.tokens[at].kind, TokenKind::Const | TokenKind::Mut) {
-                at += 1;
+    /// Skips a `restrict` without a meaning, if there is one, and reports it. What is around it isn't broken.
+    fn skip_restrict(&mut self, help: &str) {
+        let at = self.peek().span;
+        if self.eat(TokenKind::Restrict) {
+            self.out.push(Diagnostic::error(Code::E0106, at, "`restrict` has no meaning here").help(help));
+            while self.eat(TokenKind::Restrict) {}
+        }
+    }
+
+    /// The same for one in front of a name that isn't that of a parameter. Without a name after it, it is probably meant
+    /// as one itself.
+    pub(super) fn restrict_before_name(&mut self) {
+        if matches!(self.tokens.get(self.position + 1), Some(next) if is_name_or_mut(next.kind)) {
+            self.skip_restrict(RESTRICT_PLACE);
+        }
+    }
+
+    /// Reads what can stand between a `*` and `what` it points to. Returns whether that can be changed. `restrict` is the
+    /// help for a `restrict` there.
+    pub(super) fn after_star(&mut self, what: &str, restrict: &str) -> bool {
+        let mut mutable = true;
+        loop {
+            self.skip_restrict(restrict);
+            if self.at(TokenKind::Const) && !mutable {
+                self.unexpected_with_help(what, Some("write `const` once"));
+            }
+            if self.eat(TokenKind::Const) {
+                mutable = false;
+            } else if !self.skip_mut(what) {
+                return mutable;
             }
         }
-        let found = self.tokens[at];
-        self.param_alias = (found.kind == TokenKind::Alias).then_some(at);
-        self.param_alias.map(|_| found.span)
-    }
-
-    /// Skips an `alias`, if there is one. Reports it unless it belongs to the parameter being read.
-    pub(super) fn skip_alias(&mut self) {
-        let mut is_reported = false;
-        while self.at(TokenKind::Alias) {
-            if self.param_alias != Some(self.position) && !std::mem::replace(&mut is_reported, true) {
-                let help = "only the type of a parameter can have it, as in `p: *alias T`";
-                self.misplaced_alias(self.peek().span, help);
-            }
-            self.advance();
-        }
-    }
-
-    /// Reports an `alias` without a meaning. What is around it isn't broken.
-    pub(super) fn misplaced_alias(&mut self, at: Span, help: &str) {
-        self.out.push(Diagnostic::error(Code::E0106, at, "`alias` has no meaning here").help(help));
-    }
-
-    /// Reads what can stand between a `*` and `what` it points to. Returns whether that can be changed.
-    pub(super) fn after_star(&mut self, what: &str) -> bool {
-        let mut mutable = !self.eat(TokenKind::Const);
-        if self.skip_mut(what) && self.eat(TokenKind::Const) {
-            mutable = false;
-        }
-        self.skip_alias();
-        self.skip_mut(what);
-        if self.at(TokenKind::Const) {
-            let help = if mutable { "write `*const alias T`" } else { "write `const` once" };
-            self.unexpected_with_help(what, Some(help));
-            self.advance();
-            self.skip_alias();
-            return false;
-        }
-        mutable
     }
 
     /// Reports and skips a `mut`, if there is one.
@@ -102,7 +87,7 @@ impl Parser<'_> {
 
     /// Reads a type. Those inside it go through `ty`, which counts how deep they are.
     fn type_inside(&mut self) -> TypeExpr {
-        self.skip_alias();
+        self.skip_restrict(RESTRICT_PLACE);
         let start = self.position;
         let token = self.advance();
         match token.kind {
@@ -120,7 +105,7 @@ impl Parser<'_> {
                 }
             }
             TokenKind::Star => {
-                let mutable = self.after_star("a type");
+                let mutable = self.after_star("a type", RESTRICT_PLACE);
                 self.pointer_to(mutable, token.span)
             }
             TokenKind::LeftBracket => {
@@ -138,7 +123,6 @@ impl Parser<'_> {
                 // The rest of the program is checked as if a pointer had been written.
                 self.advance();
                 let mutable = self.eat(TokenKind::Mut);
-                self.skip_alias();
                 let pointer = self.pointer_to(mutable, token.span);
                 let span = pointer.span();
                 match kind {
@@ -216,7 +200,7 @@ impl Parser<'_> {
                 | TokenKind::And
                 | TokenKind::AndAnd
                 | TokenKind::Mut
-                | TokenKind::Alias
+                | TokenKind::Restrict
         ) {
             self.advance();
         }

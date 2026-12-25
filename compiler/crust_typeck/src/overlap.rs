@@ -1,23 +1,26 @@
-//! Finds calls that break the aliasing rule, or probably do: two arguments that lead to the same memory.
+//! Finds calls that break the promise of a `restrict`, or probably do: two arguments that lead to the same memory.
 //!
 //! This only compares how the arguments are written, so it misses pointers that happen to be equal.
 
 use crust_diagnostics::{Code, Diagnostic, Diagnostics};
-use crust_hir::{Body, ExprId, ExprKind, LocalId, Program, with_alias};
+use crust_hir::{Body, ExprId, ExprKind, LocalId, Program};
 use crust_resolve::{FnId, StaticId};
 use crust_source::Interner;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::check::{BodyTypes, Typed};
 use crate::constants::ConstValue;
 use crate::members::Member;
 use crate::types::{Type, TypeId};
 
-/// Reports the arguments of every call that lead to the same memory, if neither of the two parameters has an `alias` and
-/// the function can change this memory, through one of them or a third one.
+/// Reports the arguments of every call that lead to the same memory, if one of the two parameters is `restrict`, and the
+/// function can change this memory through one of them.
 pub(crate) fn check_overlap(program: &Program, typed: &Typed, names: &Interner, out: &mut Diagnostics) {
+    let mut contained = FxHashMap::default();
     for (function, known) in program.fns.iter().zip(typed.bodies.iter()) {
         let (Some(body), Some(known)) = (&function.body, known) else { continue };
-        let mut checker = Checker { program, typed, names, body, known, found: Vec::new() };
+        let mut checker =
+            Checker { program, typed, names, body, known, contained: &mut contained, found: Vec::new() };
         for (id, call) in body.exprs.iter_enumerated() {
             let count = checker.found.len();
             checker.expr(id);
@@ -36,6 +39,8 @@ struct Checker<'a> {
     names: &'a Interner,
     body: &'a Body,
     known: &'a BodyTypes,
+    /// What [`Self::can_contain`] has found out.
+    contained: &'a mut FxHashMap<(TypeId, TypeId), bool>,
     found: Vec<Diagnostic>,
 }
 
@@ -43,8 +48,10 @@ struct Checker<'a> {
 struct Memory {
     /// The index of its parameter.
     param: usize,
-    has_alias: bool,
-    /// Whether the function can change it.
+    is_restrict: bool,
+    /// The type of the value there, or of each one.
+    ty: TypeId,
+    /// Whether the function can change it through this parameter.
     can_change: bool,
     path: Path,
 }
@@ -129,58 +136,83 @@ impl Checker<'_> {
     /// Compares the arguments of a call. For a method, `receiver` is what stands on the left side of the `.`.
     fn call(&mut self, function: FnId, receiver: Option<ExprId>, args: &[ExprId]) {
         let signature = &self.typed.signatures[function];
-        let params = signature.params.iter().zip(&signature.alias).enumerate();
-        let params = params.filter_map(|(index, (ty, alias))| Some((index, *alias, self.pointer(*ty)?)));
-        let params: Vec<_> = params.collect();
-        let without_alias = params.iter().filter(|(_, has_alias, _)| !has_alias).count();
-        if without_alias < 2 || params.iter().all(|(.., can_change)| !can_change) {
+        if !signature.restrict.contains(&true) {
             return;
         }
         let args: Vec<_> = receiver.into_iter().chain(args.iter().copied()).collect();
-        let memories = params.into_iter().filter_map(|(param, has_alias, can_change)| {
+        let params = signature.params.iter().zip(&signature.restrict).enumerate();
+        let memories = params.filter_map(|(param, (ty, is_restrict))| {
+            let (ty, can_change) = self.pointer(*ty)?;
             let arg = *args.get(param)?;
             let path = if receiver == Some(arg) { self.receiver(arg) } else { self.behind(arg) }?;
-            Some(Memory { param, has_alias, can_change, path })
+            Some(Memory { param, is_restrict: *is_restrict, ty, can_change, path })
         });
-        // The rule is about those without an `alias`, but the others can change the same memory too.
-        let (others, memories): (Vec<_>, Vec<_>) = memories.partition(|memory| memory.has_alias);
-        let is_changed_by_others = |memory: &Memory| {
-            others.iter().any(|other| {
-                let overlap = other.path.overlap(&memory.path);
-                other.can_change
-                    && matches!(overlap, Some(Overlap::Same | Overlap::Part))
-                    && self.still_leads_there(&args, other, memory)
-            })
-        };
-        let is_changed_by_others: Vec<_> = memories.iter().map(is_changed_by_others).collect();
+        let memories: Vec<_> = memories.collect();
         for (index, memory) in memories.iter().enumerate() {
-            let overlaps = memories[..index].iter().enumerate().filter_map(|(first_index, first)| {
+            let overlaps = memories[..index].iter().filter_map(|first| {
                 let overlap = first.path.overlap(&memory.path)?;
-                // What both lead to is the memory with the longer path.
-                let is_first = first.path.steps.len() > memory.path.steps.len();
-                let is_changed = first.can_change
-                    || memory.can_change
-                    || overlap != Overlap::Loaded
-                        && is_changed_by_others[if is_first { first_index } else { index }];
-                (is_changed && self.still_leads_there(&args, first, memory)).then_some((first, overlap))
+                let is_changed = first.can_change || memory.can_change;
+                let is_same_later = || self.still_leads_there(&args, first, memory);
+                let broken = (is_changed && is_same_later()).then(|| self.broken(first, memory, overlap))?;
+                (!broken.is_empty()).then_some((first, overlap, broken))
             });
             // An error counts more than a warning.
-            let worst = overlaps.min_by_key(|(_, overlap)| *overlap == Overlap::Loaded);
-            if let Some((first, overlap)) = worst {
-                self.found.push(self.describe(function, &args, first, memory, overlap));
+            let worst = overlaps.min_by_key(|(_, overlap, _)| *overlap == Overlap::Loaded);
+            if let Some((first, overlap, broken)) = worst {
+                self.found.push(self.describe(function, &args, [first, memory], overlap, &broken));
             }
         }
     }
 
-    /// Whether the memory behind a parameter with this type can be changed through it. `None` if it isn't a pointer, or
-    /// leads to something that takes up no memory.
-    fn pointer(&self, param: TypeId) -> Option<bool> {
+    /// Which of two parameters have a `restrict` that this overlap breaks, or may break, by their indexes.
+    fn broken(&mut self, first: &Memory, second: &Memory, overlap: Overlap) -> Vec<usize> {
+        let mut is_broken = |(memory, other): (&Memory, &Memory)| {
+            let is_loaded = memory.path.steps.len() > other.path.steps.len();
+            // A pointer that comes out of an object can lead back to a value that is stored in the object itself.
+            memory.is_restrict
+                && (overlap != Overlap::Loaded
+                    || is_loaded
+                    || self.can_contain(memory.ty, other.ty)
+                    || self.can_contain(other.ty, memory.ty))
+        };
+        let both = [(first, second), (second, first)].into_iter();
+        both.filter(|pair| is_broken(*pair)).map(|(memory, _)| memory.param).collect()
+    }
+
+    /// Whether a value with the second type can be inside one with the first type, not just behind a pointer in it.
+    fn can_contain(&mut self, outer: TypeId, inner: TypeId) -> bool {
+        if let Some(known) = self.contained.get(&(outer, inner)) {
+            return *known;
+        }
+        let types = &self.typed.types;
+        let (mut waiting, mut seen) = (vec![outer], FxHashSet::default());
+        let mut is_found = false;
+        while let Some(ty) = waiting.pop().filter(|_| !is_found) {
+            is_found = ty == inner;
+            match types.get(ty) {
+                _ if !seen.insert(ty) => {}
+                Type::Array { of, .. } => waiting.push(of),
+                Type::Tuple(parts) => waiting.extend(types.list(parts)),
+                Type::Adt(adt) => {
+                    let fields = types.adt(adt).variants.iter().flat_map(|variant| &variant.fields);
+                    waiting.extend(fields.map(|field| field.ty));
+                }
+                _ => {}
+            }
+        }
+        self.contained.insert((outer, inner), is_found);
+        is_found
+    }
+
+    /// The type of the memory behind a parameter with this type, and whether it can be changed through it. `None` if it
+    /// isn't a pointer, or leads to something that takes up no memory.
+    fn pointer(&self, param: TypeId) -> Option<(TypeId, bool)> {
         let (types, layouts) = (&self.typed.types, &self.typed.layouts);
         let (to, can_change) = match types.get(layouts.pointer(param, types)?) {
             Type::Pointer { to, mutable } | Type::Slice { of: to, mutable } => (to, mutable),
             _ => (TypeId::U8, false),
         };
-        (layouts.of(to).size > 0).then_some(can_change)
+        (layouts.of(to).size > 0).then_some((to, can_change))
     }
 
     /// Whether nothing between two arguments can make the same path lead to something else.
@@ -311,20 +343,24 @@ impl Checker<'_> {
         &self,
         function: FnId,
         args: &[ExprId],
-        first: &Memory,
-        second: &Memory,
+        [first, second]: [&Memory; 2],
         overlap: Overlap,
+        broken: &[usize],
     ) -> Diagnostic {
-        let name = self.program.function_name(&self.program.fns[function], self.names);
+        let called = &self.program.fns[function];
+        let name = self.program.function_name(called, self.names);
         let span = |memory: &Memory| self.body.exprs[args[memory.param]].span;
         let second_is_longer = second.path.steps.len() > first.path.steps.len();
+        let params =
+            broken.iter().map(|param| format!("`{}`", self.names.get(called.params[*param].name.name)));
+        let help = format!("leave out the `restrict` of {}", params.collect::<Vec<_>>().join(" and "));
         if overlap == Overlap::Loaded {
             let (loaded, from) = if second_is_longer { (second, first) } else { (first, second) };
             let message = format!("an argument of `{name}` may lead into another one");
             return Diagnostic::warning(Code::W0002, span(loaded), message)
                 .label("this pointer comes out of the other argument")
                 .also(span(from), "it may lead back into this")
-                .help(format!("if it can, write `{}`", self.with_alias(function, loaded.param)));
+                .help(format!("if it can, {help}"));
         }
         let (message, label) = match overlap {
             Overlap::Part if second_is_longer => ("overlapping memory", "this is a part of it"),
@@ -334,18 +370,6 @@ impl Checker<'_> {
         Diagnostic::error(Code::E0317, span(second), format!("two arguments of `{name}` lead to {message}"))
             .label(label)
             .also(span(first), "first passed here")
-            .help(format!("if this is meant, write `{}`", self.with_alias(function, second.param)))
-    }
-
-    /// How a parameter is written with an `alias`.
-    fn with_alias(&self, function: FnId, param: usize) -> String {
-        let called = &self.program.fns[function];
-        let ty = self.typed.types.name(self.typed.signatures[function].params[param]);
-        if called.has_receiver && param == 0 {
-            let written = ["*const self", "*self"].into_iter().zip(["*const ", "*"]);
-            let pointer = written.into_iter().find(|(_, start)| ty.starts_with(start));
-            return with_alias(pointer.map_or("self", |(written, _)| written));
-        }
-        format!("{}: {}", self.names.get(called.params[param].name.name), with_alias(&ty))
+            .help(format!("if this is meant, {help}"))
     }
 }

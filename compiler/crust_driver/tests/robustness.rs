@@ -18,7 +18,7 @@ const TOKENS: &[&str] = &[
     "true", "false", "as", "i32", "u8", "f64", "bool", "main", "a", "b", "0", "1", "300", "1.5", "2u8", "0x",
     "(", ")", "{", "}", "[", "]", ",", ";", ":", "->", "=", "+=", "<<=", "+", "-", "*", "/", "%", "&", "|",
     "^", "!", "~", "<<", ">>", "==", "!=", "<", "<=", "&&", "||", "\"", "/*", "*/", "//", "$", "ö", "\n",
-    ".", "#", "struct", "enum", "impl", "match", "static", "const", "alias", "self", "Self", "*self",
+    ".", "#", "struct", "enum", "impl", "match", "static", "const", "restrict", "self", "Self", "*self",
     "*const", "let", "::", "=>", "..", "..=", "_", "'a'", "'", "str", "&a", "*a", "[a]", "a[1..]", "[0; 2]",
     "usize",
 ];
@@ -162,7 +162,7 @@ fn compile_project(mut session: Session, project: &Project, profile: Profile) ->
     let request = BuildRequest {
         profile,
         cpu: "x86-64-v3".into(),
-        assume_alias: false,
+        ignore_restrict: false,
         debug_info: true,
         output: None,
     };

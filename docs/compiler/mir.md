@@ -23,7 +23,7 @@ flow of a program run here, and it is what code generation reads.
 | `Rvalue` | One computation on operands. It never fails and has no effects. |
 | `Terminator` | What happens at the end of a block: jump, choose with `if` or `switch`, call, check, return, or panic. |
 | `PanicKind` | Why a check failed. Some messages have numbers in them, which are operands. |
-| `Origin`, `Origins` | Through which parameters the pointers in a function can have come, for the aliasing rule. |
+| `Origin`, `Origins` | From which parameters the pointers in a function can have come, for `restrict`. |
 | `Summary`, `Summaries` | What a caller has to know about how a function uses pointers. |
 
 ## Invariants
@@ -232,9 +232,9 @@ and drops blocks that nothing reaches. It also removes the marks, so it runs aft
 
 ## Origins
 
-The aliasing rule is about memory that is used through a parameter. So code generation has to know for every use of
-memory whether it is through a certain parameter, surely isn't, or can be. `origins.rs` finds that out for a whole
-function at once, whatever the order of its statements. An `Origin` is a set of parameters, and whether a pointer can
+A `restrict` parameter promises to be the only way to its memory. LLVM can be told so only if it can't confuse this
+pointer with others, which depends on what happens to it. `origins.rs` finds that out for a whole function at once,
+whatever the order of its statements. An `Origin` is a set of parameters that a pointer can come from, and whether it can
 also come from `elsewhere`: from memory, a number, a variable, or a global variable.
 
 Every slot has one origin for all pointers in it, and all other memory has one together. A parameter starts with
@@ -250,22 +250,20 @@ itself, and memory with `elsewhere`. Then the pointers spread:
 | a pointer to a number, `p - q`, a number to a pointer | the operands to memory, memory to the target |
 | a call | arguments to memory if they can escape, and to the result if they can be in it. Memory always gets to the result. |
 
-A parameter that gets to memory has escaped: it can come back out of every load and every call. Until then, loaded
-pointers surely aren't based on it.
+A `Summary` has the result for a whole function, also for those that call it: which parameters can be in what it
+returns, and which *escape*. There are two ways to escape:
 
-The memory of a place is in one of three regions: in a slot of the function itself (`Local`), behind a pointer in a
-slot, which has the origin of the slot (`Behind`), or behind a pointer that comes out of memory itself (`Far`).
+- **It gets to memory.** From there it can come back out of every load and every call. It can also become a number,
+  even without a conversion in this function: somebody else may have converted a pointer to this memory, so that its
+  bytes are read as something else. LLVM takes equal numbers for the same one, whatever pointers they were made from.
+- **It is compared** with `==`, `<` and so on. Where two pointers are equal, LLVM may use one in place of the other. If
+  both sides surely come from the same parameter, that does no harm. So the end of a loop such as `while p != end` can be
+  calculated from `p`.
 
-A parameter that escapes can also become a number, even without a conversion in this function: somebody else may have
-converted a pointer to this memory, so that its bytes are read as something else.
+Nothing is known about functions from C, so all of their parameters escape.
 
-A `Summary` says the same about a whole function for its callers: which parameters escape, which can be in the
-result, and through which ones it uses memory. A function that can also panic, or calls C, counts as using memory
-`elsewhere`: otherwise LLVM could move a call past other output. Nothing is known about functions from C, so they do
-everything.
-
-For example, in `fn f(p: *N, q: *N) { q.next = p; p.next.value = 1; }`, `p` escapes. So `p.next` can be `p`, and the
-last write has the origin `{p, elsewhere}`, but surely not `q`.
+For example, in `fn f(p: *N, q: *N, r: *i32) -> bool { q.next = p; r == &q.next.value }`, `p` escapes because it gets to
+memory, and `r` because it is compared with a pointer that comes out of memory. `q` doesn't.
 
 ## Algorithms
 
@@ -282,8 +280,8 @@ is checked in several rounds, so that the sets stay small however long the funct
 Origins spread along the edges between slots until nothing changes. A slot is looked at again only when its origin has
 grown, and copies form chains, so this takes a few passes. The summaries start empty, callees first, and a function is
 looked at again when the summary of one that it calls has grown. That also settles functions that call each other.
-Sets have room for 1,024 parameters. Those after the 1,023rd share a number, and count as ones with an `alias`.
-`--assume-alias` leaves all of this out.
+Sets have room for 1,024 parameters. Those after the 1,023rd share a number: if one of them escapes, all do.
+`--ignore-restrict` leaves all of this out.
 
 ## Printers
 

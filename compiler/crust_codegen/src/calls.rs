@@ -3,15 +3,15 @@
 //! A [`ValueKind::Memory`] argument is passed as a pointer to a copy, which belongs to the called function. For
 //! such a result, the function gets a pointer to the memory where it goes, before all arguments.
 
-use crust_mir::{Operand, Place, Region, Slot};
+use crust_mir::{Operand, Place, Slot};
 use crust_resolve::FnId;
-use crust_typeck::{Layout, Layouts, Scalar, Signature, Types, ValueKind};
+use crust_typeck::{Layout, Layouts, Scalar, Signature, ValueKind};
 
 use crate::Input;
-use crate::aliasing::Rule;
 use crate::function::FunctionGenerator;
 use crate::llvm::{self, AttributePlace, Session, Value};
 use crate::memory::{Loaded, scalar_type};
+use crate::restrict::Restrict;
 
 /// A parameter of a compiled function.
 enum Param<'a> {
@@ -19,8 +19,8 @@ enum Param<'a> {
         kind: Scalar,
         /// Whether it surely has a value.
         has_value: bool,
-        /// Whether it is or belongs to a pointer parameter, which the aliasing rule is about.
-        is_pointer: bool,
+        /// The parameter in the source that it is or belongs to.
+        param: usize,
     },
     /// A pointer to a copy of a value.
     Copy(&'a Layout),
@@ -28,22 +28,22 @@ enum Param<'a> {
     Result(&'a Layout),
 }
 
-fn params<'a>(signature: &Signature, types: &Types, layouts: &'a Layouts) -> Vec<Param<'a>> {
+fn params<'a>(signature: &Signature, layouts: &'a Layouts) -> Vec<Param<'a>> {
     let result = layouts.of(signature.ret);
     let mut params = Vec::with_capacity(signature.params.len() + 1);
     if result.value == ValueKind::Memory {
         params.push(Param::Result(result));
     }
-    for ty in &signature.params {
-        let (layout, is_pointer) = (layouts.of(*ty), layouts.pointer(*ty, types).is_some());
+    for (param, ty) in signature.params.iter().enumerate() {
+        let layout = layouts.of(*ty);
         match layout.value {
             ValueKind::Nothing => {}
-            ValueKind::Scalar(kind) => params.push(Param::Value { kind, has_value: true, is_pointer }),
+            ValueKind::Scalar(kind) => params.push(Param::Value { kind, has_value: true, param }),
             ValueKind::Pair(first, second, _) => {
                 // The other part has no value if the pointer is null.
                 let has_value = |other| other != Scalar::NullablePointer;
-                params.push(Param::Value { kind: first, has_value: has_value(second), is_pointer });
-                params.push(Param::Value { kind: second, has_value: has_value(first), is_pointer });
+                params.push(Param::Value { kind: first, has_value: has_value(second), param });
+                params.push(Param::Value { kind: second, has_value: has_value(first), param });
             }
             ValueKind::Memory => params.push(Param::Copy(layout)),
         }
@@ -65,9 +65,9 @@ fn return_type(session: &Session, kind: ValueKind) -> llvm::Type {
 ///
 /// Functions written in Crust get the prefix `crust.`. No C function and no function of the runtime has a name
 /// that starts with it. Only `main` is the C function `main` itself, which the system calls.
-pub fn declare(session: &Session, input: &Input, id: FnId, rule: Rule) -> llvm::Function {
+pub fn declare(session: &Session, input: &Input, id: FnId, restrict: &Restrict) -> llvm::Function {
     let (function, is_main) = (&input.program.fns[id], id == input.main());
-    let params = params(&function.signature, input.types, input.layouts);
+    let params = params(&function.signature, input.layouts);
     let types: Vec<_> = params
         .iter()
         .map(|param| match param {
@@ -94,9 +94,9 @@ pub fn declare(session: &Session, input: &Input, id: FnId, rule: Rule) -> llvm::
     for (index, param) in params.iter().enumerate() {
         let place = AttributePlace::Param(index);
         match param {
-            Param::Value { kind, has_value, is_pointer } => {
+            Param::Value { kind, has_value, param } => {
                 let is_address = matches!(kind, Scalar::Pointer | Scalar::NullablePointer);
-                if *is_pointer && is_address && rule == Rule::Attributes {
+                if is_address && restrict.is_noalias(id, *param) {
                     add_all(session, declared, place, &["noalias"]);
                 }
                 if *has_value {
@@ -178,18 +178,20 @@ impl FunctionGenerator<'_, '_> {
                 Loaded::One(value) => values.push(value),
                 Loaded::Two(first, second) => values.extend([first, second]),
                 // Nothing else uses this one, so it needs no copy.
-                Loaded::InMemory(address, _) if self.body.passed_temporary(arg).is_some() => {
+                Loaded::InMemory(address) if self.body.passed_temporary(arg).is_some() => {
                     values.push(address)
                 }
-                Loaded::InMemory(address, region) => {
-                    let copy = self.copy_argument(address, region, self.layout(self.operand_type(arg)));
+                Loaded::InMemory(address) => {
+                    let copy = self.copy_argument(address, self.layout(self.operand_type(arg)));
                     copies.push(copy);
                     values.push(copy);
                 }
             }
         }
         let value = self.session.call(self.module.function(callee), &values);
-        self.tag_call(value, callee, args, target);
+        if self.module.restrict.has_to_wait(self.id, callee, args, self.origins.as_ref()) {
+            self.session.hold_back(value);
+        }
         for copy in copies {
             self.session.end_lifetime(copy);
         }
@@ -203,11 +205,11 @@ impl FunctionGenerator<'_, '_> {
         }
     }
 
-    fn copy_argument(&self, from: Value, region: Region, layout: &Layout) -> Value {
+    fn copy_argument(&self, from: Value, layout: &Layout) -> Value {
         let ty = self.session.bytes_type(layout.size);
         let copy = self.session.allocate_at_start(self.start, ty, layout.align);
         self.session.start_lifetime(copy);
-        self.tag_copy(self.session.copy(from, copy, layout.size, layout.align), region, Region::Local);
+        self.session.copy(from, copy, layout.size, layout.align);
         copy
     }
 
@@ -217,7 +219,7 @@ impl FunctionGenerator<'_, '_> {
             Loaded::Nothing if self.is_main => {
                 self.session.return_value(self.session.int(self.session.int_type(32), 0, true));
             }
-            Loaded::Nothing | Loaded::InMemory(..) => self.session.return_nothing(),
+            Loaded::Nothing | Loaded::InMemory(_) => self.session.return_nothing(),
             Loaded::One(value) => self.session.return_value(value),
             Loaded::Two(first, second) => self.session.return_value(self.session.pair(first, second)),
         }

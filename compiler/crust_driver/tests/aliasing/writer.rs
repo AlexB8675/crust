@@ -19,6 +19,8 @@ pub struct Writer {
     is_quiet: bool,
     /// The test only has one [`Self::small_function`].
     is_small: bool,
+    /// The number and the object that pointers lead to more often than to others, so that comparing them finds equal ones.
+    often: (usize, usize),
 }
 
 impl Writer {
@@ -39,8 +41,9 @@ impl Writer {
         let signatures = signatures.collect();
         let (vars, visible, fixed) = (Vec::new(), Vec::new(), Vec::new());
         let (current, params, is_quiet) = (0, 0, false);
+        let often = (random.below(NUMBERS), random.below(OBJECTS));
         let mut writer =
-            Self { random, signatures, current, params, vars, visible, fixed, is_quiet, is_small };
+            Self { random, signatures, current, params, vars, visible, fixed, is_quiet, is_small, often };
         let mut functions = Vec::new();
         for index in 0..count {
             functions.push(if is_small { writer.small_function(index) } else { writer.function(index) });
@@ -80,13 +83,13 @@ impl Writer {
         };
         let again = self.one_in(4).then(|| self.reordered_params());
         let result = self.value(ret, 2);
-        let alias = (0..self.params).map(|_| self.one_in(6)).collect();
+        let restrict = (0..self.params).map(|_| !self.one_in(6)).collect();
         let vars = std::mem::take(&mut self.vars);
-        Function { params: self.params, vars, alias, ret, body, again, result }
+        Function { params: self.params, vars, restrict, ret, body, again, result }
     }
 
     /// An argument for the first round. For a small function it's a different one each time, since pointers that are often
-    /// equal need an `alias`, and then nothing is promised.
+    /// equal can't be `restrict`, and then nothing is promised.
     fn given(&mut self, ty: Ty) -> Expr {
         if self.is_small { self.simple_value(ty) } else { self.value(ty, 1) }
     }
@@ -98,9 +101,16 @@ impl Writer {
         let sum = self.declare(Ty::Int);
         let mut body = vec![Stmt::Let(sum, Ty::Int, Expr::Const(0))];
         for _ in 0..1 + self.random.below(3) {
+            if self.one_in(4) {
+                body.extend(self.changed_if_equal(sum));
+                continue;
+            }
             let statement = match self.one_in(3) {
                 true => {
-                    let condition = Expr::Load(Place::Var(self.params - 2));
+                    let condition = match self.one_in(2) {
+                        true => self.compared_param(),
+                        false => Expr::Load(Place::Var(self.params - 2)),
+                    };
                     let blocks = [0, 1].map(|_| (0..2).map(|_| self.small_statement(sum)).collect());
                     Stmt::If(condition, blocks)
                 }
@@ -110,9 +120,54 @@ impl Writer {
         }
         let result = if self.one_in(2) { Expr::Load(Place::Var(sum)) } else { Expr::Load(self.behind()) };
         let again = self.one_in(3).then(|| self.reordered_params());
-        let alias = (0..self.params).map(|_| self.one_in(4)).collect();
+        let restrict = (0..self.params).map(|_| !self.one_in(4)).collect();
         let vars = std::mem::take(&mut self.vars);
-        Function { params: self.params, vars, alias, ret, body, again, result }
+        Function { params: self.params, vars, restrict, ret, body, again, result }
+    }
+
+    /// Compares one of the pointers of a small function with another one, or with something the compiler may know.
+    fn compared_param(&mut self) -> Expr {
+        let param = |writer: &mut Self| Expr::Load(Place::Var(writer.random.below(writer.params - 2)));
+        let (left, right) =
+            (param(self), if self.one_in(3) { param(self) } else { self.simple_value(Ty::Pointer) });
+        self.compare(Ty::Pointer, left, right)
+    }
+
+    /// Changes a number, and again if its pointer is equal to another one. If LLVM then uses the other pointer in place of
+    /// this one, but takes this one for the only way to the number, it misses the second change.
+    fn changed_if_equal(&mut self, sum: usize) -> Vec<Stmt> {
+        let param = self.random.below(self.params - 2);
+        let pointer = || Expr::Load(Place::Var(param));
+        let number = || Place::Deref(Box::new(pointer()));
+        let known = Expr::AddressOf(Place::Known(self.often.0));
+        let other = match self.random.below(5) {
+            0 => Expr::Load(Place::Var(self.random.below(self.params - 2))),
+            1 => {
+                let condition = Expr::Load(Place::Var(self.params - 2));
+                Expr::Choose(Box::new(condition), Box::new([pointer(), known]))
+            }
+            2 => Expr::Moved(Box::new(known)),
+            _ => known,
+        };
+        let condition = self.compare(Ty::Pointer, pointer(), other);
+        let [first, by] = [(); 2].map(|_| Expr::Const(self.random.below(100) as i32));
+        let second = Expr::Add(Box::new(Expr::Load(number())), Box::new(by));
+        let sums = Expr::Add(Box::new(Expr::Load(Place::Var(sum))), Box::new(Expr::Load(number())));
+        let mut change = Stmt::If(condition, [vec![Stmt::Set(number(), Ty::Int, second)], Vec::new()]);
+        if self.one_in(2) {
+            // LLVM compares before the loop.
+            let counter = self.declare(Ty::Int);
+            self.fixed.push(counter);
+            change = Stmt::Repeat { counter, count: 2, is_known: self.one_in(2), body: vec![change] };
+        }
+        vec![Stmt::Set(number(), Ty::Int, first), change, Stmt::Set(Place::Var(sum), Ty::Int, sums)]
+    }
+
+    fn compare(&mut self, ty: Ty, left: Expr, right: Expr) -> Expr {
+        let comparisons =
+            [Comparison::Equal, Comparison::Equal, Comparison::NotLessOrGreater, Comparison::Called];
+        let comparison = comparisons[self.random.below(4)];
+        Expr::Compare(comparison, ty, Box::new(if self.one_in(2) { [left, right] } else { [right, left] }))
     }
 
     fn small_statement(&mut self, sum: usize) -> Stmt {
@@ -285,6 +340,12 @@ impl Writer {
         }
         let other = Place::Deref(Box::new(pointer));
         let (first, second) = if self.one_in(2) { (direct, other) } else { (other, direct) };
+        // If they are compared, LLVM can take one for the other.
+        let compared = self.one_in(3).then(|| {
+            let [left, right] = [&first, &second].map(|place| Expr::AddressOf(place.clone()));
+            let right = if self.one_in(2) { right } else { self.simple_value(Ty::Pointer) };
+            self.compare(Ty::Pointer, left, right)
+        });
         let before = self.declare(Ty::Int);
         out.push(match self.random.below(2) {
             0 => Stmt::Let(before, Ty::Int, Expr::Load(first.clone())),
@@ -293,7 +354,11 @@ impl Writer {
         if self.one_in(2) {
             out.push(Stmt::Set(first.clone(), Ty::Int, Expr::Const(self.random.below(100) as i32)));
         }
-        out.push(Stmt::Set(second, Ty::Int, self.value(Ty::Int, 1)));
+        let change = Stmt::Set(second, Ty::Int, self.value(Ty::Int, 1));
+        out.push(match compared {
+            Some(condition) => Stmt::If(condition, [vec![change], Vec::new()]),
+            None => change,
+        });
         let after = self.declare(Ty::Int);
         out.push(Stmt::Let(after, Ty::Int, Expr::Load(first)));
         let sum =
@@ -397,7 +462,10 @@ impl Writer {
             }
             14 => Stmt::Set(Place::Deref(self.pointer(Ty::Object, 1)), Ty::Large, self.value(Ty::Large, 1)),
             15..17 => Stmt::Put(self.value(Ty::Int, 2)),
-            17 => Stmt::If(self.value(Ty::Int, 1), [self.block(depth), self.block(depth)]),
+            17 => {
+                let condition = if self.one_in(2) { self.value(Ty::Int, 1) } else { self.compared() };
+                Stmt::If(condition, [self.block(depth), self.block(depth)])
+            }
             18..20 => {
                 let visible = self.visible.len();
                 let counter = self.declare(Ty::Int);
@@ -426,6 +494,14 @@ impl Writer {
                 Stmt::Call { function, args, into, deeper }
             }
         }
+    }
+
+    /// Whether two pointers are equal.
+    fn compared(&mut self) -> Expr {
+        let ty = if self.one_in(3) { Ty::Object } else { Ty::Pointer };
+        let left = self.value(ty, 1);
+        let right = if self.one_in(2) { self.value(ty, 1) } else { self.simple_value(ty) };
+        self.compare(ty, left, right)
     }
 
     /// Everything but the last argument, which is a number.
@@ -470,6 +546,7 @@ impl Writer {
         let less = depth - 1;
         match ty {
             Ty::Int => match choice {
+                0 if self.one_in(2) => self.compared(),
                 0 => Expr::Const(self.random.below(100) as i32),
                 1..5 => Expr::Add(self.pointer(Ty::Int, less), self.pointer(Ty::Int, less)),
                 5 if let Some(var) = self.var(Ty::Large, true) => Expr::Load(Place::VarField(var, A)),
@@ -520,11 +597,15 @@ impl Writer {
 
     /// A value that needs no other one.
     fn simple_value(&mut self, ty: Ty) -> Expr {
-        let (number, object) = (self.random.below(NUMBERS), self.random.below(OBJECTS));
+        let (mut number, mut object) = (self.random.below(NUMBERS), self.random.below(OBJECTS));
+        if self.one_in(3) {
+            (number, object) = self.often;
+        }
         match ty {
             Ty::Int => Expr::Const(number as i32),
             Ty::Pointer if self.one_in(2) => Expr::AddressOf(Place::Known(number)),
             Ty::Pointer => Expr::AddressOf(Place::Number(number)),
+            Ty::Object if self.one_in(2) => Expr::AddressOf(Place::KnownObject(object)),
             Ty::Object => Expr::AddressOf(Place::Object(object)),
             Ty::Slice => Expr::SomeNumbers(number / 2, number / 2 + 2 + object),
             Ty::Maybe => Expr::None,

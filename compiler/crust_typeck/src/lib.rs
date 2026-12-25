@@ -3,7 +3,6 @@
 //! See `docs/compiler/typeck.md`.
 
 mod adts;
-mod aliasing;
 mod arrays;
 mod calculate;
 mod check;
@@ -20,6 +19,7 @@ mod overlap;
 mod overlay;
 mod patterns;
 mod pointers;
+mod restrict;
 mod sizes;
 #[cfg(test)]
 mod tests;

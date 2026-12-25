@@ -10,11 +10,10 @@ use super::Random;
 ///
 /// A method with `SELF` can also use the global variable that it was called on. Rust doesn't allow that beside a `&mut`,
 /// but the program in Rust is built without optimizations, so it does what is written.
-const MARKS: [(&str, &str, &str); 8] = [
-    ("PTR ALIAS ", "*alias ", "*mut "),
+const MARKS: [(&str, &str, &str); 7] = [
     ("PTR ", "*", "*mut "),
     ("ADDR ", "&", "&raw mut "),
-    ("SELF", "*alias self", "&mut self"),
+    ("SELF", "*self", "&mut self"),
     ("FN ", "fn ", "unsafe fn "),
     ("COPY ", "", "#[derive(Clone, Copy)] "),
     // Rust follows no pointer to a slice by itself.
@@ -311,7 +310,7 @@ impl Writer {
         let mut head = Vec::new();
         for ty in &params {
             let name = self.new_name();
-            head.push(format!("{name}: {}", ty.text().replacen("PTR ", "PTR ALIAS ", 1)));
+            head.push(format!("{name}: {}", ty.text()));
             self.variables.push(Variable { name, ty: ty.clone(), mutable: false });
         }
         let mut body = String::new();

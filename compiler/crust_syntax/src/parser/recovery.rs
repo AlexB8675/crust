@@ -95,15 +95,9 @@ impl Parser<'_> {
         self.recovery.partners.get_or_init(|| match_brackets(self.tokens))[open]
     }
 
-    /// Whether an item can start here. An `alias` without a `struct` after it is probably meant as a name.
-    fn at_item(&self) -> bool {
-        starts_item(self.peek().kind)
-            || self.at(TokenKind::Alias) && self.tokens[self.position + 1].kind == TokenKind::Struct
-    }
-
     /// Whether no statement can continue here.
     pub(super) fn at_end_of_statements(&self) -> bool {
-        ends_statements(self.peek().kind) || self.at_item()
+        ends_statements(self.peek().kind) || starts_item(self.peek().kind)
     }
 
     /// Reads the `;` at the end of a statement.
@@ -156,7 +150,7 @@ impl Parser<'_> {
 
     /// Skips to the next token that can start an item.
     pub(super) fn skip_to_item(&mut self) {
-        while !self.at_item() && !self.at(TokenKind::Eof) {
+        while !starts_item(self.peek().kind) && !self.at(TokenKind::Eof) {
             self.skip_token();
         }
     }

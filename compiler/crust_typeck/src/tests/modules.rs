@@ -183,7 +183,7 @@ fn a_c_function_has_the_same_types_everywhere() {
     };
     for (first, second) in [
         ("fn puts(text: *const u8) -> i32;", "fn puts(line: *const i8) -> i32;"),
-        ("fn free(p: *u8);", "fn free(p: *const alias (i32, bool));"),
+        ("fn free(p: *u8);", "fn free(restrict p: *const (i32, bool));"),
         ("fn abs(n: i32) -> i32;", "fn labs(n: i32) -> i32;"),
     ] {
         assert_eq!(codes(first, second), [], "{first} {second}");

@@ -35,8 +35,8 @@ impl Variables {
     }
 }
 
-// Both can be the same variable, so one of them needs an `alias`.
-pub fn swap(first: *alias f64, second: *f64) {
+// Both can be the same variable.
+pub fn swap(first: *f64, second: *f64) {
     let value = *first;
     *first = *second;
     *second = value;
