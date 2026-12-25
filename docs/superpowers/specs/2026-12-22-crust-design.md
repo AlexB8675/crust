@@ -2,7 +2,7 @@
 
 Status: approved on 2026-12-23. Milestones 1 and 2 of [section 9](#9-building-it) are built: everything here except
 generics, traits, `for`, ownership, macros, attributes, closures and the standard library. Section 4 was rewritten on
-2026-12-25 and isn't built yet: in the compiler, every pointer parameter is still restrict unless it has an `alias`.
+2026-12-25. Its rule, the errors and warnings, and `--ignore-restrict` are built.
 
 Each choice is marked **[decided]** (made by the language's owner) or **[proposed]** (filled in
 by Claude, open to change). Choices that came up later, in the plans for the milestones, are in
@@ -412,19 +412,30 @@ parameter restrict, which was the rule before.
 2. Warning: an argument that is a pointer stored in what another argument leads to, as in
    `canvas.grow_all(canvas.selected)`, if one of the two isn't `*const`, and
    - its own parameter is `restrict`, or
-   - the other one is, and has a value of that type inside. With `restrict *self`, `selected` may lead to a
-     radius that is stored in the canvas itself. The elements of a list are elsewhere, so there is no warning.
+   - the other one is, and has a value of that type inside, or could be inside one itself. With
+     `restrict *self`, `selected` may lead to a radius that is stored in the canvas itself. The elements of
+     a list are elsewhere, so there is no warning.
 3. `--ignore-restrict` builds the program as if there were none. If a mistake disappears with it, one of
-   the promises is wrong. It replaces `--assume-alias`.
+   the promises is wrong.
 4. After v1: a checked build that stops when a promise is broken, and a report of the loops that read the
    same values again in every round, since nothing else shows a forgotten `restrict`.
 
 ### 4.5 Strict aliasing, perhaps later **[open]**
 
 The rule would be: memory has the type that it was last written as, and may only be read as that type.
-Bytes are the exception, in both directions. Then no write to an `f64` could change a list's length, and
-the lists and particles above would be fast without a mark. It is left out because LLVM 23 has no reliable
-way to express it:
+Bytes are the exception, in both directions. So a write of one type can't change what is read as another
+one. The more exactly types are told apart, the more this gives:
+
+| Told apart | Example | Price |
+|---|---|---|
+| Numbers of different types, and pointers | Writing an `f64` can't change a length. The lists and particles above would be fast without a mark. | `usize` and `u64` have to be different types, which breaks code that shares memory with C. |
+| Pointers to different types | Writing a `*Node` can't change a `*u8`. | Code that stores any pointer as a `*u8` has to read it as one again. |
+| Fields of different structs, if both are reached through their struct | Writing `particle.id` can't change `list.used`, even if both are `usize`. | A struct can't be read as another one with the same fields. |
+
+Fields help little if the elements of a list are plain numbers: writing a `usize` through a `*usize` could still
+change the length. The trial below only has the first row. **[proposed]**
+
+The rule is left out because LLVM 23 has no reliable way to express it:
 
 - The rule lets the compiler move a read *up*, ahead of an earlier write of another type. It must not
   move a read *down* past a later one, because that is how memory gets reused. What LLVM can be told, with
@@ -440,8 +451,7 @@ way to express it:
   loops 5 to 7 times faster. Three others got slower, two of them for unknown reasons. More loops would gain if
   small functions such as `push` were inlined on the MIR first. Five small whole programs gained nothing. A
   review found four mistakes in the trial, two of which silently gave wrong results. They are repaired, but
-  nobody except the author has tested that. And `usize` and `u64` would have to be different types, which breaks
-  code that shares memory with C.
+  nobody except the author has tested that. The other two rows of the table haven't been tried.
 - A pass could also do without a rule: it makes two versions of a loop, and checks once before it whether the
   object and the elements of its slice overlap. **[open]** Nothing new is undefined then, and it works for bytes
   and equal types too. Written by hand, scaling 1,000 elements of a list took 50 ns instead of 331, and copying
@@ -578,14 +588,16 @@ error[E0302]: `text` was moved and can't be used again
   later. **[proposed]**
 - `restrict` parameters become LLVM `noalias`, which promises the same. If the pointer may get into memory
   or a number, LLVM isn't told: it can mix up equal numbers that come from different pointers, which gave
-  wrong results in a test. This follows the pointer into the functions that are called. C functions, and
+  wrong results in a test. The same goes for a pointer that is compared with one that may come from
+  elsewhere: after `if p == &GLOBAL`, LLVM uses one in place of the other, and Clang gets such a program
+  wrong too. This follows the pointer into the functions that are called. C functions, and
   those called through `dyn` or `Fn`, may do anything with it. Slices, `str` and `dyn` pointers are passed as
   two separate values, and only the pointer to the data is `noalias`. Declarations of C functions get
   nothing. **[proposed]**
 - A call of a function with `restrict` is only inlined after a first round of optimization, which includes the
   vectorization of code without loops. This holds for `inline(always)` too. It is inlined at once if each of
-  its `restrict` parameters gets another `restrict` parameter of the caller, or something reached from it, since
-  the promise of the caller then says the same. If the caller's `restrict` is on something else, inlining at
+  its `restrict` parameters gets another `restrict` parameter of the caller, or something reached from it, and
+  no other argument is reached from the same one, since the promise of the caller then says the same. If the caller's `restrict` is on something else, inlining at
   once loses the promise: a small calculation with four numbers wasn't vectorized and took 1.8 instead of 1.6
   ns. LLVM's own way is to keep the promise as
   notes on the inlined code, but LLVM 23 takes those for a promise about all rounds of a loop around it, which
