@@ -156,6 +156,9 @@ fn main() -> Result<(), Error> {
 - Dynamic dispatch uses `*dyn Trait` and `Box<dyn Trait>`. Methods that take `self` by value or
   have generic parameters cannot be called through `dyn`. **[proposed]**
 - Types are inferred inside functions. Signatures are always written out. **[proposed]**
+- A parameter has one name, for its function and for callers. **[decided]** v1 has no named arguments, but
+  they can be added later: `f(size: n)` and two functions with the same name are errors until then. Functions
+  would then be chosen by the names of their arguments, never by types or `restrict`. **[proposed]**
 
 ### 3.5 Loops and patterns
 
@@ -276,10 +279,11 @@ So a forgotten `restrict` costs speed, but never gives a wrong result.
 
 Details **[proposed]**:
 
-- It is written where `const` is: `*restrict T`, `*const restrict T`, `*restrict [T]`, `*restrict self`,
-  and in front of `str` and an `Option` of a pointer. Declarations of C functions can have it too.
+- It stands before the name: `restrict out: *T`, `restrict text: str`, `restrict *self`. **[decided]** Its
+  type must be a pointer, a slice, `str`, a `dyn` pointer or an `Option` of one of them. Declarations of C
+  functions can have it too.
 - "Through that parameter" means the object itself, and elements reached from the parameter by arithmetic
-  or indexing. It does not extend through pointers stored inside the object: `*restrict self` covers a
+  or indexing. It does not extend through pointers stored inside the object: `restrict *self` covers a
   list's pointer and length, not its elements.
 - Only memory that is really accessed counts. Two halves of an array can be two `restrict` slices.
 - What counts is the pointer that the arithmetic starts from: `q + (p - q)` is reached from `q`, even
@@ -288,8 +292,9 @@ Details **[proposed]**:
 - "While the function runs" includes everything it calls. Freeing memory counts as modifying it. Memory
   that nobody modifies can always be shared.
 - `*const` is no exemption: it means "I won't write through this", not "nobody will write to this".
-- It is written only on parameters, not on variables, fields or results. It does not create a different
-  type: `*restrict T` and `*T` convert freely.
+- It belongs to the parameter and is no part of its type. So it can't be written on variables, fields,
+  results or type arguments, and `T` never stands for a type with it. `restrict p: *T` works for every `T`.
+  `restrict x: T` is an error where the function is defined, since `T` may not be a pointer.
 - An implementation of a trait's method may leave out a `restrict` that the trait has, but not add one,
   since callers only see the trait. For the same reason, a function with a `restrict` parameter can't be
   passed as an `Fn` itself, only called from a closure.
@@ -307,19 +312,19 @@ input. `restrict` belongs on the parameter through which those are read.
 ```
 // Each byte could change `self.used` and `self.bytes`. With `restrict`, the loop becomes a `memcpy`:
 // 12 ns instead of 846 for 1,000 bytes.
-fn put_all(*restrict self, text: *const [u8]) {
+fn put_all(restrict *self, text: *const [u8]) {
     let mut i = 0;
     while i < text.len() { self.bytes[self.used] = text[i]; self.used += 1; i += 1; }
 }
 
 // Each element could change `self.used` and `self.items`. 6 times faster.
-fn scale(*restrict self, by: f64) {
+fn scale(restrict *self, by: f64) {
     let mut i = 0;
     while i < self.used { self.items[i] *= by; i += 1; }
 }
 
 // Each element of `out` could change `a` and `b`. 4 times faster.
-fn multiply(out: *restrict Mat4, a: *const Mat4, b: *const Mat4) { ... }
+fn multiply(restrict out: *Mat4, a: *const Mat4, b: *const Mat4) { ... }
 ```
 
 If several structs are read again, each of them needs it. For matrices that store their size and a
@@ -330,24 +335,24 @@ pointer to their elements, it takes a `restrict` on `out`, `a` and `b`. One or t
 ```
 // Only reads, and calls nothing. If it called an unknown function in every round, `restrict` would help,
 // since that function could change the list.
-fn total(*const restrict self) -> f64 { ... }
+fn total(restrict *const self) -> f64 { ... }
 
 // The only memory in this function. The pointer and the length of a slice are values of their own, which
 // no write to the elements can change.
-fn scale(values: *restrict [f64], by: f64) { ... }
+fn scale(restrict values: *[f64], by: f64) { ... }
 
 // `self` is read once, before the loop.
-fn scale(*restrict self, by: f64) {
+fn scale(restrict *self, by: f64) {
     let items = &self.items[0..self.used];
     let mut i = 0;
     while i < items.len() { items[i] *= by; i += 1; }
 }
 
 // Nothing is read after the write.
-fn move_to(point: *restrict Point, other: *const Point) { point.x = other.x; }
+fn move_to(restrict point: *Point, other: *const Point) { point.x = other.x; }
 
 // `out` has one already, and `a` and `b` are only read, so it doesn't matter whether they overlap.
-fn multiply(out: *restrict Mat4, a: *const restrict Mat4, b: *const restrict Mat4) { ... }
+fn multiply(restrict out: *Mat4, restrict a: *const Mat4, restrict b: *const Mat4) { ... }
 ```
 
 **Hardly useful:** a simple loop from one long slice into another. LLVM compares the addresses once before
@@ -357,7 +362,7 @@ faster. It can matter more for short slices, or if a loop is too complicated for
 **Wrong:**
 
 ```
-fn scale(color: *restrict Color, by: *const i32) {
+fn scale(restrict color: *Color, by: *const i32) {
     color.red *= *by; color.green *= *by; color.blue *= *by;
 }
 scale(&color, &color.red);       // `by` leads into `color`, which changes
@@ -401,7 +406,7 @@ parameter restrict, which was the rule before.
    two parameters is `restrict` and the function can modify the memory through its parameters. Two
    different fields are fine.
 2. Warning: an argument reached through another argument, as in `canvas.grow_all(canvas.selected)`, if its
-   own parameter is `restrict`. A `*restrict self` alone doesn't cover what the canvas points to.
+   own parameter is `restrict`. A `restrict *self` alone doesn't cover what the canvas points to.
 3. `--ignore-restrict` builds the program as if there were none. If a mistake disappears with it, one of
    the promises is wrong. It replaces `--assume-alias`.
 4. After v1: a checked build that stops when a promise is broken, and a report of the loops that read the
@@ -576,7 +581,7 @@ error[E0302]: `text` was moved and can't be used again
 - `for` loops and slice operations read the pointer and length once. **[proposed]**
 - `List` has `extend`, which makes room and writes the length only once. Appending 1,000 `u64` that way took
   51 ns, and 440 ns with a `push` for each. Calling `reserve` before the loop isn't enough: each value could
-  still change the list's length, unless the function has a `*restrict` for the list. **[proposed]**
+  still change the list's length, unless the function has a `restrict` for the list. **[proposed]**
 - Panic paths are marked cold and kept out of line. **[proposed]**
 - Loop counters that provably cannot overflow are marked so for LLVM. **[proposed]**
 - LLVM is told that memory is read-only only when the compiler has proved it, never because of
@@ -632,6 +637,7 @@ debug build. `--dev` and `--release` select the others.
 | Cleanup | `defer`: nothing hidden, but manual frees. Automatic destructors: less to forget, but moves must be tracked. | Destructors **[decided]** |
 | Generics | Bounds checked at the definition: errors found early. Checked per use: less to write, but errors come late. | Required bounds **[decided]** |
 | Aliasing | Only `restrict`: a forgotten one costs speed but is never wrong, and list loops by index are about 6 times slower without it. Restrict by default, turned off with `alias`: fast without a mark, but a forgotten `alias` silently gives wrong results in ordinary code, such as callbacks. That was the first choice, until milestone 2. Types for reads: as fast for lists, and ordinary code works without a mark, but LLVM has no reliable way to express it. Types as in C: LLVM supports it, but reusing memory needs a marker. | Only `restrict` **[decided]**, types perhaps later (4.5) |
+| Place of `restrict` | In the type, `*restrict T` or `restrict *T`: close to the pointer, but looks like a part of the type, so people would expect it in `List<...>` and in results. A real part of the type, as in C: generics could carry it to where the promise has no meaning. Before the name: further from the pointer, but can only be read as something about the parameter. | Before the name **[decided]** |
 | Checks while a program runs | In every build: a mistake always ends the program, but some loops are 4 to 10 times slower. In every build, with a switch: fast for those who ask for it. Not in release builds: those are always fast, but a mistake is undefined there, so a `dev` build has both speed and checks. | Not in release builds, and a `dev` build **[decided]** |
 | Compiler structure | Syntax tree straight to LLVM: least code, but destructors and moves become fragile. Stages with HIR and MIR: more code, each part inspectable. On-demand stages for incremental builds: best for editors, costly up front. | Stages with HIR and MIR **[decided]** |
 
