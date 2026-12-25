@@ -250,7 +250,7 @@ fn constants_calculate_like_programs() {
         assert_eq!((output.status.code(), text(&output.stderr)), (Some(0), String::new()));
     }
 
-    // Every calculation that is refused ends a debug program.
+    // Every calculation that is refused ends a program with checks, although nothing uses the results.
     let mut source = given;
     let mut calls = String::new();
     for index in &refused {
@@ -261,11 +261,11 @@ fn constants_calculate_like_programs() {
     source += "fn read() -> i32 { let mut n = 0; while true { let c = getchar(); if c < 48 { break; }
         n = n * 10 + c - 48; } n }\n";
     writeln!(source, "fn main() {{\n    let n = read();\n{calls}}}").unwrap();
-    let exe = build(&folder, "refused", &source, Profile::Debug);
+    let programs = [Profile::Debug, Profile::Dev].map(|profile| build(&folder, "refused", &source, profile));
     let refused: Vec<_> = refused.into_iter().collect();
-    let survived = side_by_side(refused.len(), |place| {
-        let index = refused[place];
-        let mut command = Command::new(&exe);
+    let survived = side_by_side(refused.len() * programs.len(), |run| {
+        let index = refused[run / programs.len()];
+        let mut command = Command::new(&programs[run % programs.len()]);
         command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
         let mut running = command.spawn().unwrap();
         writeln!(running.stdin.take().unwrap(), "{index}").unwrap();

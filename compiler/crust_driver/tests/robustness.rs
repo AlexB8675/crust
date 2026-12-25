@@ -8,11 +8,10 @@ use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
-use crust_codegen::Profile;
 use crust_driver::{BuildError, BuildRequest, Dump, Project, Session, dump, open};
 use crust_syntax::with_deep_stack;
 
-use common::{Random, data, folder, mixed_up, side_by_side, sources};
+use common::{PROFILES, Profile, Random, data, folder, mixed_up, side_by_side, sources};
 
 const TOKENS: &[&str] = &[
     "fn", "pub", "extern", "\"C\"", "let", "mut", "if", "else", "while", "break", "continue", "return",
@@ -215,7 +214,7 @@ fn random_input_never_panics() {
 
 #[test]
 fn random_data_never_panics() {
-    for profile in [Profile::Debug, Profile::Release] {
+    for profile in PROFILES {
         let correct = compile_many(2_000, profile, |random, seed| {
             let [program, _] = data::program(Random(seed), 2);
             let program = format!("fn put(c: i32) {{ }}\n{program}\nfn main() {{ run(); }}\n");
@@ -227,7 +226,7 @@ fn random_data_never_panics() {
 
 #[test]
 fn random_programs_compile() {
-    for profile in [Profile::Debug, Profile::Release] {
+    for profile in PROFILES {
         let correct = compile_many(1_500, profile, |random, _| Writer::program(random));
         // Otherwise this test says nothing about the later stages.
         assert!(correct > 500, "only {correct} programs have no errors");
@@ -378,7 +377,7 @@ fn damaged_projects_never_panic() {
         }
         let work = || {
             let mut session = Session::default();
-            let profile = if seed % 2 == 0 { Profile::Debug } else { Profile::Release };
+            let profile = PROFILES[seed % PROFILES.len()];
             let result = match open(&mut session, Some(&place.join(name))) {
                 Ok(project) => compile_project(session, &project, profile),
                 Err(BuildError::Program) => {

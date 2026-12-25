@@ -144,7 +144,7 @@ fn unusual_types() {
             let empty = Empty { };
             see(marked, never, One::Only(1), same, tree, (), 8 as **const *u8);
         }";
-    for profile in [Debug, Release] {
+    for profile in [Debug, Dev, Release] {
         let ir = debug_ir(&compile(source, profile), profile, true);
         if profile == Debug {
             assert_eq!(fields(&ir, "Same")[0], "tag__ Same.tag 1 0");
@@ -292,7 +292,7 @@ fn debug_information_changes_no_code() {
     };
     std::thread::scope(|scope| {
         for path in &files {
-            for profile in [Debug, Release] {
+            for profile in [Debug, Dev, Release] {
                 scope.spawn(move || compare(path, profile));
             }
         }

@@ -47,8 +47,9 @@ flow of a program run here, and it is what code generation reads.
 - Every scope comes after the one around it, and the first one, the function, has none around it.
 
 Integer operators in an `Rvalue` always wrap. Where the language wants a panic, an `assert` comes first. Shifting too
-far has no result at all, so something always comes before it that rules it out. Dividing by zero and using a value that
-an array or a slice doesn't have are undefined. A release build has no checks for them.
+far has no result at all, so something always comes before it that rules it out. Dividing by zero, dividing the smallest
+number by -1, and using a value that an array or a slice doesn't have are undefined, and release builds don't check for
+them.
 
 ## Building
 
