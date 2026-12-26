@@ -51,13 +51,6 @@ impl Taken {
     }
 }
 
-/// A value that a pointer can lead to. Each part is `None` if the expression that gives the pointer doesn't show it.
-struct Target {
-    value: Option<ExprId>,
-    /// The expression that gives the address of the value.
-    address: Option<ExprId>,
-}
-
 impl Checker<'_> {
     /// Reports the address of a temporary value where it would be kept after its statement. `id` is a value that
     /// a `let`, an assignment or a `return` keeps, or a part of it.
@@ -142,23 +135,30 @@ impl Checker<'_> {
     pub fn check_kept_by(&mut self, pattern: &Pattern, value: ExprId) {
         let mut taken = Taken::default();
         taken.add(pattern);
-        self.check_taken(&taken, &Target { value: Some(value), address: None });
+        self.check_taken(&taken, Some(value), None);
     }
 
-    fn check_taken(&mut self, taken: &Taken, from: &Target) {
-        let (body, address) = (self.body, from.address);
+    /// `value` is what the variables get something from, or `None` if the source doesn't show it there. `address` gives
+    /// its address, if a pointer has been followed to get to it.
+    fn check_taken(&mut self, taken: &Taken, value: Option<ExprId>, address: Option<ExprId>) {
         // Where the value isn't shown, all its parts are still behind the same address.
         if let Some(address) = address
-            && (taken.address || from.value.is_none() && taken.any_address)
+            && (taken.address || value.is_none() && taken.any_address)
         {
             self.check_kept_addresses(address);
         }
-        let Some(value) = from.value else { return };
+        let (Some(value), body) = (value, self.body) else { return };
         if taken.value {
             self.check_kept_addresses(value);
         }
         if let Some(target) = &taken.target {
-            self.targets(value).iter().for_each(|to| self.check_taken(target, to));
+            for pointer in self.results(value) {
+                let place = match body.exprs[pointer].kind {
+                    ExprKind::AddressOf(place) => Some(place),
+                    _ => None,
+                };
+                self.check_taken(target, place, Some(pointer));
+            }
         }
         if taken.parts.is_empty() {
             return;
@@ -168,13 +168,13 @@ impl Checker<'_> {
                 ExprKind::Tuple(values) => (0, (0..).zip(values.iter().copied()).collect()),
                 ExprKind::Construct { variant, fields, .. } => (*variant, fields.iter().copied().collect()),
                 _ => {
-                    self.check_taken(taken, &Target { value: None, address });
+                    self.check_taken(taken, None, address);
                     continue;
                 }
             };
             // The parts of other variants don't exist here.
             for (&(_, index), part) in taken.parts.range((variant, 0)..=(variant, u32::MAX)) {
-                self.check_taken(part, &Target { value: parts.get(&index).copied(), address });
+                self.check_taken(part, parts.get(&index).copied(), address);
             }
         }
     }
@@ -189,40 +189,6 @@ impl Checker<'_> {
                 ExprKind::If { then, otherwise: Some(otherwise), .. } => open.extend([otherwise, then]),
                 ExprKind::Match { ref arms, .. } => open.extend(arms.iter().rev().map(|arm| arm.body)),
                 _ => found.push(id),
-            }
-        }
-        found
-    }
-
-    /// The values that the pointer `id` can lead to, as far as the expression shows them.
-    fn targets(&mut self, id: ExprId) -> Vec<Target> {
-        let (body, mut found) = (self.body, Vec::new());
-        for id in self.results(id) {
-            let target = |value| Target { value, address: Some(id) };
-            match body.exprs[id].kind {
-                ExprKind::AddressOf(place) => found.push(target(Some(place))),
-                // Moved by a number of values, it still points into the same array.
-                ExprKind::Binary { left, .. } => found.extend(self.targets(left)),
-                ExprKind::Cast { value, .. } => {
-                    let [from, to] = [value, id].map(|id| self.pointer(self.type_of(id)).map(|(to, _)| to));
-                    for target in self.targets(value) {
-                        // Read as another type, it is another value.
-                        found.push(Target { value: target.value.filter(|_| from == to), ..target });
-                    }
-                }
-                ExprKind::MethodCall { base, .. }
-                    if let Some(Member::Builtin(Builtin::AsPtr | Builtin::GetUnchecked)) =
-                        self.members_used.get(&id) =>
-                {
-                    match body.exprs[base].kind {
-                        ExprKind::Array(ref values) => {
-                            found.extend(values.iter().map(|value| target(Some(*value))))
-                        }
-                        ExprKind::Repeat { value, .. } => found.push(target(Some(value))),
-                        _ => found.push(target(None)),
-                    }
-                }
-                _ => {}
             }
         }
         found

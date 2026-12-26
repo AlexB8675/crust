@@ -92,7 +92,8 @@ ones ran without a change.
   wrong:* `unary`, `address_of` and `right_operand` can let these through.
 - The patterns for a value that never arrives must cover the type that they say, as in Rust: `let 1 = return;` is an
   error. Why: Gemini found that nothing was checked there. Without a type there is nothing to cover, so
-  `match (return) { x if c => { } }` is fine. *If wrong:* one condition in `finish_patterns`.
+  `match (return) { x if c => { } }` is fine, but not if `x` is used as a `()`. *If wrong:* one condition in
+  `finish_patterns`.
 - `for i in (return)..(return)` counts through an `i32`, and Rust rejects it. Why: one end that never arrives is fine in
   both, so two of them get the type of a number that nothing decides. Rust can only say that `Range<!>` is no iterator.
   *If wrong:* one line in `range`.
@@ -102,8 +103,12 @@ ones ran without a change.
 - What a pattern keeps (E0316) is read from the finished pattern, which says whether a variable gets a copy or an
   address, and each address is reported once. Why: Gemini found a pattern with alternatives where an address was missed,
   and after my repair one where a copy was reported. Both came from guessing this from the source. All alternatives
-  are merged first, because comparing each with every element of an array took seconds for a few thousand. *If wrong:*
-  everything about this is in `kept.rs`.
+  are merged first, because comparing each with every value took seconds for a few thousand. *If wrong:* everything about
+  this is in `kept.rs`.
+- What an element of an array, a moved or a converted pointer leads to isn't followed for E0316, so an address can be
+  kept there without an error: `let &x = [&1].as_ptr();`. Why: the source doesn't say which element is read, and guessing
+  rejected correct programs such as `let &x = [&a, &1].as_ptr();`. `[&1][0]` wasn't followed either. *If wrong:* one
+  `match` in `check_taken`.
 - An operation with a wrong side has no result, so nothing more is said about it, except that a comparison is always a
   `bool`. Why: `let d: isize = p - 1.5;` gave two errors for one mistake. *If wrong:* some mistakes are only found after
   another one is repaired.

@@ -1,6 +1,6 @@
 //! Checks the rules that the result of type checking follows, to catch mistakes in the compiler itself.
 
-use crust_hir::{Body, ExprId, ExprKind, Program};
+use crust_hir::{Body, ExprId, ExprKind, PatternKind, Program};
 use crust_source::Id;
 
 use crate::check::{BodyTypes, Typed};
@@ -83,6 +83,21 @@ fn verify_body(value_types: &ValueTypes, body: &Body, types: &BodyTypes) -> Resu
         let more = [types.array_pointers.get(&id).copied(), types.for_values.get(&id).copied(), address];
         if !more.into_iter().flatten().all(|ty| value_types.contains(ty)) || !is_known(types.exprs[id]) {
             return Err(format!("expression {} has no type, but there is no error", id.index()));
+        }
+        let patterns = match &expr.kind {
+            ExprKind::Match { arms, .. } => Some(arms.len()),
+            ExprKind::Let { pattern, .. } | ExprKind::For { pattern, .. }
+                if !matches!(pattern.kind, PatternKind::Bind(_)) =>
+            {
+                Some(1)
+            }
+            _ => None,
+        };
+        if types.patterns.get(&id).map(Vec::len) != patterns {
+            return Err(format!(
+                "the patterns of expression {} are wrong, but there is no error",
+                id.index()
+            ));
         }
         if let ExprKind::Call { callee, .. } = expr.kind
             && !is_function(callee)

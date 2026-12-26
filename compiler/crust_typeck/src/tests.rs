@@ -6,7 +6,7 @@ use crust_source::{Id, IdVec, Interner, SourceMap, Symbol};
 use crust_syntax::{lex, parse};
 
 use crate::check::BodyTypes;
-use crate::types::{Type, TypeId, TypeStore};
+use crate::types::{MAX_TYPE_DEPTH, Type, TypeId, TypeStore};
 use crate::{Typed, check};
 
 mod constants;
@@ -512,9 +512,13 @@ fn addresses_that_a_pattern_keeps() {
         ("let (x, _) = match c { true => { &t } _ => { &(1, 2) } };", vec![E0316]),
         ("let &(x, _) = &(&1, 2) as *const (*const i32, i32);", vec![E0316]),
         ("let (x, _) = &(1, 2) as *const (u32, u32);", vec![E0316]),
-        ("let &(_, x) = [(1, &2)].as_ptr();", vec![E0316]),
-        ("let &(1, x) | &(_, x) = [(1, &a), (2, &1)].as_ptr();", vec![E0316]),
-        ("let &(_, x) = [(1, &2); 3].get_unchecked(0);", vec![E0316]),
+        // What a pointer leads to that was moved, converted or made by a method isn't looked at.
+        ("let &x = &&1 + 0;", vec![]),
+        ("let &x = &&1 as *const *const u8;", vec![]),
+        ("let &(1, x) | &(_, x) = [(1, &a), (2, &1)].as_ptr();", vec![]),
+        ("let &(_, x) = [(1, &1), (2, &a)].as_ptr() + 1;", vec![]),
+        ("let (x, _) = &(1, 2) + 0;", vec![E0316]),
+        ("let (_, x) = [(1, 2); 3].get_unchecked(0);", vec![E0316]),
         ("let (x, _) = [(1, 2)].as_ptr();", vec![E0316]),
         ("let (V::A(x) | V::B(_, x)) = V::B(&a, &1);", vec![E0316]),
         ("let S { p: x } = &S { p: 1 };", vec![E0316]),
@@ -554,6 +558,13 @@ fn patterns_for_values_that_never_arrive() {
         ("for 1 in [return] { }", vec![E0313]),
         ("match (return) { }", vec![]),
         ("match (return) { x if c => { } }", vec![]),
+        ("match (return) { x if c => { let y: () = x; } }", vec![E0313]),
+        ("match (return) { () if c => { } }", vec![E0313]),
+        ("match (return) { () => { } () => { } }", vec![W0001]),
+        ("match (return) { (x, _) => { } }", vec![]),
+        ("match (return) { (x, _) if c => { } _ => { } }", vec![]),
+        ("let y = return; match y { x if c => { } }", vec![]),
+        ("let y = return; match y { () if c => { } }", vec![E0313]),
         ("match (return) { _ => { } _ => { } }", vec![]),
         ("match (return) { 1 => { } 1 => { } _ => { } }", vec![W0001]),
         ("if let 1 = (return) { }", vec![]),
@@ -929,7 +940,7 @@ fn addresses_of_temporary_values() {
         ("struct S { x: i32 } fn f() { let S { x } = &S { x: 1 }; }", vec![E0316]),
         ("struct S { x: *const i32, n: i32 } fn f() { let S { n, .. } = S { x: &1, n: 1 }; }", vec![]),
         ("struct S { x: *const i32, n: i32 } fn f() { let S { n, x } = S { x: &1, n: 1 }; }", vec![E0316]),
-        ("fn f() { let &p = { &&1 }; let &q = &&1 as *const *const i32; let &r = &&1 + 0; }", vec![E0316; 3]),
+        ("fn f() { let &p = { &&1 }; let &q = &&1 as *const *const i32; }", vec![E0316, E0316]),
         ("fn f(c: bool) { let &p = if c { &&1 } else { &&2 }; }", vec![E0316; 2]),
         ("fn f(c: bool) { let &p = match c { true => &&1, false => &&2 }; }", vec![E0316; 2]),
         ("struct S { p: *const i32 } fn f() { let &S { p } = { &S { p: &1 } }; }", vec![E0316]),
@@ -1924,14 +1935,27 @@ fn arms_that_test_different_parts_stay_fast() {
     assert!(time.as_millis() < 1000, "took {time:?}");
 }
 
-/// Every alternative may fit every element, and each says where the variable gets its value.
+/// The type of the matched value is one level deeper than that of every expression and variable.
+#[test]
+fn a_pattern_with_a_type_that_is_too_deep() {
+    let found: Vec<_> = (MAX_TYPE_DEPTH - 3..=MAX_TYPE_DEPTH)
+        .map(|depth| {
+            let ty = "*".repeat(depth as usize) + "i32";
+            codes(&format!("fn f(a: {ty}) {{ match (return) {{ (x,) => {{ let mut y = a; y = x; }} }} }}"))
+        })
+        .collect();
+    assert_eq!(found, [vec![], vec![], vec![E0105], vec![E0105]]);
+}
+
+/// Every alternative may fit every value, and each says where the variable gets its value.
 #[test]
 fn addresses_that_many_alternatives_keep_stay_fast() {
     let count = 2000;
-    let patterns: String = (0..count).map(|n| format!("&({n}, x) | ")).collect();
-    let values = |last: &str| (0..count).map(|n| format!("({n}, &a), ")).collect::<String>() + last;
-    let source =
-        |last| format!("fn f() {{ let a = 1; let ({patterns} &(_, x)) = [{}].as_ptr(); }}", values(last));
+    let patterns: String = (0..count).map(|n| format!("({n}, x) | ")).collect();
+    let source = |last: &str| {
+        let arms: String = (0..count).map(|n| format!("{n} => ({n}, &a), ")).collect();
+        format!("fn f(n: i32) {{ let a = 1; let ({patterns} (_, x)) = match n {{ {arms} _ => {last} }}; }}")
+    };
     for (source, want) in [(source("(0, &a)"), &[][..]), (source("(0, &1)"), &[E0316])] {
         let time = (0..3).map(|_| time_to_check(&source, want)).min().unwrap();
         assert!(time.as_millis() < 1000, "took {time:?}");

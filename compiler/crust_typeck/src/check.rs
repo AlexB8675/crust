@@ -470,7 +470,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The final type of the expression or variable at `at`. Reports the first one that is too deep.
-    fn finish(&mut self, ty: TypeId, at: Span) -> Option<TypeId> {
+    pub fn finish(&mut self, ty: TypeId, at: Span) -> Option<TypeId> {
         let ty = self.infer.finish(ty);
         if self.infer.too_deep && !self.has_deep_type {
             self.type_too_deep(at);

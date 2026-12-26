@@ -188,7 +188,8 @@ allowed, and whether a number fits. They are collected during the walk and check
   through the last expression of a block, the branches of an `if` or a `match`, conversions, and `+` and `-`. Each use of
   a constant is such a value. A `let` with a pattern only keeps what its variables get, so `let &x = &1;` is fine, and
   `let (x, _) = &(1, 2);` isn't. This is looked at once the types are known, because they decide which variables get an
-  address.
+  address. Only what the source shows right there is followed: `let &x = &&1;` keeps an address, but what a variable,
+  a call, an element of an array, or a pointer that was moved or converted leads to isn't known.
   Only the expression itself is looked at. In `for x in &[1, 2] { p = x; }`, the address was in a variable before, so
   nothing finds out that `p` leads nowhere after the loop. Using it is undefined, like any other pointer to memory that
   is gone.

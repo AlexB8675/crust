@@ -477,17 +477,17 @@ impl<'a> Checker<'a> {
     pub fn finish_patterns(&mut self) {
         let body = self.body;
         for (id, ty) in std::mem::take(&mut self.matches) {
-            let (value, patterns, guards): (_, Vec<_>, Vec<_>) = match &body.exprs[id].kind {
-                ExprKind::Match { value, arms, .. } => (
-                    Some(*value),
+            let (patterns, guards): (Vec<_>, Vec<_>) = match &body.exprs[id].kind {
+                ExprKind::Match { arms, .. } => (
                     arms.iter().map(|arm| &arm.pattern).collect(),
                     arms.iter().map(|arm| arm.guard.is_some()).collect(),
                 ),
-                ExprKind::Let { pattern, init, .. } => (*init, vec![pattern], vec![false]),
-                ExprKind::For { pattern, .. } => (None, vec![pattern], vec![false]),
+                ExprKind::Let { pattern, .. } | ExprKind::For { pattern, .. } => (vec![pattern], vec![false]),
                 _ => unreachable!("only these have patterns"),
             };
-            let ty = self.infer.finish(ty).unwrap_or(TypeId::ERROR);
+            // The value never arrives, and the patterns don't say which type it would have. So there is nothing to cover.
+            let is_any_type = matches!(self.infer.look(ty), Look::Open(Kind::Diverging));
+            let ty = self.finish(ty, body.exprs[id].span).unwrap_or(TypeId::ERROR);
             if ty == TypeId::ERROR {
                 continue;
             }
@@ -501,10 +501,8 @@ impl<'a> Checker<'a> {
                 }
             }
             let coverage = Coverage::check(&self.infer.types, self.names, ty, &patterns, &guards);
-            let never_arrives = value.is_some_and(|value| self.type_of(value) == TypeId::NEVER);
             match &body.exprs[id].kind {
-                // If no pattern says which type such a value would have, there is nothing to cover.
-                _ if never_arrives && ty == TypeId::UNIT => {}
+                _ if is_any_type => {}
                 ExprKind::Match { source: hir::MatchSource::IfLet, .. } => {}
                 ExprKind::Match { .. } => {
                     self.report_missing(id, &coverage);
