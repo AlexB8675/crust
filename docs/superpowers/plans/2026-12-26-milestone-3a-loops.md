@@ -39,7 +39,7 @@ for (name, age) in people { ... }                               // people: [(str
 
 | Choice | Rule | Why |
 |---|---|---|
-| Value of a `loop` | The type of its `break`s, and never finishes if none can be reached | As in Rust |
+| Value of a `loop` | The type of its `break`s. It never finishes if none of them has a value that arrives | As in Rust |
 | `break` with a value in `while` or `for` | E0324 | They can end without a `break` |
 | Labels | `'name:` before `loop`, `while` or `for`. The innermost loop with the name counts. An unknown one is E0213, a name that no variable could have is E0001. Not before blocks | As in Rust. Labels for blocks can come when somebody misses them |
 | What is a label and what a character | `'name` is a label if `:` follows, or right after `break` or `continue`, unless a `'` follows the name | Forgotten quotes nearly always keep the errors that they have today. In `break 'a - 1`, E0213 says that a character needs a second quote |

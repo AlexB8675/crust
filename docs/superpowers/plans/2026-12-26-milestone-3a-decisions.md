@@ -52,3 +52,24 @@ ones ran without a change.
   the variant matters. *If wrong:* one function.
 - `<` on such an enum stays an error that suggests `as i32`, and a number never becomes an enum. Why: the order of the
   variants is seldom meant, and not every number has a variant. *If wrong:* a line in the table of operators.
+
+## Random loops
+
+- The test compares random loops with the same loops in Rust, instead of running them itself as the plan says. Why: Rust
+  is what the rules come from, and a second reading of the rules by the same author would repeat a mistake. *If wrong:*
+  the generator can stay, with another judge.
+- A second test compares which functions are rejected. Why: the first one found hardly any mistake in the types of loops,
+  since those that it can run have to be right. *If wrong:* it takes three seconds.
+- Every expression is checked as if it was reached, as in Rust. Why: the tests found that `return; if c { } else { 5 }`
+  and `let x: bool = { let y = loop { continue; break 6u8; }; y };` were accepted, because what came before an expression
+  changed its type. The repair after Gemini's attack was a special case of this rule for loops, and is gone. *If wrong:*
+  one line in `expr`.
+- Two differences to Rust stay. If a condition is a constant, only the branch that runs counts for whether a variable has
+  a value. And a variable whose value never arrives is a `()`, where Rust has the type `!`. Why: the first accepts more
+  programs that are right, and the second only matters in code that nothing reaches. *If wrong:* the generator avoids
+  both, so they can change on their own.
+- `break || c` is `(break) || c`. Rust reads a closure there, and so will Crust once it has closures. Nobody writes this
+  except a generator. *If wrong:* an error for it now.
+- The scanner's signs stay characters, although the plan wanted an enum for them. Why: `takes(')')` can't get clearer,
+  and each sign would be written down twice. The parser compares `Binary::Power` instead. *If wrong:* a small change to a
+  test program.
