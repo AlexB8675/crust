@@ -282,7 +282,7 @@ Each one is finished, reviewed and measured before the next one starts. **[decid
 
 1. **Merging,** which repaired something that was slow. It is built.
 2. **A report of slow loops:** tried after merging, and left out. See below.
-3. **`for`, `zip` and slices,** with milestone 3.
+3. **`for`, `zip` and slices,** with milestone 3: `for` over ranges, slices and arrays in 3a, `zip` in 3c.
 4. **`Box`, `Buffer`, `List` and `extend`, and the pass with entry 12,** with milestone 4.
 5. **A larger program,** about 1,000 lines with lists and structs that hold them, measured as written and with values
    kept by hand. It shows whether more is worth it: the rule about types, inlining on the MIR, or following pointers.

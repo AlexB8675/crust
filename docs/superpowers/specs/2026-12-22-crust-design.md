@@ -188,8 +188,12 @@ match self {                               // `self` is a pointer, so names bind
 
 Details **[proposed]**:
 
-- `for` works on any type that implements `IntoIterator`. `List<T>`, `*List<T>` and
+- `for` works on ranges of integers, slices, arrays and pointers to arrays without a trait, which is also fast in debug
+  builds. An array gives copies, and is only copied as a whole if the loop could change it.
+- `for` also works on any type that implements `IntoIterator`. `List<T>`, `*List<T>` and
   `*const List<T>` each have their own implementation, as in Rust.
+- `loop` has the value of its `break`. Loops can have labels, such as `'rows:`.
+- What follows `in` is calculated once. Temporary values in it stay until the loop ends.
 - Leaving a loop early frees the elements that a moved list or a `drain` had not reached.
 - `drain` takes over the list's memory and leaves the list empty, so pushing to the list inside
   the loop is safe. Afterwards it gives the memory back, unless the list has allocated its own.
@@ -710,8 +714,12 @@ works end to end. **[proposed]**
 2. **Data:** structs, enums, `match`, pointers, arrays, slices, `str`, modules, `panic!`, the
    aliasing rule, and debug information for Visual Studio. After it, and before generics, comes the
    merging of equal copies (4.5). **[decided]**
-3. **Abstraction:** generics, traits, operators, iterators, `for`, `Option` and `Result`.
-4. **Ownership:** moves, destructors, `take` and `replace`, `?`, `Box`, `List`, `String`, and the pass that uses
+3. **Abstraction,** in three parts. **[order decided]**
+   - 3a: `loop`, labels, `break` with a value, and `for` over ranges, slices and arrays, which the compiler builds
+     without iterators.
+   - 3b: generics, `Option` and `Result`.
+   - 3c: traits, operators, iterators, `for` over everything else, `zip`, and `?`, which only needs traits.
+4. **Ownership:** moves, destructors, `take` and `replace`, `Box`, `List`, `String`, and the pass that uses
    ownership to make loops fast (4.5).
 5. **Macros and attributes:** expansion, derives, formatted printing.
 6. **Closures and `dyn`.**
