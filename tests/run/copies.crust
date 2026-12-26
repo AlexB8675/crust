@@ -1,0 +1,183 @@
+// stdout: 99387 4188 41419999 5336 502167 1008 4386 4388
+// The compiler merges variables that are copies of each other. Each loop here has some that are, and others that are the
+// same nearly all the time, and must not be merged.
+
+extern "C" {
+    // With `by` 0, this is a number that LLVM can't know.
+    fn _rotl(n: u32, by: i32) -> u32;
+    fn putchar(c: i32) -> i32;
+}
+
+fn unknown(n: i32) -> i32 { _rotl(n as u32, 0) as i32 }
+
+fn print(n: i32) {
+    if n >= 10 { print(n / 10); }
+    putchar('0' as i32 + n % 10);
+}
+
+fn numbers() -> [i32; 6] {
+    [unknown(3), unknown(6), unknown(2), unknown(1), unknown(9), unknown(7)]
+}
+
+// `kept` and `*best` are copies. `a` and `b` differ until the first number above 4.
+fn largest(items: *[i32], best: *i32, a: i32, b: i32) -> i32 {
+    let (mut a, mut b, mut kept) = (a, b, *best);
+    let (mut sum, mut i) = (0, 0);
+    while i < items.len() {
+        let x = items[i];
+        if x > kept { kept = x; *best = x; }
+        if x > 4 { a = x; b = x; }
+        sum += a * 10 + b;
+        i += 1;
+    }
+    sum + kept * 1000
+}
+
+fn different_at_the_start(items: *[i32]) -> i32 {
+    let mut best = unknown(2);
+    largest(items, &best, 1, 3) + best * 10000
+}
+
+// `c` and `d` are copies. `a` and `b` differ after a `continue`.
+fn different_after_continue(items: *[i32]) -> i32 {
+    let (mut a, mut b, mut c, mut d) = (5, 5, 5, 5);
+    let (mut sum, mut i) = (0, 0);
+    while i < items.len() {
+        let x = items[i];
+        i += 1;
+        if x == 2 { a = 11; c = x; d = x; continue; }
+        if x > 5 { a = x; b = x; c = x; d = x; }
+        sum += a * 100 + b * 10 + c + d;
+    }
+    sum
+}
+
+// `c` and `d` start as equal, so it makes no difference that they are swapped. For `a` and `b`, it does.
+fn swapped_in_each_round(items: *[i32]) -> i32 {
+    let (mut a, mut b, mut c, mut d) = (1, 4, 3, 3);
+    let (mut sum, mut i) = (0, 0);
+    while i < items.len() {
+        let x = items[i];
+        if x > 7 {
+            a = x; b = x; c = x; d = x;
+        } else {
+            let (old_a, old_c) = (a, c);
+            a = b; b = old_a; c = d; d = old_c;
+        }
+        sum = sum * 10 + a + c - d;
+        i += 1;
+    }
+    sum * 100 + b * 10 + c
+}
+
+// `c` and `d` are copies in both loops. `a` and `b` differ if the inner loop ends early.
+fn different_after_an_inner_loop(items: *[i32]) -> i32 {
+    let (mut a, mut b, mut c, mut d) = (0, 0, 0, 0);
+    let (mut sum, mut i) = (0, 0);
+    while i < items.len() {
+        let mut j = 0;
+        while j < 3 {
+            let x = items[(i + j) % items.len()];
+            if x > c { c = x; d = x; }
+            if x == 2 && j == 1 { b = x; break; }
+            if x > a { a = x; b = x; }
+            j += 1;
+        }
+        sum += a * 100 + b * 10 + c + d;
+        i += 1;
+    }
+    sum
+}
+
+// `c` and `d` are copies. `a` and `b` get the same two values, but on different ways.
+fn different_ways(start: i32, rounds: i32) -> i32 {
+    let (mut a, mut b, mut c, mut d) = (1, 1, 1, 1);
+    let (mut state, mut sum, mut round) = (start, 0, 0);
+    while round < rounds {
+        let (x, y) = (round + 2, round + 5);
+        match state {
+            0 | 1 => { a = x; b = x; c = x; d = x; state = 2; }
+            2 => { a = x; b = y; c = y; d = y; state = 3; }
+            3 => { a = y; b = x; c = x; d = x; state = 0; }
+            _ => { break; }
+        }
+        sum = sum * 10 + a - b + c + d;
+        round += 1;
+    }
+    sum
+}
+
+// This call is inlined later than others. After that, the variables of the caller are copies of `*best` and `*other`.
+fn grow(restrict items: *[i32], restrict best: *i32, restrict other: *i32) {
+    let mut i = 0;
+    while i < items.len() {
+        let x = (items[i] & 1023) + 1;
+        items[i] = x;
+        if x > *best { *best = x; *other = x; }
+        if x == 8 { *other = 0; }
+        i += 1;
+    }
+}
+
+fn different_for_one_number() -> i32 {
+    let mut items = numbers();
+    let (mut best, mut other) = (0, 0);
+    grow(&items, &best, &other);
+    best * 100 + other + items[5]
+}
+
+// The two `now` are copies, and so are the two `before`. But `before` is one round behind.
+fn one_round_behind(items: *[i32]) -> i32 {
+    let (mut now, mut same_now, mut before, mut same_before) = (2, 2, 2, 2);
+    let (mut sum, mut i) = (0, 0);
+    while i < items.len() {
+        let x = items[i];
+        before = now;
+        same_before = same_now;
+        if x > now { now = x; same_now = x; }
+        sum += now * 100 + same_now * 10 + before * 2 + same_before;
+        i += 1;
+    }
+    sum
+}
+
+enum Found { None, Some(i32) }
+
+impl Found {
+    fn number(self) -> i32 { match self { Found::Some(x) => x, Found::None => 0 } }
+}
+
+// `c` and `d` are copies. `a` and `b` are always the same variant, but the number in it differs after a 1. At the start,
+// there is no number at all.
+fn different_inside(items: *[i32]) -> i32 {
+    let (mut a, mut b, mut c, mut d) = (Found::None, Found::None, Found::None, Found::None);
+    let (mut sum, mut i) = (0, 0);
+    while i < items.len() {
+        let x = items[i];
+        if i == 0 {
+            a = Found::Some(x); b = Found::Some(x); c = Found::Some(x); d = Found::Some(x);
+        } else {
+            let old = a.number();
+            if x > c.number() { c = Found::Some(x); d = Found::Some(x); }
+            if x == 1 { b = Found::Some(8); } else if x > old { a = Found::Some(x); b = Found::Some(x); }
+        }
+        sum += a.number() * 100 + b.number() * 10 + c.number() + d.number();
+        i += 1;
+    }
+    sum
+}
+
+fn main() {
+    let mut items = numbers();
+    let results = [
+        different_at_the_start(&items), different_after_continue(&items), swapped_in_each_round(&items),
+        different_after_an_inner_loop(&items), different_ways(unknown(0), unknown(6)), different_for_one_number(),
+        one_round_behind(&items), different_inside(&items),
+    ];
+    let mut i = 0;
+    while i < results.len() {
+        if i > 0 { putchar(' ' as i32); }
+        print(results[i]);
+        i += 1;
+    }
+}

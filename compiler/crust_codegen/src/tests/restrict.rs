@@ -163,14 +163,6 @@ fn what_restrict_gives_survives_inlining() {
     }
 }
 
-/// The IR of a program before LLVM optimizes it.
-fn before_llvm(compiled: &Compiled, options: &Options) -> String {
-    let session = Session::new(options).unwrap();
-    write_program(&session, &compiled.input(), options);
-    session.verify().unwrap();
-    session.ir()
-}
-
 /// Whether each call of `g` in the function `f` waits for the first round.
 fn waiting(params: &str, body: &str, profile: Profile) -> Vec<bool> {
     let source = format!(

@@ -9,7 +9,7 @@ use crust_typeck::{Layout, Layouts, Scalar, Signature, ValueKind};
 
 use crate::Input;
 use crate::function::FunctionGenerator;
-use crate::llvm::{self, AttributePlace, Session, Value};
+use crate::llvm::{self, AttributePlace, Session, Value, Wait};
 use crate::memory::{Loaded, scalar_type};
 use crate::restrict::Restrict;
 
@@ -189,8 +189,8 @@ impl FunctionGenerator<'_, '_> {
             }
         }
         let value = self.session.call(self.module.function(callee), &values);
-        if self.module.restrict.has_to_wait(self.id, callee, args, self.origins.as_ref()) {
-            self.session.hold_back(value);
+        if let Some(wait) = self.wait(callee, args, result) {
+            self.session.hold_back(value, wait);
         }
         for copy in copies {
             self.session.end_lifetime(copy);
@@ -203,6 +203,15 @@ impl FunctionGenerator<'_, '_> {
                 self.store(target, Loaded::Two(first, second));
             }
         }
+    }
+
+    /// How long LLVM must not inline a call, if it should wait at all. This is only about speed.
+    fn wait(&self, callee: FnId, args: &[Operand], result: ValueKind) -> Option<Wait> {
+        let restrict = self.module.restrict;
+        if restrict.has_to_wait(self.id, callee, args, self.origins.as_ref()) {
+            return Some(Wait::FirstRound);
+        }
+        (restrict.has_inlining && result == ValueKind::Memory).then_some(Wait::FirstStep)
     }
 
     fn copy_argument(&self, from: Value, layout: &Layout) -> Value {

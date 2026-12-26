@@ -54,6 +54,19 @@ const LLVM_OPTIONS: [&CStr; 4] = [
 /// The attribute of a call that isn't inlined.
 const NO_INLINING: &str = "noinline";
 
+/// Also set for [`Wait::FirstStep`]. LLVM doesn't know it, but copies it with the call.
+const FIRST_STEP: &str = "crust-first-step";
+
+/// How long LLVM must not inline a call. Inlining makes it forget which pointers are the only way to their memory. See
+/// [`Session::optimize`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Wait {
+    /// Until the first copies are merged, because the call writes its result to memory that nothing else uses.
+    FirstStep,
+    /// Until the end of the first round, because the function has `restrict` parameters.
+    FirstRound,
+}
+
 const NO_NAME: *const c_char = c"".as_ptr();
 
 #[derive(Clone, Copy)]
@@ -708,18 +721,24 @@ impl Session {
         unsafe { list(LLVMGetFirstFunction(self.module), |function| LLVMGetNextFunction(function)) }
     }
 
-    /// Keeps LLVM from inlining a call in the first round of [`Self::optimize`].
-    pub fn hold_back(&self, call: Value) {
-        // SAFETY: the call and the attribute belong to this session, and the kind is one that LLVM knows.
+    /// Keeps LLVM from inlining a call before [`Self::optimize`] releases it.
+    pub fn hold_back(&self, call: Value, wait: Wait) {
+        let (name, length) = (FIRST_STEP.as_ptr().cast(), FIRST_STEP.len() as u32);
+        // SAFETY: the call and the attributes belong to this session, and the kind is one that LLVM knows.
         unsafe {
             let attribute = LLVMCreateEnumAttribute(self.context, attribute_kind(NO_INLINING), 0);
             LLVMAddCallSiteAttribute(call.0, LLVMAttributeFunctionIndex, attribute);
+            if wait == Wait::FirstStep {
+                let attribute = LLVMCreateStringAttribute(self.context, name, length, NO_NAME, 0);
+                LLVMAddCallSiteAttribute(call.0, LLVMAttributeFunctionIndex, attribute);
+            }
         }
     }
 
-    /// The calls that [`Self::hold_back`] was used for, and copies of them.
-    fn held_back(&self) -> Vec<LLVMValueRef> {
+    /// The calls that still wait for this, and copies of them.
+    fn held_back(&self, wait: Wait) -> Vec<LLVMValueRef> {
         let (place, kind) = (LLVMAttributeFunctionIndex, attribute_kind(NO_INLINING));
+        let (name, length) = (FIRST_STEP.as_ptr().cast(), FIRST_STEP.len() as u32);
         // SAFETY: nothing changes while the list is made. Only calls are asked for attributes.
         unsafe {
             let blocks = self.functions().flat_map(|function| blocks_of(function));
@@ -727,8 +746,23 @@ impl Session {
             let is_held_back = |instruction: &LLVMValueRef| {
                 !LLVMIsACallInst(*instruction).is_null()
                     && !LLVMGetCallSiteEnumAttribute(*instruction, place, kind).is_null()
+                    && LLVMGetCallSiteStringAttribute(*instruction, place, name, length).is_null()
+                        == (wait == Wait::FirstRound)
             };
             instructions.filter(is_held_back).collect()
+        }
+    }
+
+    /// Lets LLVM inline the calls that waited for this.
+    fn release(&self, wait: Wait) {
+        let (place, kind) = (LLVMAttributeFunctionIndex, attribute_kind(NO_INLINING));
+        let (name, length) = (FIRST_STEP.as_ptr().cast(), FIRST_STEP.len() as u32);
+        for call in self.held_back(wait) {
+            // SAFETY: the calls belong to this session. LLVM ignores an attribute that isn't there.
+            unsafe {
+                LLVMRemoveCallSiteEnumAttribute(call, place, kind);
+                LLVMRemoveCallSiteStringAttribute(call, place, name, length);
+            }
         }
     }
 
@@ -809,7 +843,6 @@ impl Session {
 
     /// Replaces phis that always have the same value by one of them, and returns how many are gone. LLVM only does so if
     /// no loop is involved.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the next commit uses it"))]
     pub fn merge_copies(&self) -> usize {
         // SAFETY: the functions belong to this session, and none is added or removed.
         self.functions().map(|function| unsafe { merge_copies_in(function) }).sum()
@@ -819,19 +852,25 @@ impl Session {
         if !profile.is_optimized() {
             return self.run(c"default<O0>");
         }
-        if !self.held_back().is_empty() {
+        self.inline_and_merge()?;
+        self.release(Wait::FirstStep);
+        if !self.held_back(Wait::FirstRound).is_empty() {
             // The first one is made to come before another one. It leaves out all vectorization, but what it makes out of
             // code without loops can't be found again once that is inlined.
             self.run(c"thinlto-pre-link<O3>,function(slp-vectorizer)")?;
-            for call in self.held_back() {
-                // SAFETY: the call belongs to this session, and has this attribute.
-                unsafe {
-                    let kind = attribute_kind(NO_INLINING);
-                    LLVMRemoveCallSiteEnumAttribute(call, LLVMAttributeFunctionIndex, kind);
-                }
-            }
+            self.release(Wait::FirstRound);
+            self.inline_and_merge()?;
         }
         self.run(c"default<O3>")
+    }
+
+    /// Inlines functions before anything else happens to them, and returns how many copies were merged after that.
+    ///
+    /// Otherwise, LLVM keeps the same value twice: once in the function, which has it in a register while a loop runs, and
+    /// once in the caller, whose variable gets a register of its own after inlining.
+    pub fn inline_and_merge(&self) -> Result<usize, CodegenError> {
+        self.run(c"cgscc(inline,function(sroa,early-cse))")?;
+        Ok(self.merge_copies())
     }
 
     fn run(&self, passes: &CStr) -> Result<(), CodegenError> {

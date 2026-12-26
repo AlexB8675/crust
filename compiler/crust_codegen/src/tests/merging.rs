@@ -1,6 +1,6 @@
 //! Merging copies of a value in LLVM's code.
 
-use crate::llvm::Session;
+use super::*;
 
 /// Merges, and returns how many phis are gone and what is left.
 fn merge(ir: &str) -> (usize, String) {
@@ -265,4 +265,137 @@ lost:
 }",
     );
     assert_eq!(count, 1, "{ir}");
+}
+
+/// An `alloca` is a variable in memory. A caller that keeps one in a register has a second copy of what the called
+/// function keeps in one.
+#[test]
+fn loops_with_two_copies_vectorize() {
+    let start = "extern \"C\" { fn buffer() -> *Buffer; } struct Buffer { items: *[i32], used: usize }";
+    // Inlining first is enough here.
+    let largest = "fn change(b: *const Buffer, best: *i32) {
+        let mut i = 0;
+        while i < b.used { if b.items[i] > *best { *best = b.items[i]; } i += 1; }
+    }";
+    // This call waits for the end of the first round, so the second merging has to find the copies.
+    let grow = "fn change(restrict b: *Buffer, restrict best: *i32) {
+        let mut i = 0;
+        while i < b.used {
+            let x = (b.items[i] & 1023) + 1;
+            b.items[i] = x;
+            if x > *best { *best = x; }
+            i += 1;
+        }
+    }";
+    // The program itself has a copy.
+    let count = "fn change(b: *const Buffer, found: *i32) {
+        let (items, used) = (b.items, b.used);
+        let mut kept = *found;
+        let mut i = 0;
+        while i < used { if items[i] > 7 { kept += 1; *found = kept; } i += 1; }
+    }";
+    // The other two have a check in each round of a dev build.
+    for (function, profile) in [(largest, Dev), (largest, Release), (grow, Release), (count, Release)] {
+        let main = "fn main() -> i32 { let mut value = 0; change(buffer(), &value); value }";
+        let text = ir(&format!("{start} {function} {main}"), profile);
+        assert!(text.contains("<8 x i32>"), "{function}, {profile:?}: {text}");
+    }
+}
+
+/// The memory for a large result is `noalias` only until the call is inlined. Before that, LLVM has to find out that
+/// nothing else changes in the loops of `times`.
+#[test]
+fn large_results_are_inlined_later() {
+    let text = ir(
+        "struct Matrix { m: [f64; 16] }
+        fn times(a: *const Matrix, b: *const Matrix) -> Matrix {
+            let mut out = Matrix { m: [0.0; 16] };
+            let mut r = 0;
+            while r < 4 {
+                let mut c = 0;
+                while c < 4 {
+                    let mut k = 0;
+                    while k < 4 { out.m[r * 4 + c] += a.m[r * 4 + k] * b.m[k * 4 + c]; k += 1; }
+                    c += 1;
+                }
+                r += 1;
+            }
+            out
+        }
+        extern \"C\" { fn matrices() -> *Matrix; }
+        fn main() {
+            let m = matrices();
+            let mut i = 0;
+            while i < 1000 { m[2] = times(&m[0], &m[1]); m[0].m[i & 15] = m[2].m[3]; i += 1; }
+        }",
+        Release,
+    );
+    let main = function(&text, "main");
+    let is_read = |line: &&str| line.contains(" = load ") && line.contains("double");
+    let reads = main.lines().filter(is_read).count();
+    assert!((1..=20).contains(&reads), "{reads} reads in {text}");
+}
+
+/// A call with both reasons to wait has to wait for the later step.
+#[test]
+fn restrict_with_a_large_result() {
+    let text = ir(
+        "struct Four { v: [i32; 4] }
+        struct Large { v: [i32; 64] }
+        fn added(restrict a: *Four, restrict b: *const Four) -> Large {
+            a.v[0] += b.v[0]; a.v[1] += b.v[1]; a.v[2] += b.v[2]; a.v[3] += b.v[3];
+            Large { v: [0; 64] }
+        }
+        extern \"C\" { fn four() -> *Four; fn take(l: *Large); }
+        fn main() { let mut l = added(four(), four()); take(&l); }",
+        Release,
+    );
+    assert!(function(&text, "main").contains("add <4 x i32>"), "{text}");
+}
+
+/// Both functions call themselves, so LLVM can't inline them completely, and both are copied into `main`.
+#[test]
+fn no_call_stays_marked() {
+    let source = "struct Large { v: [i32; 64] }
+        fn large(n: i32) -> Large {
+            if n == 0 { return Large { v: [1; 64] }; }
+            let mut l = large(n / 2);
+            l.v[(n & 63) as usize] += large(n / 3).v[2];
+            l
+        }
+        fn added(restrict p: *i32, n: i32) -> i32 {
+            if n == 0 { return *p; }
+            *p += added(number(), n / 2);
+            added(number(), n / 3) + *p
+        }
+        fn both(n: i32) -> i32 { large(n).v[3] + added(number(), n) }
+        extern \"C\" { fn number() -> *i32; }
+        fn main() -> i32 { both(*number()) + both(*number()) }";
+    let marks = |text: &str| {
+        let has =
+            |mark: &str| text.lines().any(|line| line.starts_with("attributes ") && line.ends_with(mark));
+        [has("= { noinline \"crust-first-step\" }"), has("= { noinline }")]
+    };
+    let before = |profile| before_llvm(&compile(source, profile), &options(profile));
+    assert_eq!(marks(&before(Debug)), [false, false]);
+    for profile in [Dev, Release] {
+        assert_eq!(marks(&before(profile)), [true, true]);
+        let text = ir(source, profile);
+        assert_contains(&text, &["call fastcc void @crust.large(", "call fastcc i32 @crust.added("]);
+        // The function that ends a program with a message is never inlined.
+        let is_mark = |line: &str| line.contains("noinline") && !line.contains("cold noinline noreturn");
+        assert!(!text.contains("crust-first-step") && !text.lines().any(is_mark), "{text}");
+    }
+}
+
+/// `tests/run/copies.crust` shows that only copies are merged. This needs some that are.
+#[test]
+fn the_program_with_copies_has_some() {
+    let source = include_str!("../../../../tests/run/copies.crust");
+    for profile in [Dev, Release] {
+        let session = Session::new(&options(profile)).unwrap();
+        write_program(&session, &compile(source, profile).input(), &options(profile));
+        let count = session.inline_and_merge().unwrap();
+        assert!(count >= 10, "{count} copies, {profile:?}");
+    }
 }

@@ -65,6 +65,14 @@ fn ir(source: &str, profile: Profile) -> String {
     emit_ir(&compile(source, profile).input(), &options(profile)).unwrap()
 }
 
+/// The IR of a program before LLVM optimizes it.
+fn before_llvm(compiled: &Compiled, options: &Options) -> String {
+    let session = Session::new(options).unwrap();
+    write_program(&session, &compiled.input(), options);
+    session.verify().unwrap();
+    session.ir()
+}
+
 fn assert_contains(text: &str, parts: &[&str]) {
     for part in parts {
         assert!(text.contains(part), "`{part}` is missing in:\n{text}");
@@ -103,16 +111,19 @@ fn float_to_int_clamps() {
 
 #[test]
 fn output_is_repeatable() {
-    let object = |name: &str| {
+    let object = |name: &str, source: &str, profile: Profile| {
         let path = std::env::temp_dir().join(format!("crust-{}-{name}.obj", std::process::id()));
-        emit_object(&compile(SUM, Debug).input(), &options(Debug), &path).unwrap();
+        emit_object(&compile(source, profile).input(), &options(profile), &path).unwrap();
         let bytes = std::fs::read(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
         bytes
     };
-    let first = object("first");
-    assert!(first.len() > 100);
-    assert!(first == object("second"), "the objects differ");
+    let copies = include_str!("../../../tests/run/copies.crust");
+    for (source, profile) in [(SUM, Debug), (copies, Release)] {
+        let first = object("first", source, profile);
+        assert!(first.len() > 100);
+        assert!(first == object("second", source, profile), "the objects differ");
+    }
 }
 
 #[test]

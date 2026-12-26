@@ -13,6 +13,7 @@ uses LLVM.
 | `function.rs` | The body of one function. |
 | `calls.rs` | How functions get their arguments and return their results. |
 | `restrict.rs` | What LLVM is told about `restrict`, and which calls it inlines late. |
+| `merge.rs` | Finds copies: values in LLVM's code that are always equal. It knows nothing about LLVM. |
 | `memory.rs` | Reading and writing places, and addresses. |
 | `constants.rs` | The content of constants and global variables. |
 | `runtime.rs` | The functions `crust_rt.…`. What depends on the operating system is only here. |
@@ -146,8 +147,60 @@ sees every call, as with link-time optimization in C.
 
 | | Debug | Dev and release |
 |---|---|---|
-| Passes | `default<O0>` | `default<O3>`, with inlining and vectorization, after a first round if a call has to wait for it |
+| Passes | `default<O0>` | the four steps below |
 | Machine code | fast to generate | fast to run |
+
+In dev and release builds, `optimize` in `llvm.rs` runs these steps:
+
+1. Functions are inlined before anything else happens to them (`cgscc(inline,function(sroa,early-cse))`). Then equal
+   copies are merged, see "Two copies of one value".
+2. Calls with a result in memory have waited for this, and are released. The memory for the result is `noalias`, and LLVM
+   forgets that when it inlines a function. The function has to be optimized before, or it reads its arguments again
+   after each write.
+3. If calls wait because of `restrict`, there is a first round (`thinlto-pre-link<O3>,function(slp-vectorizer)`). Then
+   they are released too, and step 1 runs again. See "`noalias` after inlining".
+4. LLVM's usual order, with inlining and vectorization (`default<O3>`).
+
+A call that waits is marked `noinline`. If it only waits for step 1, it also gets the attribute `crust-first-step`, which
+means nothing to LLVM. So copies of the call, in functions that were inlined, are released at the right time too. If
+there are both reasons to wait, the longer time counts.
+
+### Two copies of one value
+
+```crust
+fn largest(b: *const Buffer, best: *i32) {
+    let mut i = 0;
+    while i < b.used { if b.items[i] > *best { *best = b.items[i]; } i += 1; }
+}
+```
+
+LLVM's usual order optimizes a function before inlining it. It keeps `*best` in a register while this loop runs, and also
+writes it to memory. If the function is then inlined and `best` leads to a variable of the caller, the variable gets a
+register of its own. Now there are two registers that always hold the same number. But the next number of each one is
+calculated from its last one, so they look different to LLVM, and it doesn't vectorize the loop.
+
+If functions are inlined first, there is just one register from the start. Copies can still come from the program itself,
+or from calls that are inlined later. `merge_copies` finds those. In LLVM's code, a value that changes in a loop is a phi:
+it lists where the program can come from, and the value for each way.
+
+- `merge.rs` starts by taking all phis for equal, and tells apart those with a different input until nothing changes any
+  more. What is left is equal, also if two phis depend on themselves or on each other.
+- Only phis of the same block, type and flags are compared. Any other value is equal only to itself.
+- For `n` inputs, the time grows like `n log n`, whatever the program looks like.
+- The first phi of each group replaces the others.
+
+This only finds values that are equal by the way they are calculated. So it can't merge two that are equal by chance, or
+because of something that only the programmer knows.
+
+**What gets slower.** Inlining first changes what LLVM's later steps see. Two kinds of loops lose by that:
+
+- Matrix multiplication with 60 or 64 columns that are known while compiling. The whole row is in 16 vectors, and the
+  processor has 16 registers for them. LLVM then moves one value to memory and back in each round.
+- A product of 4 x 4 matrices that a function without `restrict` writes through a pointer. LLVM unrolls its loops later
+  than before, and then misses some values that it has already read. With `restrict`, it is twice as fast, and nothing
+  gets lost.
+
+### Mistakes of LLVM with `noalias`
 
 Programs that use `noalias` run into mistakes of LLVM 23.1. Two things are switched off for that. Both also go wrong in
 C.
@@ -177,10 +230,9 @@ int main(int argc, char **argv) {
 
 So LLVM must not make these notes (`-enable-noalias-to-md-conversion=false`), and forgets `noalias` when it inlines a
 function. It has to use the promise before that. A call of a function with a `noalias` parameter therefore has to wait:
-it is marked `noinline` in a first round, `thinlto-pre-link<O3>`, which is made to come before another one. This round
-leaves out the vectorization of loops, but not that of code without loops (`slp-vectorizer`), because LLVM couldn't see
-any more that this is allowed once the function is inlined. Then the marks are removed, and `default<O3>` inlines what
-is left.
+it isn't inlined in a first round, `thinlto-pre-link<O3>`, which is made to come before another one. This round leaves
+out the vectorization of loops, but not that of code without loops (`slp-vectorizer`), because LLVM couldn't see any
+more that this is allowed once the function is inlined. After it, these calls are inlined like others.
 
 A call doesn't have to wait if the caller promises the same: each `noalias` parameter gets a pointer that comes from a
 `noalias` parameter of the caller, and no other argument comes from that one too. If no call has to wait, there is no

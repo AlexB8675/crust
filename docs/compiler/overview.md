@@ -165,7 +165,7 @@ fn main() -> i32 {
 
 ```llvm
 define noundef i32 @main() local_unnamed_addr #0 {
-crust.area.exit:
+start:
   ret i32 42
 }
 ```
@@ -193,6 +193,7 @@ cargo test --release -p crust_driver --test speed -- --ignored --nocapture
 | `compiler/crust_driver/tests/projects.rs` | These projects, and files and folders with unusual names. |
 | `compiler/crust_driver/tests/libraries.rs` | `crust.toml`, libraries and C libraries. |
 | `compiler/crust_driver/tests/threads.rs` | 200 random projects, half of them with mistakes. The number of threads must not change anything. |
+| `compiler/crust_driver/tests/copies.rs` | 2,000 random functions with many copies of the same value. Optimized builds must print the same as debug builds. |
 | `compiler/crust_driver/tests/commands.rs` | The `crust` command. |
 | `compiler/crust_driver/tests/debugging.rs` | `tests/projects/debugging` as debuggers see it. One test drives Visual Studio, and only runs with `--ignored`. |
 | `compiler/crust_driver/tests/robustness.rs` | 20,000 broken programs, 7,000 generated ones, and 1,200 projects with lost, renamed and mixed up files. None may crash the compiler. |
