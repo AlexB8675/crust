@@ -77,10 +77,14 @@ change its type: after `return;` too, `if c { } else { 5 }` is an error. What it
 value at the end may stand where one is needed, as in `{ return 1; }`.
 
 **A value that never arrives** fits every place that says which type it needs: `let x: i32 = return 1;`, an argument, a
-field, the last value of a block, the end of a range. But it can't be worked with: operators, `&`, `[]`, `.`, calls and
-`for` need a value, so there it is an error (E0305, E0309, E0311 or E0323). So no operation has to know what comes out
-of a value without a type. Rust has nearly the same rule. It also accepts `!return` and `&return`, and `n == return` if
-the type on the left can be compared with only one type.
+field, the last value of a block, a side of `&&` or `||`, an end of a range. But it can't be worked with. All other
+operators, `&`, `[]`, `.`, calls, `for` and the pattern `&x` need a value, so there it is an error (E0305, E0311, E0309,
+E0323 or E0304). So no operation has to know what comes out of a value without a type. Its patterns say which type it
+would have, and must cover all values of it like any others: `let 1 = return;` is E0313. If they don't say it, there is
+nothing to cover.
+
+Rust has nearly the same rule. It also accepts `!return` and `&return`, and comparisons with such a value on the right
+side, as in `n == return`, if the type on the left can be compared with only one type.
 
 **Overlays.** The ids of an overlay start where the shared ones end. When a function is finished, `absorb` adds
 its new types to the shared ones, in the order of the functions, and translates the ids. So the result is the
@@ -181,8 +185,10 @@ allowed, and whether a number fits. They are collected during the walk and check
   `**const T`, because someone could store a `*const T` through it and then change what that points to. If the
   two branches of an `if` differ only in this, the result is `*const T`. `convert.rs` has these rules.
 - **Keeping the address of a temporary value** is E0316: in a `let`, an assignment, a `break` or a returned value, also
-  through the last expression of a block, the branches of an `if`, conversions, and `+` and `-`. Each use of a
-  constant is such a value. A `let` with a pattern only keeps what its variables get, so `let &x = &1;` is fine.
+  through the last expression of a block, the branches of an `if` or a `match`, conversions, and `+` and `-`. Each use of
+  a constant is such a value. A `let` with a pattern only keeps what its variables get, so `let &x = &1;` is fine, and
+  `let (x, _) = &(1, 2);` isn't. This is looked at once the types are known, because they decide which variables get an
+  address.
   Only the expression itself is looked at. In `for x in &[1, 2] { p = x; }`, the address was in a variable before, so
   nothing finds out that `p` leads nowhere after the loop. Using it is undefined, like any other pointer to memory that
   is gone.

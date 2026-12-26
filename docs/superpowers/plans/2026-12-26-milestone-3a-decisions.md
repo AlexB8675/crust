@@ -88,13 +88,25 @@ ones ran without a change.
   was accepted, both already without this branch. My first rule was that such an operation is an error only if it is
   wrong for every type. Gemini broke it in both directions, because it needs sets of types: what is on the left of
   `… + 1usize` can still be a pointer. The new rule needs none, and is Rust's, except that Rust also accepts `!return`,
-  `&return`, and `n == return` if the type on the left can be compared with only one type. *If wrong:* `right_operand`,
-  `accept` and `address_of` can let these through.
+  `&return`, and comparisons such as `n == return` if the type on the left can be compared with only one type. *If
+  wrong:* `unary`, `address_of` and `right_operand` can let these through.
+- The patterns for a value that never arrives must cover the type that they say, as in Rust: `let 1 = return;` is an
+  error. Why: Gemini found that nothing was checked there. Without a type there is nothing to cover, so
+  `match (return) { x if c => { } }` is fine. *If wrong:* one condition in `finish_patterns`.
+- `for i in (return)..(return)` counts through an `i32`, and Rust rejects it. Why: one end that never arrives is fine in
+  both, so two of them get the type of a number that nothing decides. Rust can only say that `Range<!>` is no iterator.
+  *If wrong:* one line in `range`.
 - The compiler checks its own result after type checking, in debug builds, as it already did for the HIR and the MIR.
-  Why: the crash happened because an unknown type without an error got through. *If wrong:* one line in `pipeline.rs`.
-- For addresses that a pattern keeps (E0316), all alternatives of an `a | b` count, and each address is reported once.
-  Why: they have the same variables, but not at the same places, so in `let (1, x, _) | (_, _, x) = (2, &a, &1)` only
-  the second one is wrong. *If wrong:* one line in `check_kept_parts`.
+  The unit tests do the same with every program. Why: the crash happened because an unknown type without an error got
+  through. *If wrong:* one line in `pipeline.rs`.
+- What a pattern keeps (E0316) is read from the finished pattern, which says whether a variable gets a copy or an
+  address, and each address is reported once. Why: Gemini found a pattern with alternatives where an address was missed,
+  and after my repair one where a copy was reported. Both came from guessing this from the source. All alternatives
+  are merged first, because comparing each with every element of an array took seconds for a few thousand. *If wrong:*
+  everything about this is in `kept.rs`.
+- An operation with a wrong side has no result, so nothing more is said about it, except that a comparison is always a
+  `bool`. Why: `let d: isize = p - 1.5;` gave two errors for one mistake. *If wrong:* some mistakes are only found after
+  another one is repaired.
 - The random tests only change an array through its pointer while a loop goes through it. Why: the Rust side did both
   at once, which Rust doesn't promise to allow, so it was no judge there. *If wrong:* two lines of the generator.
 - E0316 still looks only at the expression itself, so `for x in &[1, 2] { p = x; }` isn't found. Why: following

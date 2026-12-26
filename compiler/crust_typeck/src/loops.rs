@@ -95,7 +95,8 @@ impl<'a> Checker<'a> {
         TypeId::ERROR
     }
 
-    /// Checks the ends of a range, and returns the type that both have. If one never arrives, the other decides.
+    /// Checks the ends of a range, and returns the type that both have. If one never arrives, the other decides, and
+    /// without any, it is some whole number.
     fn range(&mut self, from: ExprId, to: ExprId, inclusive: bool) -> TypeId {
         let op = if inclusive { "..=" } else { ".." };
         let first = self.expr(from, None);
@@ -108,7 +109,11 @@ impl<'a> Checker<'a> {
         }
         let second = self.expr(to, None);
         let both_fit = fits && (second == TypeId::NEVER || self.operand(op, Needs::Integer, second, to));
-        if both_fit { second } else { TypeId::ERROR }
+        match second {
+            _ if !both_fit => TypeId::ERROR,
+            TypeId::NEVER => self.infer.fresh(Kind::Int),
+            _ => second,
+        }
     }
 
     /// Checks what a loop repeats, and returns what is known about its value then. This leaves `diverges` as it was,

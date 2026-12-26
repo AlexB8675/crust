@@ -144,9 +144,8 @@ impl Builder<'_> {
     /// Builds a `let` with a pattern that isn't just a name.
     pub(super) fn let_pattern(&mut self, id: ExprId, init: ExprId, span: Span) {
         let body_types = self.body_types;
-        let Some(patterns) = body_types.patterns.get(&id) else { return self.expr_into(None, init) };
         let place = self.matched_place(init, false);
-        self.whole_pattern(&patterns[0], place, span);
+        self.whole_pattern(&body_types.patterns[&id][0], place, span);
     }
 
     /// Copies what a pattern takes from a place into its variables. The pattern fits every value.
@@ -172,7 +171,7 @@ impl Builder<'_> {
         source: MatchSource,
     ) {
         let (body_types, span) = (self.body_types, self.span(id));
-        let Some(patterns) = body_types.patterns.get(&id) else { return self.expr_into(None, value) };
+        let patterns = &body_types.patterns[&id];
         let writes = |arm: &Arm| arm.guard.is_some_and(|guard| self.may_write[guard.index()]);
         let guard_writes: Vec<_> = arms.iter().map(writes).collect();
         let place = self.matched_place(value, guard_writes.contains(&true));

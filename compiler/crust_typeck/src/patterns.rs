@@ -160,8 +160,9 @@ impl<'a> Checker<'a> {
             (None, None) => return,
         };
         self.pattern_for_all(id, pattern, matched);
-        if let Some(init) = init {
-            self.check_kept_parts(pattern, init);
+        // What other patterns keep is looked at once all types are known.
+        if let (hir::PatternKind::Bind(_), Some(init)) = (&pattern.kind, init) {
+            self.check_kept_addresses(init);
         }
     }
 
@@ -169,51 +170,7 @@ impl<'a> Checker<'a> {
     pub fn pattern_for_all(&mut self, id: ExprId, pattern: &'a hir::Pattern, matched: Matched) {
         let is_name = matches!(pattern.kind, hir::PatternKind::Bind(_));
         if self.pattern(pattern, matched) && !is_name {
-            self.matches.push(id);
-        }
-    }
-
-    /// Reports the addresses of temporary values that the variables in a pattern would keep.
-    fn check_kept_parts(&mut self, pattern: &hir::Pattern, value: ExprId) {
-        if !pattern.has_variables() {
-            return;
-        }
-        let body = self.body;
-        match (&pattern.kind, &body.exprs[value].kind) {
-            (_, ExprKind::Block { tail: Some(value), .. } | ExprKind::Cast { value, .. }) => {
-                self.check_kept_parts(pattern, *value);
-            }
-            (_, ExprKind::If { then, otherwise: Some(otherwise), .. }) => {
-                [then, otherwise].iter().for_each(|value| self.check_kept_parts(pattern, **value));
-            }
-            (_, ExprKind::Match { arms, .. }) => {
-                arms.iter().for_each(|arm| self.check_kept_parts(pattern, arm.body));
-            }
-            (hir::PatternKind::Pointer(_), ExprKind::Binary { left, .. })
-                if self.pointer(self.type_of(value)).is_some() =>
-            {
-                self.check_kept_parts(pattern, *left);
-            }
-            // Any of them can be the one that fits.
-            (hir::PatternKind::Or(alternatives), _) => {
-                alternatives.iter().for_each(|inner| self.check_kept_parts(inner, value));
-            }
-            // The variables get copies of what is behind the address.
-            (hir::PatternKind::Pointer(inner), ExprKind::AddressOf(place)) => {
-                self.check_kept_parts(inner, *place);
-            }
-            (hir::PatternKind::Pointer(_), _) => {}
-            (hir::PatternKind::Tuple(parts), ExprKind::Tuple(values)) => {
-                parts.iter().zip(values).for_each(|(part, value)| self.check_kept_parts(part, *value));
-            }
-            (hir::PatternKind::Adt { fields: parts, .. }, ExprKind::Construct { fields: values, .. }) => {
-                for (field, part) in parts {
-                    if let Some((_, value)) = values.iter().find(|(other, _)| other == field) {
-                        self.check_kept_parts(part, *value);
-                    }
-                }
-            }
-            _ => self.check_kept_addresses(value),
+            self.matches.push((id, matched.ty));
         }
     }
 
@@ -237,7 +194,7 @@ impl<'a> Checker<'a> {
         let before = self.diverges;
         if let (hir::MatchSource::IfLet, [arm]) = (source, arms) {
             if self.pattern(&arm.pattern, matched) {
-                self.matches.push(id);
+                self.matches.push((id, matched.ty));
             }
             let ty = self.without_else(id, arm.body, expected);
             self.diverges = before;
@@ -273,7 +230,7 @@ impl<'a> Checker<'a> {
             };
         }
         if fits {
-            self.matches.push(id);
+            self.matches.push((id, matched.ty));
         }
         self.diverges = before || all_diverge;
         match found {
@@ -519,7 +476,7 @@ impl<'a> Checker<'a> {
     /// All types must be known.
     pub fn finish_patterns(&mut self) {
         let body = self.body;
-        for id in std::mem::take(&mut self.matches) {
+        for (id, ty) in std::mem::take(&mut self.matches) {
             let (value, patterns, guards): (_, Vec<_>, Vec<_>) = match &body.exprs[id].kind {
                 ExprKind::Match { value, arms, .. } => (
                     Some(*value),
@@ -527,13 +484,11 @@ impl<'a> Checker<'a> {
                     arms.iter().map(|arm| arm.guard.is_some()).collect(),
                 ),
                 ExprKind::Let { pattern, init, .. } => (*init, vec![pattern], vec![false]),
-                // Both ends of a range have the type of the values in it.
                 ExprKind::For { pattern, .. } => (None, vec![pattern], vec![false]),
                 _ => unreachable!("only these have patterns"),
             };
-            let one = self.for_values.get(&id).copied();
-            let ty = one.or(value.map(|value| self.type_of(value))).unwrap_or(TypeId::ERROR);
-            if matches!(ty, TypeId::ERROR | TypeId::NEVER) {
+            let ty = self.infer.finish(ty).unwrap_or(TypeId::ERROR);
+            if ty == TypeId::ERROR {
                 continue;
             }
             let patterns = patterns.into_iter().map(|pattern| self.finish_pattern(pattern, ty, false));
@@ -546,13 +501,19 @@ impl<'a> Checker<'a> {
                 }
             }
             let coverage = Coverage::check(&self.infer.types, self.names, ty, &patterns, &guards);
+            let never_arrives = value.is_some_and(|value| self.type_of(value) == TypeId::NEVER);
             match &body.exprs[id].kind {
+                // If no pattern says which type such a value would have, there is nothing to cover.
+                _ if never_arrives && ty == TypeId::UNIT => {}
                 ExprKind::Match { source: hir::MatchSource::IfLet, .. } => {}
                 ExprKind::Match { .. } => {
                     self.report_missing(id, &coverage);
                     self.report_never_reached(&patterns, &coverage);
                 }
                 _ => self.report_missing(id, &coverage),
+            }
+            if let ExprKind::Let { init: Some(init), .. } = body.exprs[id].kind {
+                self.check_kept_by(&patterns[0], init);
             }
             self.patterns.insert(id, patterns);
         }

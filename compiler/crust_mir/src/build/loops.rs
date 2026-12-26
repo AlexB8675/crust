@@ -137,8 +137,8 @@ impl Builder<'_> {
         let body_types = self.body_types;
         if let PatternKind::Bind(local) = pattern.kind {
             self.assign(slot_of(local).into(), Rvalue::Use(Operand::Copy(value)), span);
-        } else if let Some(patterns) = body_types.patterns.get(&id) {
-            self.whole_pattern(&patterns[0], value, span);
+        } else {
+            self.whole_pattern(&body_types.patterns[&id][0], value, span);
         }
         self.open_scope(pattern);
     }

@@ -255,7 +255,7 @@ const PLACES: &[&str] = &[
     "H && X", "X || H", "X = H", "X[H]", "&X[H..]", "&X[1..H]", "X(H)", "take(H)", "take(H, X)", "o.get(H)",
     "H as i32", "H as u8", "H as f32", "H as char", "H as bool", "H as *u8", "H as usize", "H as S", "H as E",
     "H as str", "if H { }", "if b { H } else { X }", "if b { X } else { H }", "while H { break; }",
-    "for v in H..X { }", "for v in X..=H { }", "loop { break H; }", "loop { if b { break X; } break H; }",
+    "for v in H..X { }", "for v in X..=H { }", "for v in H..H { }", "let 1: i32 = H", "match H { 1 => { } }", "loop { break H; }", "loop { if b { break X; } break H; }",
     "while b { break H; }", "match H { v => v }", "match H { 1 => { } _ => { } }",
     "match H { true => { } false => { } }", "match H { E::A => { } E::B => { } }",
     "match H { V::N(v) => { } V::O => { } }", "match X { _ if H => { } _ => { } }", "if let (1, v) = H { }",

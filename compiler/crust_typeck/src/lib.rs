@@ -12,6 +12,7 @@ mod coverage;
 mod errors;
 mod evaluate;
 mod infer;
+mod kept;
 pub mod layout;
 mod loops;
 mod members;

@@ -44,6 +44,9 @@ fn check_files(modules: &[(&str, &str)]) -> (Program, Typed, Interner, Diagnosti
     let program = lower(&tree, &files, &resolutions, &names, &mut out);
     verify(&program).unwrap();
     let typed = check(&program, &names, &mut out);
+    if !out.has_errors() {
+        crate::verify(&program, &typed).unwrap();
+    }
     (program, typed, names, out)
 }
 
@@ -183,7 +186,8 @@ fn loops_over_ranges() {
         ("for 0 in 5..(return) { }", vec![E0313]),
         ("for (a, b) in (return)..5 { a; }", vec![E0300]),
         ("for i in (return)..5u8 { let n: i32 = i; }", vec![E0300]),
-        ("for 0 in (return)..(return) { }", vec![]),
+        ("for 0 in (return)..(return) { }", vec![E0313]),
+        ("for x in (return)..(return) { let n: i32 = x; }", vec![]),
         ("for 0 in 0..3 { }", vec![E0313]),
         ("for N in 0..3 { }", vec![E0313]),
         ("for 0..=255 in 0..n { }", vec![]),
@@ -438,6 +442,11 @@ fn operands_whose_type_comes_from_the_right_side() {
         ("let d: i32 = !1.5; x = 1;", vec![E0305]),
         ("let d: u8 = 2 << 1.5; x = 1;", vec![E0305]),
         ("let d: i32 = x + 1; x = c;", vec![E0300]),
+        ("let d: i32 = x + (return); x = c;", vec![E0305]),
+        ("let d: bool = x == (return); x = 1;", vec![E0305]),
+        ("let d: isize = p - 1.5; x = 1;", vec![E0300]),
+        ("let d: isize = p - c; x = 1;", vec![E0300]),
+        ("let d: isize = p + c; x = 1;", vec![E0300]),
     ] {
         // The first round has no value for `x` yet, but only a later stage looks at that.
         let source = format!("fn f(p: *i32, c: bool) {{ let x; loop {{ {line} }} }}");
@@ -473,6 +482,90 @@ fn operations_on_values_that_never_arrive() {
     ] {
         let source = format!("fn f(p: *i32) -> i32 {{ let mut i = 1; {source}; 0 }}");
         assert_eq!(codes(&source), [want], "{source}");
+    }
+}
+
+/// What a `let` with a pattern keeps depends on whether its variables are copies or addresses.
+#[test]
+fn addresses_that_a_pattern_keeps() {
+    for (line, want) in [
+        // Copies, and addresses of what stays.
+        ("let &(1, x) | (_, &x) = &(1, 2);", vec![]),
+        ("let (_, &x) = &(1, 2);", vec![]),
+        ("let (x, &y) = &t;", vec![]),
+        ("let ((x, _), &y) = (&t, &2);", vec![]),
+        ("let (_, (x, _)) = &pair();", vec![]),
+        ("let (x, _) = &*&t;", vec![]),
+        // Only the outer pointer is gone, and nothing keeps it.
+        ("let (x, _) = &&t;", vec![]),
+        ("let (x, _) = &&&t;", vec![]),
+        ("let &(x, _) = &(&1, 2) as *const (usize, i32);", vec![]),
+        ("let &(x, _) = [(1, &2)].as_ptr();", vec![]),
+        ("let (V::A(x) | V::B(x, _)) = V::A(&a);", vec![]),
+        ("let (V::A(x) | V::B(_, x)) = V::B(&1, &a);", vec![]),
+        ("let S { p: &x } = &S { p: 1 };", vec![]),
+        // Addresses of what is gone.
+        ("let (x, _) = &(1, 2);", vec![E0316]),
+        ("let (_, x) = &&(1, 2);", vec![E0316]),
+        ("let (x, &y) = &pair();", vec![E0316]),
+        ("let (x, _) = if c { &(1, 2) } else { &t };", vec![E0316]),
+        ("let (x, _) = match c { true => { &t } _ => { &(1, 2) } };", vec![E0316]),
+        ("let &(x, _) = &(&1, 2) as *const (*const i32, i32);", vec![E0316]),
+        ("let (x, _) = &(1, 2) as *const (u32, u32);", vec![E0316]),
+        ("let &(_, x) = [(1, &2)].as_ptr();", vec![E0316]),
+        ("let &(1, x) | &(_, x) = [(1, &a), (2, &1)].as_ptr();", vec![E0316]),
+        ("let &(_, x) = [(1, &2); 3].get_unchecked(0);", vec![E0316]),
+        ("let (x, _) = [(1, 2)].as_ptr();", vec![E0316]),
+        ("let (V::A(x) | V::B(_, x)) = V::B(&a, &1);", vec![E0316]),
+        ("let S { p: x } = &S { p: 1 };", vec![E0316]),
+        // Only one alternative keeps something, or only one of the values is gone.
+        ("let ((x, _) | (_, x)) = (&a, &1);", vec![E0316]),
+        ("let (x, _) = if c { &&t } else { &&(1, 2) };", vec![E0316]),
+        ("let (V::A(x) | V::B(x, _)) = if c { V::A(&a) } else { V::B(&1, &a) };", vec![E0316]),
+        ("let (W::A(x) | W::B(&x)) = &W::A(1);", vec![E0316]),
+        ("let (W::A(x) | W::B(&x)) = &W::B(&a);", vec![]),
+        ("let (x, _) = list().as_ptr();", vec![E0316]),
+        ("let &(x, _) = list().as_ptr();", vec![]),
+        // Each address is reported once.
+        ("let (x, y) = &(1, 2);", vec![E0316]),
+        ("let (x, y) = (&(1, 2), &3);", vec![E0316, E0316]),
+    ] {
+        let source = format!(
+            "struct S {{ p: i32 }} enum V {{ A(*const i32), B(*const i32, *const i32) }}
+            enum W {{ A(i32), B(*const i32) }} fn list() -> [(i32, i32); 2] {{ loop {{ }} }}
+            fn pair() -> (i32, *const (i32, i32)) {{ loop {{ }} }}
+            fn f(c: bool) {{ let a = 1; let t = (1, 2); {line} }}"
+        );
+        assert_eq!(codes(&source), want, "{line}");
+    }
+}
+
+/// The patterns for a value that never arrives say which type it has, and must cover that, as in Rust.
+#[test]
+fn patterns_for_values_that_never_arrive() {
+    for (line, want) in [
+        ("let 1: i32 = return;", vec![E0313]),
+        ("let 1 = return;", vec![E0313]),
+        ("let (1, x): (i32, i32) = return;", vec![E0313]),
+        ("match (return) { 1 => { } }", vec![E0313]),
+        ("match (return) { true => { } }", vec![E0313]),
+        ("match (return) { (1, _) => { } }", vec![E0313]),
+        ("match (return) { &x => { } }", vec![E0304]),
+        ("for 1 in [return] { }", vec![E0313]),
+        ("match (return) { }", vec![]),
+        ("match (return) { x if c => { } }", vec![]),
+        ("match (return) { _ => { } _ => { } }", vec![]),
+        ("match (return) { 1 => { } 1 => { } _ => { } }", vec![W0001]),
+        ("if let 1 = (return) { }", vec![]),
+        ("match (return) { 1 => { } _ => { } }", vec![]),
+        ("match (return) { true => { } false => { } }", vec![]),
+        ("let (x, _) = return;", vec![]),
+        ("for x in (return)..(return) { let n: u8 = x; }", vec![]),
+        ("for x in (return)..(return) { let n: bool = x; }", vec![E0300]),
+        ("let mut x = return; x = if c { &m } else { &a };", vec![]),
+    ] {
+        let source = format!("fn f(c: bool) {{ let a = 1; let mut m = 1; {line} }}");
+        assert_eq!(codes(&source), want, "{line}");
     }
 }
 
@@ -1829,6 +1922,20 @@ fn arms_that_test_different_parts_stay_fast() {
     let source = format!("fn f(v: (i32, i32)) -> i32 {{ match v {{ {arms} _ => 0 }} }}");
     let time = (0..3).map(|_| time_to_check(&source, &[])).min().unwrap();
     assert!(time.as_millis() < 1000, "took {time:?}");
+}
+
+/// Every alternative may fit every element, and each says where the variable gets its value.
+#[test]
+fn addresses_that_many_alternatives_keep_stay_fast() {
+    let count = 2000;
+    let patterns: String = (0..count).map(|n| format!("&({n}, x) | ")).collect();
+    let values = |last: &str| (0..count).map(|n| format!("({n}, &a), ")).collect::<String>() + last;
+    let source =
+        |last| format!("fn f() {{ let a = 1; let ({patterns} &(_, x)) = [{}].as_ptr(); }}", values(last));
+    for (source, want) in [(source("(0, &a)"), &[][..]), (source("(0, &1)"), &[E0316])] {
+        let time = (0..3).map(|_| time_to_check(&source, want)).min().unwrap();
+        assert!(time.as_millis() < 1000, "took {time:?}");
+    }
 }
 
 /// Each row tests three parts that have nothing to do with each other. Nobody knows a fast way to find out whether

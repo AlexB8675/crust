@@ -5,7 +5,6 @@ use crust_resolve::StaticId;
 
 use crate::check::{Because, Checker, Expected, Needs};
 use crate::infer::{Kind, Look};
-use crate::members::{Builtin, Member};
 use crate::types::{IntType, MAX_TYPE_DEPTH, Type, TypeId, TypeStore};
 
 #[derive(Clone, Copy)]
@@ -129,87 +128,8 @@ impl Checker<'_> {
         ty
     }
 
-    /// Reports the address of a temporary value where it would be kept after its statement. `id` is a value that
-    /// a `let`, an assignment or a `return` keeps, or a part of it.
-    pub fn check_kept_addresses(&mut self, id: ExprId) {
-        if !self.kept_values.insert(id) {
-            return;
-        }
-        match self.body.exprs[id].kind {
-            ExprKind::AddressOf(place) => self.check_kept_address(id, place),
-            ExprKind::Slice { base, .. } => self.check_kept_values(id, base),
-            ExprKind::MethodCall { base, .. }
-                if let Some(Member::Builtin(Builtin::AsPtr | Builtin::GetUnchecked)) =
-                    self.members_used.get(&id) =>
-            {
-                self.check_kept_values(id, base);
-            }
-            ExprKind::Block { tail: Some(value), .. }
-            | ExprKind::Cast { value, .. }
-            | ExprKind::Repeat { value, .. } => {
-                self.check_kept_addresses(value);
-            }
-            // The distance between two pointers isn't an address.
-            ExprKind::Binary { op: BinaryOp::Add | BinaryOp::Sub, left, .. }
-                if self.pointer(self.type_of(id)).is_some() =>
-            {
-                self.check_kept_addresses(left);
-            }
-            ExprKind::If { then, otherwise: Some(otherwise), .. } => {
-                self.check_kept_addresses(then);
-                self.check_kept_addresses(otherwise);
-            }
-            ExprKind::Match { ref arms, .. } => {
-                arms.iter().for_each(|arm| self.check_kept_addresses(arm.body));
-            }
-            ExprKind::Tuple(ref values) | ExprKind::Array(ref values) => {
-                values.iter().for_each(|value| self.check_kept_addresses(*value));
-            }
-            ExprKind::Construct { ref fields, .. } => {
-                fields.iter().for_each(|(_, value)| self.check_kept_addresses(*value));
-            }
-            _ => {}
-        }
-    }
-
-    /// Checks an expression that gives the address of `place`.
-    fn check_kept_address(&mut self, id: ExprId, place: ExprId) {
-        if self.type_of(id) == TypeId::ERROR {
-            return;
-        }
-        match self.access(place) {
-            Access::Temporary => self.address_of_temporary(id, place),
-            Access::Pointer { pointer, .. } => self.check_kept_pointer(pointer, self.derefs(pointer).max(1)),
-            Access::Variable(_) => {}
-        }
-    }
-
-    /// Checks an expression that gives the address of the values in `base`.
-    fn check_kept_values(&mut self, id: ExprId, base: ExprId) {
-        let (derefs, mut owner) = (self.derefs(base), self.type_of(base));
-        for _ in 0..derefs {
-            owner = self.pointer(owner).map_or(TypeId::ERROR, |(to, _)| to);
-        }
-        match self.infer.look(owner) {
-            Look::Known(Type::Array { .. }) if derefs == 0 => self.check_kept_address(id, base),
-            Look::Known(Type::Array { .. }) => self.check_kept_pointer(base, derefs),
-            // The address is stored in this pointer or slice, or it comes from a text.
-            _ => self.check_kept_pointer(base, derefs + 1),
-        }
-    }
-
-    /// Checks the last of `derefs` pointers, which start with the value of `pointer`. Those that are stored in a
-    /// variable or behind another pointer stay.
-    fn check_kept_pointer(&mut self, mut pointer: ExprId, derefs: u32) {
-        for _ in 1..derefs {
-            let ExprKind::AddressOf(place) = self.body.exprs[pointer].kind else { return };
-            pointer = place;
-        }
-        self.check_kept_addresses(pointer);
-    }
-
     /// How many pointers are followed on the left side of a `.`.
-    fn derefs(&self, base: ExprId) -> u32 {
+    pub fn derefs(&self, base: ExprId) -> u32 {
         self.adjustments.get(&base).map_or(0, |adjustment| adjustment.derefs)
     }
 
@@ -244,14 +164,12 @@ impl Checker<'_> {
         match op {
             BinaryOp::Add => {
                 let Some(count) = self.right_operand(op, right, None) else { return TypeId::ERROR };
-                self.count(right, count);
-                first
+                if self.count(right, count) { first } else { TypeId::ERROR }
             }
             BinaryOp::Sub => {
                 let Some(second) = self.right_operand(op, right, None) else { return TypeId::ERROR };
                 if is_assignment || self.pointer(second).is_none() {
-                    self.count(right, second);
-                    return first;
+                    return if self.count(right, second) { first } else { TypeId::ERROR };
                 }
                 match self.fit(right, second, same) {
                     TypeId::ERROR => TypeId::ERROR,
@@ -259,7 +177,8 @@ impl Checker<'_> {
                 }
             }
             op if op.is_comparison() => {
-                self.right_operand(op, right, same).map_or(TypeId::ERROR, |_| TypeId::BOOL)
+                self.right_operand(op, right, same);
+                TypeId::BOOL
             }
             op => {
                 self.wrong_operand(op.symbol(), Needs::of(op), first, left);
@@ -269,12 +188,18 @@ impl Checker<'_> {
         }
     }
 
-    /// Checks a number of values to move a pointer by, now or once its type is known.
-    pub fn count(&mut self, id: ExprId, ty: TypeId) {
+    /// Checks a number of values to move a pointer by, now or once its type is known. Returns whether it can be one.
+    pub fn count(&mut self, id: ExprId, ty: TypeId) -> bool {
         match self.infer.look(ty) {
-            Look::Open(_) => self.counts.push((id, ty)),
-            Look::Known(ty) if is_count(ty) => {}
-            Look::Known(_) => self.wrong_count(id, ty),
+            Look::Open(kind) => {
+                self.counts.push((id, ty));
+                kind != Kind::Float
+            }
+            Look::Known(ty) if is_count(ty) => true,
+            Look::Known(_) => {
+                self.wrong_count(id, ty);
+                false
+            }
         }
     }
 

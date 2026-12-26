@@ -43,8 +43,7 @@ pub struct BodyTypes {
     pub array_pointers: FxHashMap<ExprId, TypeId>,
     /// What each `for` gets in a round: a number of a range, a copy of a value in an array, or a pointer to one.
     pub for_values: FxHashMap<ExprId, TypeId>,
-    /// The patterns of each `match`, one for each arm, and of each `let` and `for` that has more than a name. There are
-    /// none if the matched value never arrives.
+    /// The patterns of each `match`, one for each arm, and of each `let` and `for` that has more than a name.
     pub patterns: FxHashMap<ExprId, Vec<Pattern>>,
 }
 
@@ -364,8 +363,8 @@ pub(crate) struct Checker<'a> {
     pub adjustments: FxHashMap<ExprId, Adjustment>,
     pub array_pointers: FxHashMap<ExprId, TypeId>,
     pub for_values: FxHashMap<ExprId, TypeId>,
-    /// Each `match`, `let` and `for` whose patterns fit the type of the value.
-    pub matches: Vec<ExprId>,
+    /// Each `match`, `let` and `for` whose patterns fit the type of the value, with this type.
+    pub matches: Vec<(ExprId, TypeId)>,
     pub patterns: FxHashMap<ExprId, Vec<Pattern>>,
     /// Arrays without values, when nothing said what they could hold.
     pub empty_arrays: Vec<ExprId>,
@@ -792,7 +791,7 @@ impl<'a> Checker<'a> {
         let expected = Some(Expected { ty, because });
         match self.infer.look(ty) {
             // The whole value decides the type, as in a `let`, and not the first branch of an `if`.
-            Look::Open(Kind::Any) => {
+            Look::Open(Kind::Any | Kind::Diverging) => {
                 let found = self.expr(value, None);
                 self.fit(value, found, expected);
             }
@@ -849,9 +848,12 @@ impl<'a> Checker<'a> {
     ) -> Option<TypeId> {
         match self.expr(right, expected) {
             TypeId::ERROR => None,
-            // It would fit every type that is expected.
+            // It would fit every type that is expected. Like after every other error, that type isn't known then.
             TypeId::NEVER => {
                 self.never_has_a_value(op.symbol(), right);
+                if let Some(expected) = expected {
+                    self.infer.unify(expected.ty, TypeId::ERROR);
+                }
                 None
             }
             ty => Some(ty),
