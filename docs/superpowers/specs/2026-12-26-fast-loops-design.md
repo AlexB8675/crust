@@ -67,7 +67,7 @@ no `for` yet, so its column was measured with loops over slices, which is what i
 The first three get fast with a slice that is taken before the loop, the last one with a local variable. A compiler
 message that points this out can come later. **[open]**
 
-## 3. Merging equal copies **[proposed]**
+## 3. Merging equal copies **[decided]**
 
 ```crust
 if x > *best { *best = x; }                    // in every round
@@ -79,31 +79,41 @@ changes the code of one of them, no longer sees that they are equal, and gives u
 numbers then takes 1,890 ns instead of 170. This happens without any mark, with `restrict`, and with values that our
 pass keeps.
 
-So one step comes before LLVM's usual order:
+So this comes before LLVM's usual order:
 
-1. **Inline,** and tidy each function only lightly before (`sroa` and `early-cse`). Nothing may rewrite comparisons yet.
-2. **Merge:** values that are always equal become one.
-3. Then LLVM does what it did before. Calls of functions with `restrict` still wait for the first round. After they are
-   inlined, the same merging runs again. Calls of functions that return a large value aren't inlined by this step, but
-   later, as before. LLVM forgets when it inlines them that the memory for the result is separate, and a loop that
-   stored a returned 4 x 4 matrix took up to 2.6 times as long.
+1. **Tidy** each function lightly (`sroa` and `early-cse`), so that LLVM knows which arguments are constants. Nothing
+   may rewrite comparisons yet.
+2. **Inline** small functions, and tidy each one again. Only now can the caller's variable get a register.
+3. **Merge:** values that are always equal become one.
+4. Then LLVM does what it did before. Calls of functions with `restrict` still wait for the first round. After it, they
+   are inlined, and the same merging runs again.
+
+Calls of functions that return a large value waited for the end of step 3 at first, since that made a returned 4 x 4
+matrix up to 2.6 times faster. But this only holds if both matrices are nearly the same in each round. In 27 programs
+with new ones, no wait costs at most 5%, and some take only 0.7 times as long. And with the wait, a loop in such a
+function had two copies again, and took 24 times as long. So they don't wait any more.
 
 **How it merges.** Only `phi` instructions are compared, and only those of the same block. Every other value is equal
-only to itself. At first, all `phi`s of a block with the same type are taken for equal. Then those with different inputs
-are told apart until nothing changes. The inputs are matched by the block that they come from. Comparing calculations as
-well found nothing more in any of the loops with two copies, and it is easy to get wrong.
+only to itself. At first, all `phi`s of a block with the same type and flags are taken for equal. Then those with
+different inputs are told apart until nothing changes. The inputs are matched by the block that they come from.
+Comparing calculations as well found nothing more in any of the loops with two copies, and it is easy to get wrong.
 
-**Measured** with a trial version:
+**Measured** with the finished compiler, best of 21 starts:
 
-- All 15 loops with two copies became as fast as with one, and so did two more from Gemini that it expected to stay slow
-  (8.8 ms to 0.5).
-- Of 36 other loops and programs, one got 3.5 times faster. Two with matrices got slower, by 13 to 20% and 5 to 7%.
-- A matrix multiplication with 8 to 100 columns got faster in 20 of 26 cases, by up to 3 times. Four stayed the same.
-  The other two, with 60 and 64 columns that are known while compiling, got 14 to 24% slower.
-- A product of two 4 x 4 matrices got 17 to 20% slower if the function writes it through a pointer, and stayed the same
-  if it returns it.
-- A program of 11,000 lines got 24% smaller, and building it took no longer: 12.1 to 13.4 seconds of computing time
-  instead of 13.8 to 15.1. The computer was busy with something else, so only the direction counts.
+- All loops with two copies are as fast as with one, which is up to 34 times as fast as before. Among them are two that
+  Gemini expected to stay slow.
+- Of 36 other loops and small programs, one got 3.5 times faster. Two with matrices got slower, by 21% and 7%, and one
+  that draws pictures by 5%.
+- A matrix multiplication with 8 to 100 columns got faster in 20 of 26 cases, by up to 2.1 times. Four stayed the same.
+  The other two, with 60 and 64 columns that are known while compiling, got 26% and 18% slower.
+- A product of two 4 x 4 matrices got 17 to 19% slower if the function writes it through a pointer. If the function
+  returns it, it is as fast as before or faster, down to 0.7 times as long.
+- That holds if at least one of the matrices is new each time. If only one number of the left one changes, and the
+  product goes to other memory, it takes up to 2.5 times as long, returned or written. If it stays in a local variable,
+  it takes 0.7 times as long.
+- A tree of 1,000 objects, each with a matrix that depends on its parent, takes 0.8 times as long.
+- A program of 11,000 lines got 23% smaller, and building it got faster: 9.5 seconds of computing time instead of 10.7
+  for a release build, and 10.6 instead of 12.3 for a dev build.
 - Merging later didn't work, since the copies look different by then. LLVM's own pass `newgvn` changes other things too,
   and made one program 47% slower.
 

@@ -329,41 +329,29 @@ fn known_arguments_count_before_inlining() {
     }
 }
 
-/// The memory for a large result is `noalias` only until the call is inlined. Before that, LLVM has to find out that
-/// nothing else changes in the loops of `times`.
+/// The result is written to memory, but the function also has a pointer to a variable of its caller.
 #[test]
-fn large_results_are_inlined_later() {
-    let text = ir(
-        "struct Matrix { m: [f64; 16] }
-        fn times(a: *const Matrix, b: *const Matrix) -> Matrix {
-            let mut out = Matrix { m: [0.0; 16] };
-            let mut r = 0;
-            while r < 4 {
-                let mut c = 0;
-                while c < 4 {
-                    let mut k = 0;
-                    while k < 4 { out.m[r * 4 + c] += a.m[r * 4 + k] * b.m[k * 4 + c]; k += 1; }
-                    c += 1;
-                }
-                r += 1;
-            }
-            out
-        }
-        extern \"C\" { fn matrices() -> *Matrix; }
-        fn main() {
-            let m = matrices();
+fn loops_in_functions_with_large_results_vectorize() {
+    let source = "extern \"C\" { fn buffer() -> *Buffer; }
+        struct Buffer { items: *[i32], used: usize }
+        struct Large { v: [i32; 8] }
+        fn largest(b: *const Buffer, best: *i32) -> Large {
             let mut i = 0;
-            while i < 1000 { m[2] = times(&m[0], &m[1]); m[0].m[i & 15] = m[2].m[3]; i += 1; }
-        }",
-        Release,
-    );
-    let main = function(&text, "main");
-    let is_read = |line: &&str| line.contains(" = load ") && line.contains("double");
-    let reads = main.lines().filter(is_read).count();
-    assert!((1..=20).contains(&reads), "{reads} reads in {text}");
+            while i < b.used { if b.items[i] > *best { *best = b.items[i]; } i += 1; }
+            Large { v: [*best, 0, 0, 0, 0, 0, 0, 0] }
+        }
+        fn main() -> i32 {
+            let mut value = 0;
+            let l = largest(buffer(), &value);
+            value + l.v[0]
+        }";
+    for profile in [Dev, Release] {
+        let text = ir(source, profile);
+        assert!(text.contains("<8 x i32>"), "{profile:?}: {text}");
+    }
 }
 
-/// A call with both reasons to wait has to wait for the later step.
+/// The call waits because of `restrict`, also if the function returns a large value.
 #[test]
 fn restrict_with_a_large_result() {
     let text = ir(
@@ -380,38 +368,25 @@ fn restrict_with_a_large_result() {
     assert!(function(&text, "main").contains("add <4 x i32>"), "{text}");
 }
 
-/// Both functions call themselves, so LLVM can't inline them completely, and both are copied into `main`.
+/// The function calls itself, so LLVM can't inline it completely, and it is copied into `main`.
 #[test]
 fn no_call_stays_marked() {
-    let source = "struct Large { v: [i32; 64] }
-        fn large(n: i32) -> Large {
-            if n == 0 { return Large { v: [1; 64] }; }
-            let mut l = large(n / 2);
-            l.v[(n & 63) as usize] += large(n / 3).v[2];
-            l
-        }
-        fn added(restrict p: *i32, n: i32) -> i32 {
+    let source = "fn added(restrict p: *i32, n: i32) -> i32 {
             if n == 0 { return *p; }
             *p += added(number(), n / 2);
             added(number(), n / 3) + *p
         }
-        fn both(n: i32) -> i32 { large(n).v[3] + added(number(), n) }
+        fn both(n: i32) -> i32 { n + added(number(), n) }
         extern \"C\" { fn number() -> *i32; }
         fn main() -> i32 { both(*number()) + both(*number()) }";
-    let marks = |text: &str| {
-        let has =
-            |mark: &str| text.lines().any(|line| line.starts_with("attributes ") && line.ends_with(mark));
-        [has("= { noinline \"crust-first-step\" }"), has("= { noinline }")]
-    };
+    let is_marked = |text: &str| text.lines().any(|line| line.ends_with("= { noinline }"));
     let before = |profile| before_llvm(&compile(source, profile), &options(profile));
-    assert_eq!(marks(&before(Debug)), [false, false]);
+    assert!(!is_marked(&before(Debug)));
     for profile in [Dev, Release] {
-        assert_eq!(marks(&before(profile)), [true, true]);
+        assert!(is_marked(&before(profile)));
         let text = ir(source, profile);
-        assert_contains(&text, &["call fastcc void @crust.large(", "call fastcc i32 @crust.added("]);
-        // The function that ends a program with a message is never inlined.
-        let is_mark = |line: &str| line.contains("noinline") && !line.contains("cold noinline noreturn");
-        assert!(!text.contains("crust-first-step") && !text.lines().any(is_mark), "{text}");
+        assert_contains(&text, &["call fastcc i32 @crust.added("]);
+        assert!(!is_marked(&text), "{text}");
     }
 }
 

@@ -621,13 +621,11 @@ error[E0302]: `text` was moved and can't be used again
   those called through `dyn` or `Fn`, may do anything with it. Slices, `str` and `dyn` pointers are passed as
   two separate values, and only the pointer to the data is `noalias`. Declarations of C functions get
   nothing. **[proposed]**
-- Functions are inlined before LLVM optimizes them, and then copies of the same value are merged. Otherwise a function
-  keeps `*best` in a register, and its caller has a second one for the variable that `best` leads to. LLVM doesn't see
-  that both are always equal, and a loop with `if x > *best { *best = x; }` isn't vectorized. Only calls that return a
-  large value wait until this step is over: when LLVM inlines them, it forgets that nothing else uses the memory for the
-  result. **[decided]**
+- Small functions are inlined before LLVM optimizes their loops, and then copies of the same value are merged. Otherwise
+  a function keeps `*best` in a register, and its caller has a second one for the variable that `best` leads to. LLVM
+  doesn't see that both are always equal, and a loop with `if x > *best { *best = x; }` isn't vectorized. **[decided]**
 - A call of a function with `restrict` is only inlined after a first round of optimization, which includes the
-  vectorization of code without loops. This holds for `inline(always)` too. After it, copies are merged again.
+  vectorization of code without loops. This holds for `inline(always)` too. Then copies are merged again.
   It is inlined at once if each of its `restrict` parameters gets another `restrict` parameter of the caller, or
   something reached from it, and no other argument is reached from the same one, since the promise of the caller then
   says the same. If the caller's `restrict` is on something else, inlining at once loses the promise: a small

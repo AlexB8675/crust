@@ -13,7 +13,7 @@ pub struct Restrict<'a> {
     /// Those of all functions in the program, or `None` if `restrict` is ignored.
     summaries: Option<Summaries>,
     /// Whether LLVM inlines functions at all.
-    pub has_inlining: bool,
+    has_inlining: bool,
 }
 
 impl<'a> Restrict<'a> {

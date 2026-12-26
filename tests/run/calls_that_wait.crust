@@ -1,7 +1,6 @@
 // stdout: 1009 9911 1205 3242 109 407 1386 3420 1418 1270 1425
-// Calls that return a large value or have `restrict` parameters are inlined later than others. The functions here mix
-// them with pointers to variables of the caller, with loops and with each other. Others have variables that are nearly
-// equal.
+// Calls with `restrict` parameters are inlined later than others. The functions here mix them with large results, with
+// pointers to variables of the caller, and with loops. Others have variables that are nearly equal.
 
 extern "C" {
     fn _rotl(n: u32, by: i32) -> u32;
@@ -84,7 +83,7 @@ fn restrict_big(restrict items: *[i32], restrict acc: *i32, restrict alt: *i32) 
     Big { v: [*acc, *alt, items[0], items[5], 0, 0, 0, 0] }
 }
 
-// There are both reasons to be inlined later, and the function changes two variables that are equal at first.
+// The function has a large result and `restrict`, and changes two variables that are equal at first.
 fn restrict_plus_sret_and_copies() -> i32 {
     let mut items = [unknown(3), unknown(6), unknown(2), unknown(1), unknown(9), unknown(7)];
     let (mut acc, mut alt) = (unknown(4), unknown(4));
