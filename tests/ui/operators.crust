@@ -8,3 +8,16 @@ fn main() {
     yes < false;
     1.5 << 2;
 }
+
+enum Color { Red, Green }
+enum Shape { Circle(i32), Point }
+
+fn enums(c: Color, s: Shape, p: *Color) {
+    s == Shape::Point;
+    c < Color::Green;
+    c + 1;
+    c == 1;
+    c == s;
+    p == Color::Red;
+    !c;
+}

@@ -133,11 +133,13 @@ allowed, and whether a number fits. They are collected during the walk and check
 | `-x` | signed numbers |
 | `&` `\|` `^` `!` | integers and `bool` |
 | `<<` `>>` | integers; the right side can be any integer type |
-| `==` `!=` | numbers, `bool`, `char`, `str`, and pointers to the same type |
+| `==` `!=` | numbers, `bool`, `char`, `str`, pointers to the same type, and enums without fields |
 | `*p` | pointers |
 | `a[n]` `&a[m..n]` | arrays, slices, pointers, and pointers to arrays; `&t[m..n]` also on `str` |
 
-- `as` converts between number types, from `bool` to an integer, and from any type to itself.
+- `as` converts between number types, from `bool` to an integer, and from any type to itself. An enum without fields
+  becomes any integer: the number of its variant, counted from 0. A number doesn't become an enum, because there may be
+  no variant for it.
 - A number written directly before `as` takes the new type from the start: `3000000000 as u32` is fine, and
   `300 as u8` is an error. A negative number converted to an unsigned type is different: `-1 as u8`
   converts an `i32` and gives 255.

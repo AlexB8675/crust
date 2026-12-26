@@ -80,6 +80,8 @@ pub(crate) fn convert(value: &ConstValue, to: Type) -> Option<ConstValue> {
         ConstValue::Int(value) => value,
         ConstValue::Bool(value) => value.into(),
         ConstValue::Char(value) => value as i128,
+        // An enum without fields.
+        ConstValue::Aggregate { variant, .. } => variant.into(),
         ConstValue::Float(value) => {
             return Some(match to {
                 // Too large numbers become the largest one of the type, and no number becomes 0.

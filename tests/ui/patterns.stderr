@@ -413,13 +413,15 @@ error[E0305]: `==` doesn't work on `V`
 100 |     v == V::Null;
     |     ^ this is `V`
     |
-    = help: `==` works on numbers, characters, text, pointers and `bool`
+    = help: use a `match`, because it has variants with fields
 
 error[E0306]: `V` can't be converted to `i32`
    --> patterns.crust:101:5
     |
 101 |     v as i32;
     |     ^ this is `V`
+    |
+    = help: use a `match`, because it has variants with fields
 
 error[E0200]: unknown name `Null`
    --> patterns.crust:102:16

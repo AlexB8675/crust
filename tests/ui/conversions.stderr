@@ -18,4 +18,60 @@ error[E0306]: `f64` can't be converted to `()`
 5 |     1.5 as ();
   |     ^^^ this is `f64`
 
-3 errors
+error[E0306]: `Shape` can't be converted to `i32`
+  --> conversions.crust:13:5
+   |
+13 |     s as i32;
+   |     ^ this is `Shape`
+   |
+   = help: use a `match`, because it has variants with fields
+
+error[E0306]: `Shape` can't be converted to `i32`
+  --> conversions.crust:14:5
+   |
+14 |     Shape::Point as i32;
+   |     ^^^^^^^^^^^^ this is `Shape`
+   |
+   = help: use a `match`, because it has variants with fields
+
+error[E0306]: `Color` can't be converted to `f64`
+  --> conversions.crust:15:5
+   |
+15 |     c as f64;
+   |     ^ this is `Color`
+
+error[E0306]: `Color` can't be converted to `bool`
+  --> conversions.crust:16:5
+   |
+16 |     c as bool;
+   |     ^ this is `Color`
+
+error[E0306]: `i32` can't be converted to `Color`
+  --> conversions.crust:17:5
+   |
+17 |     1 as Color;
+   |     ^ this is `i32`
+   |
+   = help: use a `match`, because not every number has a variant
+
+error[E0306]: `Color` can't be converted to `Shape`
+  --> conversions.crust:18:5
+   |
+18 |     c as Shape;
+   |     ^ this is `Color`
+
+error[E0306]: `*Color` can't be converted to `i32`
+  --> conversions.crust:19:5
+   |
+19 |     p as i32;
+   |     ^ this is `*Color`
+   |
+   = help: convert it to `usize` first
+
+error[E0306]: `Nothing` can't be converted to `i32`
+  --> conversions.crust:20:5
+   |
+20 |     Nothing { } as i32;
+   |     ^^^^^^^^^^^ this is `Nothing`
+
+11 errors

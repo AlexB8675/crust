@@ -54,4 +54,57 @@ error[E0305]: `<<` doesn't work on `f64`
   |
   = help: `<<` works on whole numbers
 
-7 errors
+error[E0305]: `==` doesn't work on `Shape`
+  --> operators.crust:16:5
+   |
+16 |     s == Shape::Point;
+   |     ^ this is `Shape`
+   |
+   = help: use a `match`, because it has variants with fields
+
+error[E0305]: `<` doesn't work on `Color`
+  --> operators.crust:17:5
+   |
+17 |     c < Color::Green;
+   |     ^ this is `Color`
+   |
+   = help: write `c as i32` for the number of its variant
+
+error[E0305]: `+` doesn't work on `Color`
+  --> operators.crust:18:5
+   |
+18 |     c + 1;
+   |     ^ this is `Color`
+   |
+   = help: write `c as i32` for the number of its variant
+
+error[E0300]: expected `Color`, found a whole number
+  --> operators.crust:19:10
+   |
+19 |     c == 1;
+   |     - this is `Color`
+   |          ^ this is a whole number
+
+error[E0300]: expected `Color`, found `Shape`
+  --> operators.crust:20:10
+   |
+20 |     c == s;
+   |     - this is `Color`
+   |          ^ this is `Shape`
+
+error[E0300]: expected `*Color`, found `Color`
+  --> operators.crust:21:10
+   |
+21 |     p == Color::Red;
+   |     - this is `*Color`
+   |          ^^^^^^^^^^ this is `Color`
+
+error[E0305]: `!` doesn't work on `Color`
+  --> operators.crust:22:6
+   |
+22 |     !c;
+   |      ^ this is `Color`
+   |
+   = help: write `c as i32` for the number of its variant
+
+14 errors

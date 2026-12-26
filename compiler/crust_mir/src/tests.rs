@@ -1525,6 +1525,18 @@ fn arrays_are_kept() {
 }
 
 #[test]
+fn plain_enums_are_compared_by_their_number() {
+    let head = "enum E { A, B } ";
+    let text = blocks(&format!("{head} fn f(v: E, w: E) -> bool {{ v == w }}"), DEBUG);
+    assert_in_order(&text, &["_3 = variant(_1);", "_4 = variant(_2);", "_0 = _3 == _4;"]);
+    let text = blocks(&format!("{head} fn f(v: E) -> u32 {{ v as u32 }}"), DEBUG);
+    assert_in_order(&text, &["_2 = variant(_1);", "_0 = _2;"]);
+    // The left side is copied first if the right side could change it.
+    let text = blocks(&format!("{head} fn f(p: *E) -> bool {{ *p == {{ *p = E::B; E::A }} }}"), DEBUG);
+    assert_in_order(&text, &["_2 = (*_1);", "(*_1) = _3;", "_5 = variant(_2);"]);
+}
+
+#[test]
 fn for_over_a_slice() {
     let text = blocks("fn g(n: *i32) { } fn f(s: *[i32]) { for x in s { g(x); } }", DEBUG);
     let want = "    bb0: {

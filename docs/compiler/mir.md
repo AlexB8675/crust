@@ -147,6 +147,8 @@ Changing one field needs a value in all of them: `let mut p: P; p.x = 1;` is E03
 |---|---|
 | `v = V::Pair { a: 1, b: 2 }` | `(_1 as Pair).0 = 1`, `(_1 as Pair).1 = 2`, `variant(_1) = Pair` |
 | `match v { … }` on an enum | `_2 = variant(_1)`, `switch _2 { 0 -> bb1, 1 -> bb2, else bb3 }` |
+| `v == w` with enums | `_3 = variant(_1)`, `_4 = variant(_2)`, `_3 == _4` |
+| `v as u8` with an enum | `_2 = variant(_1)`, `_2 as u8` |
 | `1 \| 2 => …`, `5..=9 => …` | cases of a `switch` |
 | `0..=1000 => …`, or any range of more than 64 values | two comparisons and an `if` |
 | `1.5 => …`, `"text" => …` | a comparison and an `if` |

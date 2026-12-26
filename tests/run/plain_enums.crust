@@ -1,0 +1,136 @@
+// stdout: 1 0 0 1 | 0 1 2 | 200 255 -56 | 1 0 | 1 0 1 | 30 20 | 1 1 0 2 7 | 1 1 0 | 0 1 | 1 0 1 | 2 1 0 | 3 299 | 6 | 1 2
+// Enums without fields can be compared, and have a number.
+
+extern "C" {
+    fn _rotl(n: u32, by: i32) -> u32;
+    fn putchar(c: i32) -> i32;
+}
+
+fn unknown(n: i32) -> i32 { _rotl(n as u32, 0) as i32 }
+
+fn digits(n: i32) {
+    if n >= 10 { digits(n / 10); }
+    putchar('0' as i32 + n % 10);
+}
+
+fn print(n: i32) {
+    if n < 0 { putchar('-' as i32); }
+    digits(if n < 0 { -n } else { n });
+    putchar(' ' as i32);
+}
+
+fn test(value: bool) { print(value as i32); }
+
+fn next() { putchar('|' as i32); putchar(' ' as i32); }
+
+enum Color { Red, Green, Blue }
+enum Single { Only }
+enum Empty { First(), Second { } }
+enum Many { V0, V1, V2, V3, V4, V5, V6, V7, V8, V9 }
+
+struct Pixel { color: Color, brightness: i32 }
+struct Pair(Color, Single);
+
+const FAVORITE: Color = Color::Green;
+const IS_RED: bool = FAVORITE == Color::Red;
+const IS_NOT_RED: bool = FAVORITE != Color::Red;
+const COUNT: usize = Color::Blue as usize;
+const LIST: [i32; Color::Blue as usize + 5] = [1; COUNT + 5];
+static mut CURRENT: Color = Color::Red;
+
+fn color(n: i32) -> Color {
+    match unknown(n) { 0 => Color::Red, 1 => Color::Green, _ => Color::Blue }
+}
+
+fn change(c: *Color) -> Color { *c = Color::Blue; Color::Red }
+
+fn many(n: i32) -> Many {
+    if n > 8 { Many::V9 } else if n > 4 { Many::V5 } else { Many::V0 }
+}
+
+fn main() {
+    let red = color(0);
+    test(red == Color::Red);
+    test(red == Color::Blue);
+    test(red != Color::Red);
+    test(red != color(1));
+    next();
+    for c in [red, color(1), color(2)] { print(c as i32); }
+    next();
+
+    // Any whole number, and it is cut like other numbers.
+    print(color(2) as u8 as i32 * 100);
+    print(color(2) as u64 as i32 + 253);
+    print(((color(2) as i8 * 50) as u8 * 2) as i8 as i32);
+    next();
+
+    // One variant has nothing to compare in memory.
+    let only = Single::Only;
+    test(only == Single::Only);
+    print(only as i32);
+    next();
+    let empty = if unknown(1) == 1 { Empty::Second { } } else { Empty::First() };
+    test(empty == Empty::Second { });
+    test(empty == Empty::First());
+    print(empty as i32);
+    next();
+
+    // Inside other values, through pointers, and as an index.
+    let pixels = [Pixel { color: color(1), brightness: 20 }, Pixel { color: color(2), brightness: 30 }];
+    for p in &pixels {
+        if p.color == Color::Blue { print(p.brightness); }
+    }
+    let by_color = [10, 20, 30];
+    print(by_color[pixels[0].color as usize]);
+    next();
+    let pair = Pair(color(1), Single::Only);
+    test(pair.0 == Color::Green && pair.1 == Single::Only);
+    let p = &pair.0;
+    test(*p == Color::Green);
+    test(*p == Color::Red);
+    let c = &pixels[1].color;
+    print(*c as i32);
+    print(LIST.len() as i32);
+    next();
+
+    // Constants and global variables.
+    test(FAVORITE == Color::Green);
+    test(IS_NOT_RED);
+    test(IS_RED);
+    next();
+    test(CURRENT == Color::Green);
+    CURRENT = color(1);
+    test(CURRENT == FAVORITE);
+    next();
+
+    // The left side is read first.
+    let mut e = color(1);
+    test(e == { e = Color::Red; Color::Green });
+    e = color(1);
+    test(e == change(&e));
+    test(change(&e) == Color::Red && e == Color::Blue);
+    next();
+
+    // The largest number of its type.
+    print(many(9) as i32 - 7);
+    print((many(5) == Many::V5) as i32);
+    print(many(1) as i32);
+    next();
+
+    // Values that are made on the spot.
+    print(if color(2) == { let c = Color::Blue; c } { 3 } else { 4 });
+    print(match color(1) == Color::Green { true => 299, false => 0 });
+    next();
+    let mut rounds = 0;
+    for m in [Many::V0, Many::V5, Many::V9, Many::V1] {
+        if m == Many::V9 { break; }
+        rounds += m as i32 + 1;
+    }
+    print(rounds - 1);
+    next();
+    let mut state = Color::Red;
+    while state != Color::Blue {
+        state = if state == Color::Red { Color::Green } else { Color::Blue };
+        print(state as i32);
+    }
+}

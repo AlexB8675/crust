@@ -296,11 +296,12 @@ impl Needs {
         }
     }
 
-    pub fn accept(self, ty: Type) -> bool {
+    pub fn accept(self, ty: Type, program: &Program) -> bool {
         match (self, ty) {
             (_, Type::Error | Type::Never) => true,
             (Needs::Equality | Needs::IntegerOrBool, Type::Bool) => true,
             (Needs::Equality, Type::Str) | (Needs::Equality | Needs::Order, Type::Char) => true,
+            (Needs::Equality, Type::Adt(adt)) => program.adts[adt].is_plain_enum(),
             (Needs::Equality | Needs::Order | Needs::Pointer, Type::Pointer { .. }) => true,
             (Needs::SignedNumber, Type::Int(ty)) => ty.signed(),
             (needs, Type::Int(_)) => !matches!(needs, Needs::Pointer),
@@ -496,7 +497,7 @@ impl<'a> Checker<'a> {
                     (Needs::Sum, Type::Pointer { .. }) => {
                         self.not_known_yet(operand, "used as a pointer here", "*i32");
                     }
-                    (_, known) if needs.accept(known) => {}
+                    (_, known) if needs.accept(known, self.program) => {}
                     _ => self.wrong_operand(op, needs, ty, operand),
                 }
             }
@@ -506,6 +507,7 @@ impl<'a> Checker<'a> {
                     (Type::Error | Type::Never, _) | (_, Type::Error) => true,
                     _ if from == to => true,
                     (Type::Bool | Type::Char, to) => matches!(to, Type::Int(_)),
+                    (Type::Adt(adt), Type::Int(_)) => self.program.adts[adt].is_plain_enum(),
                     (Type::Int(IntType::U8), Type::Char) => true,
                     (Type::Slice { of: from, .. }, Type::Slice { of: to, .. }) => from == to,
                     (Type::Pointer { to: array, .. }, Type::Slice { of: to, .. }) => {
@@ -834,7 +836,7 @@ impl<'a> Checker<'a> {
     /// Checks that an operator works on a type, now or once the type is known.
     pub fn operand(&mut self, op: &'static str, needs: Needs, ty: TypeId, operand: ExprId) -> bool {
         match self.infer.look(ty) {
-            Look::Known(known) if needs.accept(known) => true,
+            Look::Known(known) if needs.accept(known, self.program) => true,
             Look::Known(_) => {
                 let ty = self.infer.shallow(ty);
                 self.wrong_operand(op, needs, ty, operand);

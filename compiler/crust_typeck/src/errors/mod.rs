@@ -11,7 +11,7 @@ pub(crate) use constants::{needs_itself, not_constant};
 pub(crate) use members::{declared_differently, not_for_c};
 
 use crust_diagnostics::{Code, Diagnostic};
-use crust_hir::{ExprId, ExprKind};
+use crust_hir::{AdtKind, ExprId, ExprKind};
 use crust_resolve::FnId;
 use crust_source::{Ident, Span};
 
@@ -245,12 +245,22 @@ impl Checker<'_> {
     }
 
     pub fn wrong_operand(&mut self, op: &str, needs: Needs, ty: TypeId, operand: ExprId) {
+        if let Type::Adt(adt) = self.infer.types.get(ty)
+            && self.program.adts[adt].kind == AdtKind::Enum
+        {
+            let help = if self.program.adts[adt].is_plain_enum() {
+                format!("write `{} as i32` for the number of its variant", self.name_or(operand, "value"))
+            } else {
+                "use a `match`, because it has variants with fields".into()
+            };
+            return self.does_not_work_on(op, ty, operand, help);
+        }
         let works_on = match needs {
             Needs::Number => "numbers",
             Needs::SignedNumber => "signed numbers",
             Needs::Sum => "numbers and pointers",
             Needs::Order => "numbers, characters and pointers",
-            Needs::Equality => "numbers, characters, text, pointers and `bool`",
+            Needs::Equality => "numbers, characters, text, pointers, `bool`, and enums without fields",
             Needs::Pointer if matches!(self.infer.look(ty), Look::Known(Type::Slice { .. })) => {
                 let name = self.name_or(operand, "slice");
                 return self.does_not_work_on(
@@ -295,6 +305,12 @@ impl Checker<'_> {
                 Some("only a `u8` can become a `char`, so convert it to that first")
             }
             (Type::Str | Type::Slice { .. }, Type::Pointer { .. }) => Some("write `as_ptr()` instead"),
+            (Type::Adt(adt), Type::Int(_)) if self.program.adts[adt].kind == AdtKind::Enum => {
+                Some("use a `match`, because it has variants with fields")
+            }
+            (Type::Int(_), Type::Adt(adt)) if self.program.adts[adt].kind == AdtKind::Enum => {
+                Some("use a `match`, because not every number has a variant")
+            }
             _ => None,
         };
         let (from, to) = (self.name_of(from), self.name_of(to));

@@ -451,6 +451,10 @@ impl Builder<'_> {
                 match (self.types.get(from), self.types.get(to)) {
                     _ if from == to => Rvalue::Use(value),
                     (Type::Pointer { .. }, Type::Slice { .. }) => self.whole_array(value, from),
+                    (Type::Adt(_), _) => {
+                        let number = self.variant_number(value, span);
+                        if to == TypeId::U32 { Rvalue::Use(number) } else { Rvalue::Cast(number, to) }
+                    }
                     _ => Rvalue::Cast(value, to),
                 }
             }
@@ -479,7 +483,20 @@ impl Builder<'_> {
                     _ => equal,
                 }
             }
+            Type::Adt(_) => {
+                let (left, right) = (self.variant_number(left, span), self.variant_number(right, span));
+                Rvalue::Binary(op, left, right)
+            }
             _ => self.arithmetic(op, left, right, span),
+        }
+    }
+
+    /// The number of the variant that a finished enum is.
+    fn variant_number(&mut self, value: Operand, span: Span) -> Operand {
+        match value {
+            Operand::Copy(place) => self.store(Rvalue::VariantOf(place), TypeId::U32, span),
+            // Nothing is built after something that never finishes, so any number will do.
+            _ => Operand::Int(0, TypeId::U32),
         }
     }
 

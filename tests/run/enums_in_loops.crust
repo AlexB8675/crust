@@ -1,0 +1,183 @@
+// stdout: 1803 693 2612 75
+
+extern "C" {
+    fn _rotl(n: u32, by: i32) -> u32;
+    fn putchar(c: i32) -> i32;
+}
+
+fn unknown(n: i32) -> i32 { _rotl(n as u32, 0) as i32 }
+
+fn print(n: i32) {
+    if n >= 10 { print(n / 10); }
+    putchar('0' as i32 + n % 10);
+}
+
+struct Pair { x: i32, y: i32 }
+enum Color { Red, Green, Blue }
+enum Solo { Only }
+
+const EQ_CONST: bool = Color::Green == Color::Green && Color::Red != Color::Blue;
+const IDX_CONST: usize = Color::Blue as usize;
+const SOLO_CONST: i32 = Solo::Only as i32;
+
+static mut GLOBAL_ARR: [i32; 3] = [10, 20, 30];
+
+fn bump_global() {
+    GLOBAL_ARR[1] = 500;
+    GLOBAL_ARR[2] = 600;
+}
+
+fn labels_chars_and_breaks() -> i32 {
+    let ch = loop {
+        if unknown(1) != 0 { break 'a'; }
+        break 'z';
+    };
+    let shadowed = 'a: loop {
+        let inner = 'a: loop {
+            break 'a 'b';
+        };
+        break 'a (inner as i32) - ('a' as i32);
+    };
+    let init_in_loop: i32;
+    let k = unknown(2);
+    loop {
+        if k == 2 { init_in_loop = 10; break; }
+        init_in_loop = 20;
+        break;
+    }
+    let mut p = Pair { x: unknown(3), y: unknown(7) };
+    p = 'swap: loop {
+        let _unused = loop {
+            if unknown(1) != 0 {
+                break 'swap Pair { x: p.y, y: p.x };
+            }
+            break 0;
+        };
+        break 'swap p;
+    };
+    ((ch as i32) - ('a' as i32)) + shadowed * 1000 + init_in_loop * 10 + p.x * 100 + p.y
+}
+
+fn range_extremes_and_eval_order() -> i32 {
+    let mut c1 = 0;
+    for mut i in 0..=255u8 {
+        let last = i == 255;
+        i = 0;
+        if last { c1 += 1; continue; }
+        c1 += 1;
+    }
+    let mut c2 = 0;
+    let lo = (unknown(0) - 128) as i8;
+    let mut hi = unknown(127) as i8;
+    for i in lo..=hi {
+        if i == 125 { hi = 0; }
+        if i == 0 { continue; }
+        c2 += 1;
+    }
+    let mut c3 = 0;
+    for _ in 127i8..=-128i8 { c3 += 1; }
+    let mut start = unknown(2);
+    let mut sum = 0;
+    for i in start..({ start = 10; 5 }) {
+        sum += i;
+    }
+    let mut labeled = 0;
+    'outer: for y in 0..=3 {
+        for x in 0..3 {
+            if x == 1 { continue 'outer; }
+            labeled += y * 10 + x;
+        }
+    }
+    let mut in_expr = 0;
+    let mut step = 0;
+    let escaped = 'run: loop {
+        step += 1;
+        for i in 0..({
+            if step == 1 { in_expr += 7; continue 'run; }
+            if step == 3 { break 'run in_expr; }
+            3
+        }) {
+            in_expr += i + 1;
+        }
+        in_expr += 100;
+    };
+    c1 + c2 + c3 + sum + labeled + escaped
+}
+
+fn array_copies_and_aliasing() -> i32 {
+    let mut a = [unknown(1), 2, 3];
+    let mut s1 = 0;
+    for x in a {
+        s1 += x;
+        a[1] += 50;
+        a[2] += 50;
+    }
+    let mut ps = [Pair { x: unknown(4), y: 1 }, Pair { x: 5, y: 2 }];
+    let mut s2 = 0;
+    for Pair { x, y } in ps {
+        s2 += x + y;
+        ps[1].x = 99;
+    }
+    let mut b = [unknown(7), 8, 9];
+    let p = b.as_ptr();
+    let mut s3 = 0;
+    for x in b {
+        s3 += x;
+        *(p + 1) = 77;
+    }
+    let mut s4 = 0;
+    for x in GLOBAL_ARR {
+        s4 += x;
+        bump_global();
+    }
+    let mut u = [unknown(1), 2, 3];
+    let mut v = [100, 200, 300];
+    let mut sl: *[i32] = &u;
+    let mut s5 = 0;
+    for x in sl {
+        s5 += *x;
+        sl = &v;
+    }
+    let mut tuples = [(unknown(1), 2), (3, 4)];
+    for (x, y) in &tuples {
+        *x += *y;
+    }
+    let mut s6 = tuples[0].0 + tuples[1].0;
+    for &x in &[1, 2, 3] {
+        s6 += x;
+    }
+    let empty: [i32; 0] = [];
+    let mut s7 = 0;
+    for x in empty { s7 += x; }
+    for _ in [(); 4] { s7 += 1; }
+    s1 + s2 * 10 + s3 * 100 + s4 + s5 + s6 + s7
+}
+
+fn plain_enums_and_eval_order() -> i32 {
+    let table = [10, 20, 30];
+    let mut c = if unknown(1) != 0 { Color::Red } else { Color::Green };
+    let lhs_first = c == { c = Color::Blue; Color::Red };
+    let p = &c;
+    let ptr_eq = *p == Color::Blue;
+    let solo = Solo::Only;
+    let solo_ok = solo == Solo::Only && !(solo != Solo::Only);
+    let mut out = 0;
+    if EQ_CONST { out += 1; }
+    if lhs_first { out += 2; }
+    if ptr_eq { out += 4; }
+    if solo_ok { out += 8; }
+    out + table[IDX_CONST] + table[c as usize] + SOLO_CONST + (solo as i32)
+}
+
+fn main() {
+    let results = [
+        labels_chars_and_breaks(),
+        range_extremes_and_eval_order(),
+        array_copies_and_aliasing(),
+        plain_enums_and_eval_order(),
+    ];
+    for i in 0..results.len() {
+        if i > 0 { putchar(' ' as i32); }
+        print(results[i]);
+    }
+}

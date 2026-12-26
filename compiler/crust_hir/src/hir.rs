@@ -395,6 +395,11 @@ impl AdtKind {
 }
 
 impl Adt {
+    /// Whether this is an enum without fields in any of its variants. Its values can be compared, and are numbers.
+    pub fn is_plain_enum(&self) -> bool {
+        self.kind == AdtKind::Enum && self.variants.iter().all(|variant| variant.fields.is_empty())
+    }
+
     /// The name of a variant as it is used in the module of the enum: `Value::Null`, or only `Point` for a struct.
     pub fn variant_name(&self, variant: u32, names: &Interner) -> String {
         let name = names.get(self.name.name);

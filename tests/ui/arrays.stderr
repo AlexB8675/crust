@@ -202,7 +202,7 @@ error[E0305]: `==` doesn't work on `[i32; 3]`
 43 |     a == a;
    |     ^ this is `[i32; 3]`
    |
-   = help: `==` works on numbers, characters, text, pointers and `bool`
+   = help: `==` works on numbers, characters, text, pointers, `bool`, and enums without fields
 
 error[E0311]: `[i32; 3]` has no field `len`
   --> arrays.crust:44:7

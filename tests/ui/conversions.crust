@@ -4,3 +4,18 @@ fn main() {
     yes as f64;
     1.5 as ();
 }
+
+enum Color { Red, Green }
+enum Shape { Circle(i32), Point }
+struct Nothing { }
+
+fn enums(c: Color, s: Shape, p: *Color) {
+    s as i32;
+    Shape::Point as i32;
+    c as f64;
+    c as bool;
+    1 as Color;
+    c as Shape;
+    p as i32;
+    Nothing { } as i32;
+}

@@ -1191,7 +1191,11 @@ fn array_help() {
         ("u as char", E0306, "only a `u8` can become a `char`, so convert it to that first"),
         ("t as *const u8", E0306, "write `as_ptr()` instead"),
         ("s as *const [u8]", E0306, ""),
-        ("s == s", E0305, "`==` works on numbers, characters, text, pointers and `bool`"),
+        (
+            "s == s",
+            E0305,
+            "`==` works on numbers, characters, text, pointers, `bool`, and enums without fields",
+        ),
         ("t < t", E0305, "`<` works on numbers, characters and pointers"),
         ("s.len", E0311, "call it with `len()`"),
         ("a.lenn()", E0311, "did you mean `len`?"),
@@ -1603,7 +1607,7 @@ fn members_of_enums() {
         ("v.is_nul();", E0311, "did you mean `is_null`?"),
         ("V::Number(1);", E0300, "write `1.0`"),
         ("V::Pair { a: 1, b: 2.0 };", E0300, ""),
-        ("v == v;", E0305, "`==` works on numbers, characters, text, pointers and `bool`"),
+        ("v == v;", E0305, "use a `match`, because it has variants with fields"),
     ] {
         let error = error(&source(body));
         assert_eq!((error.code, error.help.as_deref().unwrap_or_default()), (want, help_text), "{body}");

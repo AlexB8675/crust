@@ -225,6 +225,6 @@ error[E0305]: `==` doesn't work on `Point`
 50 |     p == p;
    |     ^ this is `Point`
    |
-   = help: `==` works on numbers, characters, text, pointers and `bool`
+   = help: `==` works on numbers, characters, text, pointers, `bool`, and enums without fields
 
 30 errors

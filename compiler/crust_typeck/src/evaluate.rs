@@ -407,7 +407,7 @@ impl Evaluator<'_> {
                 return None;
             }
         }
-        use ConstValue::{Bool, Char, Float, Int, Str};
+        use ConstValue::{Aggregate, Bool, Char, Float, Int, Str};
         let (first, second) = (first?, second?);
         if matches!(ty, Type::Pointer { .. }) {
             return self.unknown_address(id);
@@ -418,6 +418,9 @@ impl Evaluator<'_> {
             (Bool(first), Bool(second)) => first.partial_cmp(second),
             (Char(first), Char(second)) => first.partial_cmp(second),
             (Str(first), Str(second)) => self.names.get(*first).partial_cmp(self.names.get(*second)),
+            (Aggregate { variant: first, .. }, Aggregate { variant: second, .. }) => {
+                first.partial_cmp(second)
+            }
             _ => return None,
         };
         if op.is_comparison() {

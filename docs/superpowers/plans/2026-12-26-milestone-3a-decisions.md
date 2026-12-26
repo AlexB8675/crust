@@ -45,3 +45,10 @@ ones ran without a change.
   same with both. *If wrong:* one line.
 - After `for i in 0..{ 3 }`, a `{` on the next line starts a new block, so the range has no end. Why: a forgotten end is
   as likely as forgotten parentheses. *If wrong:* one condition in the parser.
+
+## Comparing enums without fields
+
+- A variant such as `First()` or `Second { }` has no fields either, so its enum can be compared. Why: only the number of
+  the variant matters. *If wrong:* one function.
+- `<` on such an enum stays an error that suggests `as i32`, and a number never becomes an enum. Why: the order of the
+  variants is seldom meant, and not every number has a variant. *If wrong:* a line in the table of operators.
