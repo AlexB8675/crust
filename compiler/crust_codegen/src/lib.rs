@@ -8,7 +8,6 @@ mod debug_info;
 mod function;
 mod llvm;
 mod memory;
-#[cfg_attr(not(test), expect(dead_code, reason = "the next commit uses it"))]
 mod merge;
 mod restrict;
 mod runtime;

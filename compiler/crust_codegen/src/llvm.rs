@@ -8,6 +8,9 @@
 #![warn(clippy::undocumented_unsafe_blocks)]
 
 use std::ffi::{CStr, CString, c_char};
+use std::hash::Hash;
+#[cfg(test)]
+use std::mem;
 use std::ptr;
 use std::sync::Once;
 
@@ -15,13 +18,17 @@ use llvm_sys::analysis::*;
 use llvm_sys::core::*;
 use llvm_sys::debuginfo::*;
 use llvm_sys::error::*;
+#[cfg(test)]
+use llvm_sys::ir_reader::LLVMParseIRInContext2;
 use llvm_sys::prelude::*;
 use llvm_sys::support::LLVMParseCommandLineOptions;
 use llvm_sys::target::*;
 use llvm_sys::target_machine::*;
 use llvm_sys::transforms::pass_builder::*;
 use llvm_sys::*;
+use rustc_hash::FxHashMap;
 
+use crate::merge::{Input, Phi, equal_phis};
 use crate::{CodegenError, Options, Profile};
 
 /// The names of the processors that LLVM groups by what they can do. `native` is this computer's own.
@@ -198,6 +205,82 @@ fn list<T>(first: *mut T, next: impl Fn(*mut T) -> *mut T) -> impl Iterator<Item
     std::iter::successors(valid(first), move |item| valid(next(*item)))
 }
 
+/// The blocks of a function, or none if it has no body.
+///
+/// # Safety
+/// The function must be alive, and must keep its blocks until the end of the list.
+unsafe fn blocks_of(function: LLVMValueRef) -> impl Iterator<Item = LLVMBasicBlockRef> {
+    // SAFETY: the caller promises this for the function, and each block is one of its own.
+    unsafe { list(LLVMGetFirstBasicBlock(function), |block| LLVMGetNextBasicBlock(block)) }
+}
+
+/// The instructions of a block.
+///
+/// # Safety
+/// The block must be alive, and must keep its instructions until the end of the list.
+unsafe fn instructions_of(block: LLVMBasicBlockRef) -> impl Iterator<Item = LLVMValueRef> {
+    // SAFETY: the caller promises this for the block, and each instruction is one of its own.
+    unsafe { list(LLVMGetFirstInstruction(block), |instruction| LLVMGetNextInstruction(instruction)) }
+}
+
+/// Numbers for things in the order in which they are first seen, so that no address decides anything.
+struct Numbers<T>(FxHashMap<T, u32>);
+
+impl<T: Eq + Hash> Numbers<T> {
+    fn new() -> Self {
+        Self(FxHashMap::default())
+    }
+
+    fn of(&mut self, thing: T) -> u32 {
+        let next = self.0.len() as u32;
+        *self.0.entry(thing).or_insert(next)
+    }
+}
+
+/// Replaces copies in one function, as in [`Session::merge_copies`].
+///
+/// # Safety
+/// The function must be alive, and follow LLVM's rules.
+unsafe fn merge_copies_in(function: LLVMValueRef) -> usize {
+    // SAFETY: nothing changes until `same` is finished. Phis are always the first instructions of their block. After that,
+    // each phi is deleted at most once, and `equal_phis` never replaces the first phi of a group, so it stays alive.
+    unsafe {
+        let is_phi = |instruction: &LLVMValueRef| !LLVMIsAPHINode(*instruction).is_null();
+        let phis: Vec<_> =
+            blocks_of(function).flat_map(|block| instructions_of(block).take_while(is_phi)).collect();
+        // Each phi gets its place before the first input is read, because inputs can be phis that come later.
+        let places: FxHashMap<_, _> = phis.iter().copied().zip(0..).collect();
+        let (mut blocks, mut kinds, mut others) = (Numbers::new(), Numbers::new(), Numbers::new());
+        let read = phis.iter().map(|&phi| {
+            let block = blocks.of(LLVMGetInstructionParent(phi));
+            // Phis of floats can carry promises, such as that the value is never NaN.
+            let promises = if LLVMCanValueUseFastMathFlags(phi) != 0 { LLVMGetFastMathFlags(phi) } else { 0 };
+            let kind = kinds.of((LLVMTypeOf(phi), promises));
+            let inputs = (0..LLVMCountIncoming(phi)).map(|index| {
+                let value = LLVMGetIncomingValue(phi, index);
+                let input = match places.get(&value) {
+                    Some(&place) => Input::Phi(place),
+                    None => Input::Other(others.of(value)),
+                };
+                (blocks.of(LLVMGetIncomingBlock(phi, index)), input)
+            });
+            Phi { block, kind, inputs: inputs.collect() }
+        });
+        let same = equal_phis(&read.collect::<Vec<_>>());
+
+        let mut count = 0;
+        for (&phi, &first) in phis.iter().zip(&same) {
+            let first = phis[first as usize];
+            if first != phi {
+                LLVMReplaceAllUsesWith(phi, first);
+                LLVMInstructionEraseFromParent(phi);
+                count += 1;
+            }
+        }
+        count
+    }
+}
+
 /// The number of an attribute.
 fn attribute_kind(name: &str) -> u32 {
     // SAFETY: LLVM only reads the name.
@@ -221,6 +304,29 @@ impl Session {
             LLVMDisposeTargetData(layout);
             Ok(Self { context, module, builder: LLVMCreateBuilderInContext(context), machine })
         }
+    }
+
+    /// Reads a module from LLVM's text form.
+    #[cfg(test)]
+    pub fn from_ir(ir: &str) -> Self {
+        let options = Options {
+            profile: Profile::Release,
+            cpu: crate::DEFAULT_CPU.into(),
+            ignore_restrict: false,
+            debug_info: false,
+        };
+        let mut session = Self::new(&options).unwrap();
+        let (mut module, mut message) = (ptr::null_mut(), ptr::null_mut());
+        // SAFETY: LLVM copies the text into the buffer, which is freed after its only use. LLVM sets the message if it
+        // fails, and the module if it doesn't. The session gets the new module in place of its empty one.
+        unsafe {
+            let buffer = LLVMCreateMemoryBufferWithMemoryRangeCopy(ir.as_ptr().cast(), ir.len(), NO_NAME);
+            let failed = LLVMParseIRInContext2(session.context, buffer, &mut module, &mut message) != 0;
+            LLVMDisposeMemoryBuffer(buffer);
+            assert!(!failed, "{}", take_text(message));
+            LLVMDisposeModule(mem::replace(&mut session.module, module));
+        }
+        session
     }
 
     // Types and constants
@@ -595,6 +701,12 @@ impl Session {
         }
     }
 
+    /// All functions, also those without a body. None may be added or removed before the end of the list.
+    fn functions(&self) -> impl Iterator<Item = LLVMValueRef> {
+        // SAFETY: the module is alive, and each function is one of its own.
+        unsafe { list(LLVMGetFirstFunction(self.module), |function| LLVMGetNextFunction(function)) }
+    }
+
     /// Keeps LLVM from inlining a call in the first round of [`Self::optimize`].
     pub fn hold_back(&self, call: Value) {
         // SAFETY: the call and the attribute belong to this session, and the kind is one that LLVM knows.
@@ -607,15 +719,10 @@ impl Session {
     /// The calls that [`Self::hold_back`] was used for, and copies of them.
     fn held_back(&self) -> Vec<LLVMValueRef> {
         let (place, kind) = (LLVMAttributeFunctionIndex, attribute_kind(NO_INLINING));
-        // SAFETY: the module is alive, and nothing changes while the list is made. Only calls are asked for attributes.
+        // SAFETY: nothing changes while the list is made. Only calls are asked for attributes.
         unsafe {
-            let functions = list(LLVMGetFirstFunction(self.module), |function| LLVMGetNextFunction(function));
-            let blocks = functions.flat_map(|function| {
-                list(LLVMGetFirstBasicBlock(function), |block| LLVMGetNextBasicBlock(block))
-            });
-            let instructions = blocks.flat_map(|block| {
-                list(LLVMGetFirstInstruction(block), |instruction| LLVMGetNextInstruction(instruction))
-            });
+            let blocks = self.functions().flat_map(|function| blocks_of(function));
+            let instructions = blocks.flat_map(|block| instructions_of(block));
             let is_held_back = |instruction: &LLVMValueRef| {
                 !LLVMIsACallInst(*instruction).is_null()
                     && !LLVMGetCallSiteEnumAttribute(*instruction, place, kind).is_null()
@@ -697,6 +804,14 @@ impl Session {
             (failed != 0, take_text(message))
         };
         if failed { Err(CodegenError::Llvm(format!("invalid LLVM IR: {message}"))) } else { Ok(()) }
+    }
+
+    /// Replaces phis that always have the same value by one of them, and returns how many are gone. LLVM only does so if
+    /// no loop is involved.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the next commit uses it"))]
+    pub fn merge_copies(&self) -> usize {
+        // SAFETY: the functions belong to this session, and none is added or removed.
+        self.functions().map(|function| unsafe { merge_copies_in(function) }).sum()
     }
 
     pub fn optimize(&self, profile: Profile) -> Result<(), CodegenError> {

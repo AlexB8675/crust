@@ -9,6 +9,7 @@ use crate::Profile::{Debug, Dev, Release};
 use crate::*;
 
 mod debug_info;
+mod merging;
 mod restrict;
 
 const SUM: &str = include_str!("../../../tests/run/sum.crust");
