@@ -216,6 +216,15 @@ pub enum MatchSource {
     IfLet,
 }
 
+/// What an [`ExprKind::For`] goes through.
+#[derive(Clone, Copy, Debug)]
+pub enum ForValues {
+    /// The whole numbers from the first one on. The last one is only part of it if it is `inclusive`.
+    Range { from: ExprId, to: ExprId, inclusive: bool },
+    /// The values in an array or a slice.
+    Each(ExprId),
+}
+
 /// How a [`ExprKind::Loop`] is written.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LoopSource {
@@ -343,6 +352,13 @@ pub enum ExprKind {
         source: LoopSource,
         body: ExprId,
     },
+    /// The values are read once, before the first round. In each round, one of them goes into the pattern.
+    For {
+        id: LoopId,
+        pattern: Pattern,
+        values: ForValues,
+        body: ExprId,
+    },
     Break {
         target: LoopId,
         value: Option<ExprId>,
@@ -430,6 +446,15 @@ impl ExprKind {
         matches!(self, Local(_) | Static(_) | Deref(_) | Index { .. } | Field { .. } | Error)
     }
 
+    /// The number and the body of a loop. What a `for` goes through isn't part of the body, and `break` and `continue`
+    /// there mean another loop.
+    pub fn as_loop(&self) -> Option<(LoopId, ExprId)> {
+        match self {
+            ExprKind::Loop { id, body, .. } | ExprKind::For { id, body, .. } => Some((*id, *body)),
+            _ => None,
+        }
+    }
+
     /// Calls `visit` for each expression directly inside this one, in the order they are evaluated. The literals in
     /// patterns are among them.
     pub fn for_each_child(&self, mut visit: impl FnMut(ExprId)) {
@@ -474,6 +499,14 @@ impl ExprKind {
                     pattern.for_each_literal(&mut visit);
                     guard.iter().chain([body]).copied().for_each(&mut visit);
                 }
+            }
+            ExprKind::For { pattern, values, body, .. } => {
+                match *values {
+                    ForValues::Range { from, to, .. } => [from, to].into_iter().for_each(&mut visit),
+                    ForValues::Each(values) => visit(values),
+                }
+                pattern.for_each_literal(&mut visit);
+                visit(*body);
             }
             ExprKind::Return(value) | ExprKind::Break { value, .. } => {
                 value.iter().copied().for_each(visit);

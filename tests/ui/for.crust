@@ -1,0 +1,44 @@
+struct Point { x: i32, y: i32 }
+
+fn not_a_range(count: i32, p: Point, c: bool) {
+    for i in 10 { i; }
+    for i in count { i; }
+    for i in c { i; }
+    for i in p { i.x; }
+}
+
+fn ends(count: u8, wide: i64) {
+    for i in 0..wide + count { i; }
+    for i in count..wide { i; }
+    for i in 0.5..2.5 { i; }
+    for c in 'a'..='z' { c; }
+    for i in 0..300 { let n: u8 = i; }
+    for i in 0.. { i; }
+    for i in ..3 { i; }
+    for i in 0..= { i; }
+    for i in 0..{ count } { i; }
+}
+
+fn heads(n: i32) {
+    for (i = 0; i < n; i++) { i; }
+    for i 0..n { i; }
+    for i in Point { x: 1, y: 2 }.x..n { i; }
+}
+
+fn patterns(n: i32) {
+    for 0 in 0..3 { }
+    for (a, b) in 0..3 { a; b; }
+    for i in 0..n { i = 5; }
+}
+
+fn outside(n: i32) {
+    'a: for i in 0..({ break 'a; n }) { }
+    for i in 0..({ break; n }) { }
+    for i in 0..i { }
+    for i in 0..n { break i; }
+    for i in 0..n { i }
+}
+
+const FOR: i32 = { for i in 0..3 { } 1 };
+
+fn main() { }

@@ -1,0 +1,180 @@
+error[E0323]: a `for` can't go through a whole number
+ --> for.crust:4:14
+  |
+4 |     for i in 10 { i; }
+  |              ^^ this is a whole number
+  |
+  = help: write `0..10` to count
+
+error[E0323]: a `for` can't go through `i32`
+ --> for.crust:5:14
+  |
+5 |     for i in count { i; }
+  |              ^^^^^ this is `i32`
+  |
+  = help: write `0..count` to count
+
+error[E0323]: a `for` can't go through `bool`
+ --> for.crust:6:14
+  |
+6 |     for i in c { i; }
+  |              ^ this is `bool`
+  |
+  = help: it goes through ranges, such as `0..n`
+
+error[E0323]: a `for` can't go through `Point`
+ --> for.crust:7:14
+  |
+7 |     for i in p { i.x; }
+  |              ^ this is `Point`
+  |
+  = help: it goes through ranges, such as `0..n`
+
+error[E0300]: expected `i64`, found `u8`
+  --> for.crust:11:24
+   |
+11 |     for i in 0..wide + count { i; }
+   |                 ---- this is `i64`
+   |                        ^^^^^ this is `u8`
+   |
+   = help: convert it with `count as i64`
+
+error[E0300]: expected `u8`, found `i64`
+  --> for.crust:12:21
+   |
+12 |     for i in count..wide { i; }
+   |              ----- this is `u8`
+   |                     ^^^^ this is `i64`
+   |
+   = help: convert it with `count as i64`
+
+error[E0305]: `..` doesn't work on `f64`
+  --> for.crust:13:14
+   |
+13 |     for i in 0.5..2.5 { i; }
+   |              ^^^ this is `f64`
+   |
+   = help: `..` works on whole numbers
+
+error[E0305]: `..=` doesn't work on `char`
+  --> for.crust:14:14
+   |
+14 |     for c in 'a'..='z' { c; }
+   |              ^^^ this is `char`
+   |
+   = help: `..=` works on whole numbers
+
+error[E0308]: `300` doesn't fit in `u8`
+  --> for.crust:15:17
+   |
+15 |     for i in 0..300 { let n: u8 = i; }
+   |                 ^^^ `u8` holds 0 to 255
+
+error[E0100]: this range has no end
+  --> for.crust:16:14
+   |
+16 |     for i in 0.. { i; }
+   |              ^^^
+   |
+   = help: write the end after the `..`, or count in a `loop`
+
+error[E0100]: this range has no first number
+  --> for.crust:17:14
+   |
+17 |     for i in ..3 { i; }
+   |              ^^^
+   |
+   = help: write `0..n` to start at 0
+
+error[E0100]: expected the last number of the range, found `{`
+  --> for.crust:18:19
+   |
+18 |     for i in 0..= { i; }
+   |                   ^
+
+error[E0100]: a block at the end of a range needs parentheses here
+  --> for.crust:19:17
+   |
+19 |     for i in 0..{ count } { i; }
+   |                 ^
+   |
+   = help: write `( … )` around it, or calculate it before the loop
+
+error[E0100]: a `for` goes through values, and has no condition
+  --> for.crust:23:9
+   |
+23 |     for (i = 0; i < n; i++) { i; }
+   |         ^^^^^^^^^^^^^^^^^^^
+   |
+   = help: write `for i in 0..n { … }`, or use a `while` for other steps
+
+error[E0100]: expected `in`, found a number
+  --> for.crust:24:11
+   |
+24 |     for i 0..n { i; }
+   |           ^
+
+error[E0100]: a struct literal needs parentheses here
+  --> for.crust:25:14
+   |
+25 |     for i in Point { x: 1, y: 2 }.x..n { i; }
+   |              ^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: write `(Point { … })`, so that the `{` doesn't look like the start of the block
+
+error[E0313]: `-2147483648..=-1` is not covered
+  --> for.crust:29:9
+   |
+29 |     for 0 in 0..3 { }
+   |         ^ this must fit every value
+   |
+   = help: write a name here, and a `match` in the loop
+
+error[E0300]: expected a whole number, found `(_, _)`
+  --> for.crust:30:9
+   |
+30 |     for (a, b) in 0..3 { a; b; }
+   |         ^^^^^^ this is `(_, _)`
+   |                   - this is a whole number
+
+error[E0213]: there is no loop called `'a` around this
+  --> for.crust:35:30
+   |
+35 |     'a: for i in 0..({ break 'a; n }) { }
+   |                              ^^
+   |
+   = help: write `'a'` for the character, or `'a:` in front of a loop
+
+error[E0203]: `break` can only be used inside the body of a loop
+  --> for.crust:36:20
+   |
+36 |     for i in 0..({ break; n }) { }
+   |                    ^^^^^
+
+error[E0200]: unknown name `i`
+  --> for.crust:37:17
+   |
+37 |     for i in 0..i { }
+   |                 ^ not found
+
+error[E0324]: only a `loop` can have a value
+  --> for.crust:38:21
+   |
+38 |     for i in 0..n { break i; }
+   |                     ^^^^^^^ this leaves a `for`
+   |
+   = help: a `while` or a `for` can also end without a `break`; use a variable for the value
+
+error[E0300]: expected `()`, found `i32`
+  --> for.crust:39:21
+   |
+39 |     for i in 0..n { i }
+   |                     ^ this is `i32`
+
+error[E0310]: a constant value can't have loops in it
+  --> for.crust:42:20
+   |
+42 | const FOR: i32 = { for i in 0..3 { } 1 };
+   |                    ^^^^^^^^^^^^^^^^^ not a constant
+
+24 errors

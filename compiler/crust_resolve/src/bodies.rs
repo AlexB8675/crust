@@ -259,6 +259,13 @@ impl Resolver<'_> {
                 self.block(body);
                 self.scopes.leave(scope);
             }
+            ExprKind::For { pattern, values, body, .. } => {
+                self.expr(values);
+                let scope = self.scopes.enter();
+                self.pattern(pattern);
+                self.block(body);
+                self.scopes.leave(scope);
+            }
             ExprKind::Block(block) => self.block(block),
             ExprKind::Return(value) | ExprKind::Break { value, .. } => self.exprs(value.as_deref()),
             ExprKind::Int { .. }

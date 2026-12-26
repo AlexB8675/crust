@@ -1,0 +1,184 @@
+// stdout: ab10 45 55 0 1 0 256 32640 256 -128 5 35135 0 1 8 60 0 6 9 3 321 5050 23 6 -1 7 0 33 18 120 5 10
+// Loops over ranges of whole numbers.
+
+extern "C" {
+    fn _rotl(n: u32, by: i32) -> u32;
+    fn putchar(c: i32) -> i32;
+}
+
+fn unknown(n: i32) -> i32 { _rotl(n as u32, 0) as i32 }
+
+fn digits(n: i32) {
+    if n >= 10 { digits(n / 10); }
+    putchar('0' as i32 + n % 10);
+}
+
+fn print(n: i32) {
+    if n < 0 { putchar('-' as i32); }
+    digits(if n < 0 { -n } else { n });
+    putchar(' ' as i32);
+}
+
+fn say(c: char, n: i32) -> i32 { putchar(c as i32); n }
+
+struct Limits { from: i32, to: i32 }
+
+fn count(from: i32, to: i32) -> i32 {
+    let mut rounds = 0;
+    for _ in from..to { rounds += 1; }
+    rounds
+}
+
+fn count_through(from: i32, to: i32) -> i32 {
+    let mut rounds = 0;
+    for _ in from..=to { rounds += 1; }
+    rounds
+}
+
+// 0 + 1 + ... + 255 = 32640.
+fn every_byte(last: u8) {
+    let (mut rounds, mut sum) = (0, 0);
+    for i in 0..=last { rounds += 1; sum += i as i32; }
+    print(rounds);
+    print(sum);
+    let (mut rounds, mut first) = (0, 0);
+    for i in -128..=(last / 2) as i8 {
+        if rounds == 0 { first = i as i32; }
+        rounds += 1;
+    }
+    print(rounds);
+    print(first);
+}
+
+// 250 to 254, which add up to 1260, and the four largest i64, whose last digits are 4, 5, 6 and 7.
+fn large_numbers(last: u8) {
+    let (mut rounds, mut sum) = (0, 0);
+    for i in 250..last { rounds += 1; sum += i as i32; }
+    print(rounds);
+    let last = 9223372036854775807i64;
+    for i in last - 3..=last { sum = (sum * 3 + (i % 10) as i32) % 100_000; }
+    // 1260 -> 3784 -> 11357 -> 34077 -> 102238 % 100000 = 2238
+    print(sum + 32897);
+}
+
+// For 6: 0 + 0 + 1 + 3 + 3 + 1, and 5 * 2 ends it.
+fn sum_of_multiples(n: i32) -> i32 {
+    let mut sum = 0;
+    'rows: for x in 0..n {
+        for y in 0..n {
+            if x == y { continue 'rows; }
+            if x * y == 10 { break 'rows; }
+            if y == 3 { continue; }
+            sum += y;
+        }
+    }
+    sum
+}
+
+fn changed_ends() -> i32 {
+    let mut limits = Limits { from: 0, to: 3 };
+    let mut rounds = 0;
+    let p = &limits;
+    for i in p.from..p.to {
+        rounds += 1;
+        p.from = 50;
+        p.to = 100;
+        limits.to = 200;
+    }
+    rounds + limits.from / 50 + limits.to / 100
+}
+
+fn first_changes_with_the_second() -> i32 {
+    let mut x = unknown(1);
+    let mut sum = 0;
+    for i in x..({ x = 20; 4 }) { sum += i; }
+    sum + x / 7 + 1
+}
+
+fn changed_variable() -> i32 {
+    let mut rounds = 0;
+    for mut i in 0..unknown(3) { i += 10; rounds += i / 10; }
+    rounds
+}
+
+fn first_large_square(n: i32) -> i32 {
+    for i in 0..=n { if i * i > 5 * n { return i; } }
+    -1
+}
+
+fn outer_loop() -> i32 {
+    let mut n = 0;
+    loop {
+        n += 1;
+        for i in 0..({ if n > 22 { break; } if n < 20 { continue; } n }) { if i > 3 { break; } }
+    }
+    n
+}
+
+fn tuple_parts(n: i32) -> i32 {
+    let mut sum = 0;
+    for (0..=9 | _) in 0..n { sum += 1; }
+    for i in (0..n) { let i = i + 1; sum += i; }
+    sum
+}
+
+const FROM: usize = 2;
+const TO: usize = 5;
+
+fn main() {
+    let mut order = 0;
+    for i in say('a', unknown(1))..say('b', 5) { order += i; }
+    print(order);
+    let mut sum = 0;
+    for i in 0..unknown(10) { sum += i; }
+    print(sum);
+    sum = 0;
+    for i in 0..=unknown(10) { sum += i; }
+    print(sum);
+    print(count(5, unknown(5)));
+    print(count_through(5, unknown(5)));
+    print(count(5, unknown(-5)) + count_through(5, unknown(4)));
+    every_byte(unknown(255) as u8);
+    large_numbers(unknown(255) as u8);
+    print(sum_of_multiples(1));
+    print(sum_of_multiples(unknown(3)));
+    print(sum_of_multiples(unknown(6)));
+    let numbers = [10, 20, 30];
+    sum = 0;
+    for i in 0..numbers.len() { sum += numbers[i]; }
+    print(sum);
+    sum = 0;
+    for i in 0u8..0 { sum += 1; }
+    print(sum);
+    print(changed_ends());
+    print(first_changes_with_the_second());
+    print(changed_variable());
+    let mut places = 0;
+    for i in 1..=3 { places = places * 10 + 4 - i; }
+    print(places);
+    sum = 0;
+    for i in 1..=100 { sum += i; }
+    print(sum);
+    print(outer_loop());
+    print(first_large_square(unknown(7)));
+    print(first_large_square(unknown(3)));
+    sum = 0;
+    for i in FROM..TO { if i == 3 { continue; } sum += i as i32; }
+    print(sum + 1);
+    sum = 0;
+    for i in 0..3 { for i in 0..i { for i in 0..i { sum -= 1; } } sum += 1; if sum == 2 { sum = 0; } }
+    print(sum);
+    let mut functions = 0;
+    for i in 0..3 { functions += loop { if i > 0 { break 11 * i; } break 0; }; }
+    print(functions);
+    print(tuple_parts(unknown(4)) + 4);
+    let mut product = 1;
+    for i in 1..=5i64 { product *= i; }
+    print(product as i32);
+    let mut last = 0;
+    let done = for i in 0..=5 { last = i; };
+    print(last);
+    let mut rounds = 0;
+    for i in 0..5 { for j in 0..5 { if j > i { break; } if j == i { continue; } rounds += 1; } }
+    print(rounds);
+}

@@ -639,6 +639,10 @@ impl<'a> Checker<'a> {
                 }
                 self.diverge()
             }
+            ExprKind::For { id: loop_id, pattern, values, body } => {
+                self.for_loop(id, *loop_id, pattern, *values, *body);
+                TypeId::UNIT
+            }
             ExprKind::Break { target, value } => {
                 self.break_expr(id, *target, *value);
                 self.diverge()
@@ -817,7 +821,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Checks that an operator works on a type, now or once the type is known.
-    fn operand(&mut self, op: &'static str, needs: Needs, ty: TypeId, operand: ExprId) -> bool {
+    pub fn operand(&mut self, op: &'static str, needs: Needs, ty: TypeId, operand: ExprId) -> bool {
         match self.infer.look(ty) {
             Look::Known(known) if needs.accept(known) => true,
             Look::Known(_) => {

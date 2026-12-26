@@ -943,6 +943,19 @@ fn the_verifier_ignores_steps_that_nothing_uses() {
 }
 
 #[test]
+fn the_verifier_knows_counters() {
+    let mut built = built("fn f(a: bool, n: i32) { for i in 0..n { } }", RELEASE);
+    let body = built.program.fns[FnId::from_index(0)].body.as_mut().unwrap();
+    let flag = Operand::Copy(Slot::from_index(1).into());
+    for statement in body.blocks.iter_mut().flat_map(|block| &mut block.statements) {
+        if let StatementKind::Assign { value: Rvalue::Next(counter), .. } = &mut statement.kind {
+            *counter = flag;
+        }
+    }
+    assert!(verify(&built.program, &built.typed.types).unwrap_err().contains("counts on from Bool"));
+}
+
+#[test]
 fn the_verifier_knows_arrays_and_slices() {
     let source = "fn f(a: [i32; 2], s: *[i32], i: usize) -> i32 { let t = [a[1]; 3]; s[i] }";
     let problem = |change: fn(&mut Body)| {
@@ -1387,6 +1400,115 @@ fn scopes(built: &Built) -> Vec<(&str, Vec<usize>)> {
     named
         .map(|(name, scope)| (built.names.get(name.name), around(scope).map(|scope| scope.index()).collect()))
         .collect()
+}
+
+/// `continue` goes to the block that counts on. Behind the last number, nothing is added, so that never overflows.
+#[test]
+fn for_over_a_range() {
+    let f = |range: &str| {
+        format!(
+            "fn g(n: u8) {{ }} fn f(a: u8, b: u8) {{ for i in {range} {{ if i == 3 {{ continue; }} g(i); }} }}"
+        )
+    };
+    let up_to_b = "    bb0: {
+        _4 = _1;
+        goto -> bb1;
+    }
+
+    bb1: {
+        _5 = _4 < _2;
+        if _5 -> bb2 else bb5;
+    }
+
+    bb2: {
+        _3 = _4;
+        _6 = _3 == 3_u8;
+        if _6 -> bb4 else bb3;
+    }
+
+    bb3: {
+        _7 = g(_3) -> bb4;
+    }
+
+    bb4: {
+        _4 = next(_4);
+        goto -> bb1;
+    }
+
+    bb5: {
+        return;
+    }
+";
+    let through_b = "    bb0: {
+        _4 = _1;
+        _5 = _4 <= _2;
+        if _5 -> bb1 else bb5;
+    }
+
+    bb1: {
+        _3 = _4;
+        _6 = _3 == 3_u8;
+        if _6 -> bb3 else bb2;
+    }
+
+    bb2: {
+        _7 = g(_3) -> bb3;
+    }
+
+    bb3: {
+        _8 = _4 == _2;
+        if _8 -> bb5 else bb4;
+    }
+
+    bb4: {
+        _4 = next(_4);
+        goto -> bb1;
+    }
+
+    bb5: {
+        return;
+    }
+";
+    for options in [DEBUG, RELEASE] {
+        assert_eq!(blocks(&f("a..b"), options), up_to_b);
+        assert_eq!(blocks(&f("a..=b"), options), through_b);
+    }
+}
+
+#[test]
+fn the_ends_of_a_range_are_read_once() {
+    let changes = "fn f(a: i32, b: i32) { let mut x = a; let mut y = b; for i in x..y { x = 5; y = 6; } }";
+    let text = blocks(changes, RELEASE);
+    // `y` is copied before the first round, and the counter isn't `x`.
+    assert_in_order(&text, &["_6 = _4;", "_7 = _3;", "_7 < _6", "_5 = _7;", "_3 = 5_i32;", "_7 = next(_7)"]);
+    // The second end changes the first one.
+    let text = blocks("fn f(a: i32) { let mut x = a; for i in x..({ x = 9; x }) { } }", RELEASE);
+    assert_in_order(&text, &["_4 = _2;", "_2 = 9_i32;", "_5 = _4;", "_5 < _2"]);
+    // Nothing can change these, so nothing is copied.
+    let text = blocks("fn g() { } fn f(a: i32) { for i in 0..a { g(); } }", RELEASE);
+    assert_in_order(&text, &["_3 = 0_i32;", "_3 < _1", "_2 = _3;"]);
+}
+
+#[test]
+fn loops_that_are_left_at_once() {
+    // Nothing counts on if no round gets to its end.
+    let text = blocks("fn f(a: i32) -> i32 { for i in 0..=a { return i; } 7 }", RELEASE);
+    assert!(!text.contains("next("), "{text}");
+    // An end that never finishes.
+    let text = blocks("fn f() -> i32 { for i in 0..(return 3) { } 7 }", RELEASE);
+    assert_eq!(text, "    bb0: {\n        _0 = 3_i32;\n        return;\n    }\n");
+}
+
+#[test]
+fn a_loop_variable_has_a_scope_of_its_own() {
+    let source = "fn g(n: i32) { } fn f(i: i32) {
+        for i in 0..i { let j = i; g(j); }
+        for 0..=9 | _ in 0..i { let k = 1; }
+        let last = 2;
+    }";
+    let want =
+        [("i", vec![0]), ("i", vec![1, 0]), ("j", vec![2, 1, 0]), ("k", vec![3, 0]), ("last", vec![4, 0])];
+    assert_eq!(scopes(&built(source, RELEASE)), want);
 }
 
 #[test]

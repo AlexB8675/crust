@@ -454,6 +454,15 @@ impl Printer<'_> {
                 self.let_condition(pattern, value);
                 self.branches(body, None);
             }
+            ExprKind::For { label, pattern, values, body } => {
+                self.text("(for");
+                self.label(*label);
+                self.text(" ");
+                self.pattern(pattern);
+                self.text(" ");
+                self.expr(values);
+                self.branches(body, None);
+            }
             ExprKind::Block(block) => self.block(block),
             ExprKind::Return(value) => self.list("return", value.as_deref()),
             ExprKind::Break { label: None, value: None } => self.text("break"),

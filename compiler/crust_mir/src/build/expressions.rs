@@ -4,11 +4,12 @@
 //! and the expression gives a pointer to an array, they turn it into one. What the expression gives by itself comes
 //! from `own_value_into`, `own_operand` and `own_rvalue`.
 
-use crust_hir::{AdtKind, BinaryOp, ExprId, ExprKind, FloatValue, LoopId, PatternKind, UnaryOp};
+use crust_hir::{AdtKind, BinaryOp, ExprId, ExprKind, FloatValue, PatternKind, UnaryOp};
 use crust_source::{Id, Span};
 use crust_typeck::{Builtin, ConstValue, Member, Type, TypeId};
 
-use super::{Builder, LoopBlocks, slot_of};
+use super::loops::LoopBlocks;
+use super::{Builder, slot_of};
 use crate::mir::*;
 
 impl Builder<'_> {
@@ -79,15 +80,9 @@ impl Builder<'_> {
             }
             ExprKind::If { cond, then, otherwise } => self.if_into(target, *cond, *then, *otherwise, span),
             ExprKind::Match { value, arms, source } => self.match_into(target, id, *value, arms, *source),
-            ExprKind::Loop { id, body, .. } => {
-                let (start, exit) = (self.new_block(), self.new_block());
-                self.goto(start, span);
-                self.enter(start);
-                self.loops.push(LoopBlocks { id: *id, start, exit, target });
-                self.expr_into(None, *body);
-                self.loops.pop();
-                self.goto(start, span);
-                self.enter(exit);
+            ExprKind::Loop { id, body, .. } => self.loop_into(target, *id, *body, span),
+            ExprKind::For { id: loop_id, pattern, values, body } => {
+                self.for_loop(id, *loop_id, pattern, *values, *body);
             }
             ExprKind::Call { callee, args } => self.call_into(target, id, *callee, Vec::new(), args),
             ExprKind::MethodCall { base, args, .. } if self.called_builtin(id).is_none() => {
@@ -148,7 +143,7 @@ impl Builder<'_> {
                 }
                 self.goto(exit, span);
             }
-            ExprKind::Continue { target } => self.goto(self.blocks_of(*target).start, span),
+            ExprKind::Continue { target } => self.goto(self.blocks_of(*target).next_round, span),
             ExprKind::Return(value) => {
                 if let Some(value) = value {
                     self.expr_into(self.return_place(), *value);
@@ -185,11 +180,6 @@ impl Builder<'_> {
                 unreachable!("only programs without errors are built")
             }
         }
-    }
-
-    fn blocks_of(&self, target: LoopId) -> &LoopBlocks {
-        let found = self.loops.iter().rfind(|blocks| blocks.id == target);
-        found.expect("lowering reports `break` and `continue` outside their loop")
     }
 
     fn assignment(&mut self, place: ExprId, value: ExprId, span: Span) {

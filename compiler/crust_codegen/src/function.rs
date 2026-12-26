@@ -222,6 +222,10 @@ impl FunctionGenerator<'_, '_> {
                     (UnaryOp::Neg, _) => self.session.negate(value),
                 }
             }
+            Rvalue::Next(value) => {
+                let is_signed = Kind::of(self.type_of(value)) == Kind::Signed;
+                self.session.next(self.scalar(value), is_signed)
+            }
             Rvalue::Binary(op, left, right) => self.binary(*op, left, right),
             Rvalue::Overflows(op, left, right) => self.overflows(*op, left, right),
             // A text is stored like the slice of its bytes.

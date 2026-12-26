@@ -206,6 +206,40 @@ fn release_vectorizes() {
     assert_contains(&ir(&format!("{get} {four_steps}"), Release), &["mul <4 x i32>"]);
 }
 
+#[test]
+fn counters_never_overflow() {
+    let source = "fn g(n: i32) { }
+        fn signed(n: i32) { for i in 0..n { g(i + 1); } }
+        fn unsigned(n: u8) { for i in 0..=n { g(i as i32); } }
+        fn main() { signed(3); unsigned(3); let mut i = 0; while i < 5 { i += 1; } }";
+    for profile in [Debug, Release] {
+        let text = before_llvm(&compile(source, profile), &options(profile));
+        assert_contains(&text, &["add nsw i32", "add nuw i8"]);
+        // Only the counters have a mark.
+        assert_eq!(text.matches("add nsw").count() + text.matches("add nuw").count(), 2, "{text}");
+    }
+}
+
+#[test]
+fn ranges_vectorize() {
+    let get = "extern \"C\" { fn numbers() -> *i32; fn count() -> usize; fn get() -> i32; }";
+    for range in ["0..n", "0..=n", "0..n as i64 as i32"] {
+        let source = format!(
+            "{get} fn fill(p: *i32, n: i32) {{ for i in {range} {{ p[i as usize] = i; }} }}
+            fn main() {{ fill(numbers(), get()); }}"
+        );
+        for profile in [Dev, Release] {
+            let text = ir(&source, profile);
+            assert!(text.contains("store <8 x i32>"), "{range}, {profile:?}:\n{text}");
+        }
+    }
+    let slice = format!(
+        "{get} fn fill(s: *[i32], n: i32) {{ for i in 0..n {{ s[i as usize] = i; }} }}
+        fn main() {{ let p = numbers(); fill(&p[0..count()], get()); }}"
+    );
+    assert_contains(&ir(&slice, Release), &["store <8 x i32>"]);
+}
+
 const GET: &str = "extern \"C\" { fn get() -> *i32; fn count() -> usize; fn put(n: i32); }";
 
 #[test]

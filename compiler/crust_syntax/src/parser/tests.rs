@@ -110,6 +110,7 @@ fn loops_with_labels() {
         ("'a: loop { break 'a; }", "(loop 'a (block (break 'a)))"),
         ("'a: while p { continue 'a; }", "(while 'a p (block (continue 'a)))"),
         ("'a: while let 1 = x { }", "(while 'a (let 1 x) (block))"),
+        ("'a: for x in y { }", "(for 'a x y (block))"),
         ("let x = 'a: loop { };", "(let x (loop 'a (block)))"),
         ("1 + loop { }", "(+ 1 (loop (block)))"),
     ] {
@@ -140,6 +141,80 @@ fn break_values() {
         ("while break 'a { }", "(while (break 'a) (block))"),
     ] {
         assert_eq!(expr(source), want, "{source}");
+    }
+}
+
+#[test]
+fn for_loops() {
+    for (source, want) in [
+        ("for i in 0..n { i }", "(for i (.. 0 n) (block (tail i)))"),
+        ("for i in (0..=n) { }", "(for i (..= 0 n) (block))"),
+        ("'a: for _ in 0..3 { break 'a; }", "(for 'a _ (.. 0 3) (block (break 'a)))"),
+        ("for (a, mut b) in pairs { }", "(for (tuple a mut b) pairs (block))"),
+        ("for &x in &s[1..] { }", "(for (& x) (address (index s (.. 1 _))) (block))"),
+        ("for x in f(P { a: 1 }) { }", "(for x (call f (struct P (a 1))) (block))"),
+        ("for x in x { } -1;", "(for x x (block)) (neg 1)"),
+        ("for i in a.. { }", "(for i (.. a _) (block))"),
+        ("for i in a.. { b; }\n { c; }", "(for i (.. a _) (block b)) (tail (block c))"),
+        ("for i in break { }", "(for i break (block))"),
+        ("for i in { a }..b { }", "(for i (.. (block (tail a)) b) (block))"),
+        ("for i in { a } { }", "(for i (block (tail a)) (block))"),
+        ("for i in { a }\n { }", "(for i (block (tail a)) (block))"),
+        ("1 + for x in y { }", "(+ 1 (for x y (block)))"),
+    ] {
+        let source = format!("fn f() {{ {source} }}");
+        let tree = tree(&source);
+        assert!(tree.contains(want), "{source}: {tree}");
+    }
+}
+
+#[test]
+fn mistakes_in_for_loops_are_one_error() {
+    for (source, message) in [
+        ("for i 0..n { i; }", "expected `in`, found a number"),
+        // This reads like the pattern `P { }`.
+        ("for i { } 3;", "expected `in`, found a number"),
+        ("for i { g(i); }", "expected `,` or `}`, found `(`"),
+        ("for i { g(i); } while i { h(); } i;", "expected `,` or `}`, found `(`"),
+        ("for P { x y } in ps { x; }", "expected `,` or `}`, found name `y`"),
+        ("for in x { }", "expected a variable name, found `in`"),
+        ("for i in { }", "expected what the loop goes through, found `{`"),
+        ("for i in { i; }\n i;", "expected what the loop goes through, found `{`"),
+        ("for i in { i; };", "expected what the loop goes through, found `{`"),
+        ("for i in 0..= { }", "expected the last number of the range, found `{`"),
+        ("for i in 0..{ 3 } { i; }", "a block at the end of a range needs parentheses here"),
+        ("for i in 0..={ let a = 3; a } { i; }", "a block at the end of a range needs parentheses here"),
+        ("for i in P { a: 1 } { }", "a struct literal needs parentheses here"),
+        ("for i in 0..3 i;", "expected `{`, found name `i`"),
+        ("for (i = 0; i < 3; i++) { i; }", "a `for` goes through values, and has no condition"),
+        ("for (int i = 0; i < 3; i++) { i; }", "a `for` goes through values, and has no condition"),
+        ("for (;;) { }", "a `for` goes through values, and has no condition"),
+        ("for i = 0; i < 3; i++ { i; }", "a `for` goes through values, and has no condition"),
+        ("for i = 0; i < 3 { i; }", "a `for` goes through values, and has no condition"),
+        ("for (i = 0; i < 3; i++) g(i);", "a `for` goes through values, and has no condition"),
+        ("for i = 3 { i; }", "expected `in`, found `=`"),
+        ("for i; \n i;", "expected `in`, found `;`"),
+        ("for i : x { i; }", "expected `in`, found `:`"),
+        ("for i in 0..3 { } else { }", "expected an expression, found `else`"),
+    ] {
+        let errors = parsed(&format!("fn f() {{ {source} }} fn g() {{ }}")).errors;
+        let messages: Vec<_> = errors.iter().map(|error| error.message.as_str()).collect();
+        assert_eq!(messages, [message], "{source}");
+    }
+}
+
+/// The braces of the body can end up in the pattern. Then there is no body, but that isn't another mistake.
+#[test]
+fn a_broken_pattern_in_a_head_is_one_error() {
+    for head in ["if let P", "while let P", "for p"] {
+        for rest in ["{ g(v); } v;", "{ g(v); }", "{ x y } = v { x; }", "{ g(v); }\n while v { v; }"] {
+            let messages: Vec<_> = parsed(&format!("fn f() {{ {head} {rest} }} fn g() {{ }}"))
+                .errors
+                .iter()
+                .map(|error| error.message.clone())
+                .collect();
+            assert_eq!(messages.len(), 1, "{head} {rest}: {messages:?}");
+        }
     }
 }
 

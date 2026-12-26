@@ -146,12 +146,17 @@ impl Builder<'_> {
         let body_types = self.body_types;
         let Some(patterns) = body_types.patterns.get(&id) else { return self.expr_into(None, init) };
         let place = self.matched_place(init, false);
+        self.whole_pattern(&patterns[0], place, span);
+    }
+
+    /// Copies what a pattern takes from a place into its variables. The pattern fits every value.
+    pub(super) fn whole_pattern(&mut self, pattern: &Pattern, place: Place, span: Span) {
         if self.current.is_none() {
             return;
         }
         let (mut matcher, next) = (self.matcher(place, span), self.new_block());
         let mut rows = VecDeque::new();
-        self.add_rows(&mut matcher.parts, WHOLE, &patterns[0], Goal::Block(next), &mut rows);
+        self.add_rows(&mut matcher.parts, WHOLE, pattern, Goal::Block(next), &mut rows);
         let otherwise = matcher.unreachable;
         self.build_rows(matcher, rows, otherwise);
         self.enter(next);

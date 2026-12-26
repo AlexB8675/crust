@@ -405,7 +405,7 @@ impl Parser<'_> {
         }
         let in_condition = std::mem::replace(&mut self.in_condition, true);
         let mut pattern = self.pattern("a pattern");
-        let mut value = if self.expect(TokenKind::Equal) {
+        let mut value = if self.recovery.count == errors_before && self.expect(TokenKind::Equal) {
             // `&&` and `||` would belong to the condition, as in Rust.
             self.nested(Self::comparison)
         } else {

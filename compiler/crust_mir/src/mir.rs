@@ -219,6 +219,8 @@ pub enum Operand {
 pub enum Rvalue {
     Use(Operand),
     Unary(UnaryOp, Operand),
+    /// An integer plus one. There must be a larger one of its type.
+    Next(Operand),
     /// Both sides have the same type, shifts included. Integers wrap.
     Binary(BinaryOp, Operand, Operand),
     /// Whether an integer `+`, `-` or `*` gives a result that doesn't fit.
@@ -479,6 +481,7 @@ impl Rvalue {
         match self {
             Rvalue::Use(operand)
             | Rvalue::Unary(_, operand)
+            | Rvalue::Next(operand)
             | Rvalue::Cast(operand, _)
             | Rvalue::Len(operand)
             | Rvalue::Pointer(operand)

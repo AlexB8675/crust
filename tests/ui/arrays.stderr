@@ -152,7 +152,7 @@ error[E0100]: a range can't be used here
 37 |     a[1..2];
    |       ^^^^
    |
-   = help: write `&a[1..3]` for a part of an array, a slice or a text
+   = help: write `&a[1..3]` for a part of an array, a slice or a text, or `for i in 1..3`
 
 error[E0100]: a slice always ends before its second number
   --> arrays.crust:38:8
@@ -184,7 +184,7 @@ error[E0100]: a range can't be used here
 41 |     let r = 1..2;
    |             ^^^^
    |
-   = help: write `&a[1..3]` for a part of an array, a slice or a text
+   = help: write `&a[1..3]` for a part of an array, a slice or a text, or `for i in 1..3`
 
 error[E0307]: `a` can't be changed
   --> arrays.crust:42:5

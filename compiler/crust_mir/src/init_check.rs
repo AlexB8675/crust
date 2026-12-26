@@ -294,6 +294,15 @@ mod tests {
             ("fn f(a: bool) -> i32 { let x: i32; x = loop { if a { break 1; } break 2; }; x }", vec![]),
             ("fn f() -> i32 { let x: i32; loop { break x; } }", vec![E0303]),
             ("fn f() -> i32 { let x: i32; loop { } x }", vec![]),
+            // Even over `0..3`, nobody promises a round.
+            ("fn f() -> i32 { let x; for i in 0..3 { x = i; break; } x }", vec![E0303]),
+            ("fn f() { let x; for i in 0..3 { x = i; } }", vec![E0307]),
+            ("fn f() { let x: i32; for i in 0..x { } }", vec![E0303]),
+            ("fn f() { let x: i32; for i in x..=3 { } }", vec![E0303]),
+            ("fn f() { let x; for i in 0..({ x = 3; x }) { x; } x; }", vec![]),
+            ("fn f() { for i in 0..3 { i = 5; } }", vec![E0307]),
+            ("fn f() { for mut i in 0..3 { i = 5; } }", vec![]),
+            ("fn f(a: bool) { for i in 0..3 { let x; if a { continue; } x = i; x; } }", vec![]),
         ] {
             assert_eq!(codes(source), want, "{source}");
         }

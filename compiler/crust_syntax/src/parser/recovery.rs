@@ -95,6 +95,11 @@ impl Parser<'_> {
         self.recovery.partners.get_or_init(|| match_brackets(self.tokens))[open]
     }
 
+    /// The token behind the block that starts here, or the one that is next if the block isn't closed.
+    pub(super) fn after_block(&self) -> Token {
+        self.partner(self.position).map_or(self.peek(), |end| self.tokens[end + 1])
+    }
+
     /// Whether no statement can continue here.
     pub(super) fn at_end_of_statements(&self) -> bool {
         ends_statements(self.peek().kind) || starts_item(self.peek().kind)
@@ -155,7 +160,8 @@ impl Parser<'_> {
         }
     }
 
-    /// Skips to the next `{` in this statement, if there is one.
+    /// Skips to the next `{` in this statement, after a mistake that has been reported. If there is none, nothing
+    /// says that it is missing.
     pub(super) fn skip_to_brace(&mut self) {
         let start = self.position;
         while !self.at(TokenKind::LeftBrace) {
@@ -163,6 +169,7 @@ impl Parser<'_> {
             if next.kind == TokenKind::Semicolon || self.at_end_of_statements() || starts_statement(next.kind)
             {
                 self.position = start;
+                self.mark_as_reported();
                 return;
             }
             self.skip_token();
@@ -273,5 +280,5 @@ pub(super) fn ends_statements(kind: TokenKind) -> bool {
 /// Whether this keyword is normally found at the start of a statement.
 fn starts_statement(kind: TokenKind) -> bool {
     use TokenKind::*;
-    matches!(kind, Let | If | Match | While | Loop | Label(_) | Return | Break | Continue)
+    matches!(kind, Let | If | Match | While | Loop | For | Label(_) | Return | Break | Continue)
 }

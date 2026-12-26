@@ -37,7 +37,9 @@ impl<'p> Lowerer<'_, 'p> {
     ) -> ExprKind {
         let parts = parts.into_iter().map(|part| self.expr(part)).collect();
         let error = Diagnostic::error(Code::E0100, at, "a range can't be used here");
-        self.out.push(error.help("write `&a[1..3]` for a part of an array, a slice or a text"));
+        self.out.push(
+            error.help("write `&a[1..3]` for a part of an array, a slice or a text, or `for i in 1..3`"),
+        );
         self.broken(parts, at)
     }
 }

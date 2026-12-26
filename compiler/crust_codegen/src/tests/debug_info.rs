@@ -388,6 +388,27 @@ fn scopes_are_nested_up_to_a_limit() {
 }
 
 #[test]
+fn loop_variables_have_debug_information() {
+    let source = "fn g(n: i32) { }
+        fn main() {
+            for i in 0..3 {
+                g(i);
+            }
+            for i in 0..=3 {
+                g(i);
+            }
+            g(5);
+        }";
+    let ir = debug_ir(&compile(source, Debug), Debug, true);
+    let found = positions(&ir, "main");
+    let i = || vec!["i".to_string()];
+    // A debugger stops at the head in every round.
+    let want =
+        [(3, vec![]), (4, i()), (3, vec![]), (6, vec![]), (7, i()), (6, vec![]), (9, vec![]), (10, vec![])];
+    assert_eq!(found, want);
+}
+
+#[test]
 fn the_end_of_a_function_has_all_variables() {
     let source = "fn twice(n: i32) -> i32 { n * 2 }
         fn main() {

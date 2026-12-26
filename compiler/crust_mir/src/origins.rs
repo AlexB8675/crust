@@ -287,6 +287,7 @@ impl<'a> Flow<'a, '_> {
             },
             Rvalue::AddressOfGlobal(_) => self.origins.nodes[to].elsewhere = true,
             Rvalue::Unary(..)
+            | Rvalue::Next(_)
             | Rvalue::Binary(..)
             | Rvalue::Overflows(..)
             | Rvalue::VariantOf(_)

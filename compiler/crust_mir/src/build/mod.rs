@@ -2,11 +2,12 @@
 //!
 //! `expressions` flattens the tree into steps, `places` finds the memory that is read and written, `arithmetic`
 //! adds the checks that operators need, and `arrays` those for values that lie next to each other. `matches` turns
-//! patterns into tests.
+//! patterns into tests, and `loops` turns loops into blocks that lead back.
 
 mod arithmetic;
 mod arrays;
 mod expressions;
+mod loops;
 mod matches;
 mod places;
 
@@ -157,15 +158,6 @@ struct PendingBlock {
     test: Option<BlockId>,
 }
 
-struct LoopBlocks {
-    id: hir::LoopId,
-    /// Where the next round starts.
-    start: BlockId,
-    exit: BlockId,
-    /// Where the value of the loop goes.
-    target: Option<Place>,
-}
-
 /// Builds one function.
 struct Builder<'a> {
     body: &'a hir::Body,
@@ -184,7 +176,7 @@ struct Builder<'a> {
     last: BlockId,
     /// The block being filled, or `None` where the code can't be reached. Nothing is built there.
     current: Option<BlockId>,
-    loops: Vec<LoopBlocks>,
+    loops: Vec<loops::LoopBlocks>,
 }
 
 impl Builder<'_> {

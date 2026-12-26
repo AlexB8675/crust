@@ -151,6 +151,60 @@ fn types_of_loops() {
 }
 
 #[test]
+fn loops_over_ranges() {
+    for (range, body, want) in [
+        ("0..3", "", "i32"),
+        ("0..n", "", "u8"),
+        ("n..=3", "", "u8"),
+        ("0..1u64", "", "u64"),
+        ("-1i16..=2", "", "i16"),
+        ("0..3", "let y: i64 = i;", "i64"),
+        ("0..(return)", "", "i32"),
+        ("(return)..n", "", "u8"),
+        ("N..M", "", "usize"),
+    ] {
+        let source = format!(
+            "const N: usize = 1; const M: usize = 2; fn f(n: u8) {{ for i in {range} {{ {body} }} }}"
+        );
+        assert_eq!(type_of(&source, "i"), want, "{range}");
+    }
+    let struct_and_const = "struct S { x: i32 } const N: i32 = 1;";
+    for (source, want) in [
+        ("for i in n..m { }", vec![E0300]),
+        ("for i in 0..1.5 { }", vec![E0300]),
+        ("for i in 1.5..2.5 { }", vec![E0305]),
+        ("for i in 'a'..='z' { }", vec![E0305]),
+        ("for i in p..p + 3 { }", vec![E0305]),
+        ("for i in true..nope { }", vec![E0305, E0200]),
+        ("for 0 in 0..3 { }", vec![E0313]),
+        ("for N in 0..3 { }", vec![E0313]),
+        ("for 0..=255 in 0..n { }", vec![]),
+        ("for 0..=254 in 0..n { }", vec![E0313]),
+        ("for (a, b) in 0..3 { a; b; }", vec![E0300]),
+        ("for i in 0..3 { 1 }", vec![E0300]),
+        ("for i in 0..300u8 { }", vec![E0308]),
+        ("for i in 0..3 { let y: u8 = i; let z: bool = i; }", vec![E0300]),
+        ("for i in 10 { i.x; }", vec![E0323]),
+        ("for i in true { }", vec![E0323]),
+        ("for i in S { x: 1 }.x { }", vec![E0100]),
+        ("for i in s { i + 1; }", vec![E0323]),
+        ("for i in nope { i; }", vec![E0200]),
+        ("for i in (return) { i; }", vec![]),
+        ("let x: i32 = for i in 0..3 { };", vec![E0300]),
+        ("let x: () = for i in 0..3 { };", vec![]),
+        ("for i in 0..3 { return; } n + m;", vec![E0300]),
+    ] {
+        let source = format!("{struct_and_const} fn f(n: u8, m: i32, p: *i32, s: S) {{ {source} }}");
+        assert_eq!(codes(&source), want, "{source}");
+    }
+    assert_eq!(codes("fn f() -> i32 { for i in 0..3 { return i; } }"), [E0300]);
+    assert_eq!(codes("fn f(n: i32) -> i32 { for i in 0..n { loop { } } n }"), []);
+    assert_eq!(help("fn f(n: u8) { for i in n { } }"), "write `0..n` to count");
+    assert_eq!(help("fn f() { for i in 10 { } }"), "write `0..10` to count");
+    assert_eq!(help("fn f() { for 0 in 0..3 { } }"), "write a name here, and a `match` in the loop");
+}
+
+#[test]
 fn values_of_breaks_must_agree() {
     let found = error("fn f(c: bool) { loop { if c { break; } break 1; }; }");
     assert_eq!(found.message, "expected `()`, found a whole number");

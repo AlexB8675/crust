@@ -98,8 +98,8 @@ struct Verifier<'a> {
     program: &'a Program,
     body: &'a Body,
     has_parent: Vec<bool>,
-    /// The loops around the current expression.
-    loops: Vec<(LoopId, LoopSource)>,
+    /// The loops around the current expression, and whether a `break` can give them a value.
+    loops: Vec<(LoopId, bool)>,
     known_loops: FxHashSet<LoopId>,
 }
 
@@ -123,20 +123,23 @@ impl Verifier<'_> {
         let kind = &self.body.exprs[id].kind;
         self.kind(kind).map_err(|problem| format!("expression {index} {problem}"))?;
 
-        let loops_outside = self.loops.len();
-        if let ExprKind::Loop { id, source, .. } = kind {
-            if !self.known_loops.insert(*id) {
-                return Err(format!("expression {index} is loop {} twice", id.index()));
-            }
-            self.loops.push((*id, *source));
+        let repeated = kind.as_loop();
+        if let Some((id, _)) = repeated
+            && !self.known_loops.insert(id)
+        {
+            return Err(format!("expression {index} is loop {} twice", id.index()));
         }
+        let has_value = matches!(kind, ExprKind::Loop { source: LoopSource::Loop, .. });
+        let loops_outside = self.loops.len();
         let mut result = Ok(());
         kind.for_each_child(|child| {
             if result.is_ok() {
+                let entered = repeated.filter(|(_, body)| *body == child);
+                self.loops.extend(entered.map(|(id, _)| (id, has_value)));
                 result = self.expr(child);
+                self.loops.truncate(loops_outside);
             }
         });
-        self.loops.truncate(loops_outside);
         result
     }
 
@@ -217,6 +220,7 @@ impl Verifier<'_> {
                 ty.iter().try_for_each(|ty| type_exists(self.program, *ty))?;
                 self.pattern(pattern)
             }
+            ExprKind::For { pattern, .. } => self.pattern(pattern),
             ExprKind::Match { arms, source, .. } => {
                 if *source == MatchSource::IfLet && !matches!(arms.len(), 1 | 2) {
                     return Err(format!("is an `if let` with {} arms", arms.len()));
@@ -239,8 +243,8 @@ impl Verifier<'_> {
                 let found = self.loops.iter().find(|(id, _)| id == target);
                 match (found, kind) {
                     (None, _) => Err(format!("uses loop {}, which isn't around it", target.index())),
-                    (Some((_, LoopSource::While)), ExprKind::Break { value: Some(_), .. }) => {
-                        Err("gives a value to a `while`".into())
+                    (Some((_, false)), ExprKind::Break { value: Some(_), .. }) => {
+                        Err("gives a value to a loop without one".into())
                     }
                     _ => Ok(()),
                 }

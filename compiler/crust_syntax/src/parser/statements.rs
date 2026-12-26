@@ -75,6 +75,7 @@ impl Parser<'_> {
             | TokenKind::Match
             | TokenKind::While
             | TokenKind::Loop
+            | TokenKind::For
             | TokenKind::Label(_)
             | TokenKind::LeftBrace => (self.nested(Self::primary), false),
             _ => (self.expression(), true),

@@ -386,6 +386,12 @@ impl Verifier<'_> {
                 ensure(works, || format!("`{}` used on {ty:?}", op.symbol()))?;
                 Ok(id)
             }
+            Rvalue::Next(operand) => {
+                let id = self.operand(operand)?;
+                let ty = self.types.get(id);
+                ensure(matches!(ty, Type::Int(_)), || format!("counts on from {ty:?}"))?;
+                Ok(id)
+            }
             Rvalue::Binary(op, left, right) => {
                 let id = self.operand(left)?;
                 self.same(self.operand(right)?, id)?;

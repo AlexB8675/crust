@@ -60,7 +60,7 @@ does. A type that ends up too deep is E0105, once for each function.
 **Loops.** The checker keeps a list of the loops around an expression, each with the type that its value needs and the
 one that its `break`s have so far. They agree on a type like the arms of a `match`, and a `break` without a value counts
 as `()`. One that can't be reached doesn't count, as in `break return`, so a `loop` is `Never` exactly when nothing
-after it can run. A `while` is always `()`, because its condition can end it.
+after it can run. A `while` or a `for` is always `()`, because it can end without a `break`.
 
 **Overlays.** The ids of an overlay start where the shared ones end. When a function is finished, `absorb` adds
 its new types to the shared ones, in the order of the functions, and translates the ids. So the result is the
@@ -216,9 +216,16 @@ It is no part of the type. A struct that contains a pointer can't be `restrict`,
   fits `-0.0`, and no number fits NaN. Floats and text have no ranges.
 - **A `match`** must cover every value (E0313). An arm with an `if` doesn't count. A pointer is never null, so it
   needs no arm of its own. A `match` on an enum without variants needs no arms at all.
-- **A `let`** needs a pattern that always fits. `if let` and `while let` don't, and get no warning if it does.
+- **A `let` or a `for`** needs a pattern that always fits. `if let` and `while let` don't, and get no warning if it
+  does.
 - **A pattern that is never reached** is W0001, and so is a range such as `9..=1` with no value in it.
 - **The type of a `match`** is that of its arms, found like the one of an `if`.
+
+### Loops over values
+
+- **`for i in a..b`** and `a..=b` need two ends of one integer type. The body can decide which one it is, and if nothing
+  does, it is `i32`.
+- **Anything else** after `in` is E0323.
 
 ### Constants
 

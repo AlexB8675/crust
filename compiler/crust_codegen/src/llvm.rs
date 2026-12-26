@@ -753,6 +753,14 @@ impl Session {
         Value(unsafe { LLVMBuildBinOp(self.builder, op, left.0, right.0, NO_NAME) })
     }
 
+    /// An integer plus one. LLVM may rely on that not overflowing.
+    pub fn next(&self, value: Value, is_signed: bool) -> Value {
+        let one = self.int(self.type_of(value), 1, false);
+        let add = if is_signed { LLVMBuildNSWAdd } else { LLVMBuildNUWAdd };
+        // SAFETY: both values belong to this session and have the same type.
+        Value(unsafe { add(self.builder, value.0, one.0, NO_NAME) })
+    }
+
     pub fn cast(&self, op: LLVMOpcode, value: Value, to: Type) -> Value {
         // SAFETY: the value and the type belong to this session, and callers only pass conversions.
         Value(unsafe { LLVMBuildCast(self.builder, op, value.0, to.0, NO_NAME) })

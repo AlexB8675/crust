@@ -170,6 +170,43 @@ fn breaks_name_their_loop() {
 }
 
 #[test]
+fn what_a_for_goes_through_is_outside_of_it() {
+    let source =
+        "'a: loop { 'b: for i in { break 'a a; 0 }..=a { for (x, _) in { continue; b } { break 'b; } } }";
+    let want = "\
+loop {
+        '1: for i in ({
+            break a;
+            0
+        })..=a {
+            for (x, _) in ({
+                continue;
+                b
+            }) {
+                break '1;
+            }
+        }
+    }";
+    assert_eq!(expr(source), want);
+    for (source, want) in [
+        ("for i in a..i { }", vec![E0200]),
+        ("for i in i { }", vec![E0200]),
+        ("for i in 0..a { } i;", vec![E0200]),
+        ("for i in 0..a { let i = i; }", vec![]),
+        ("'a: for i in { break 'a; 0 }..a { }", vec![E0213]),
+        ("for i in { break; 0 }..a { }", vec![E0203]),
+        ("for i in 0..a { break 1; }", vec![E0324]),
+        ("for i in .. { i; }", vec![E0100]),
+        ("for i in a.. { i; }", vec![E0100]),
+        ("for i in ..a { i; }", vec![E0100]),
+        ("for i in ..=nope { i; }", vec![E0100, E0200]),
+        ("for i in (0..a, 1) { i; }", vec![E0100]),
+    ] {
+        assert_eq!(codes(&format!("fn f(a: i32) {{ {source} }}")), want, "{source}");
+    }
+}
+
+#[test]
 fn mistakes_with_labels() {
     for (source, code) in [
         ("loop { break 'a; }", E0213),
@@ -296,6 +333,12 @@ fn the_verifier_rejects_broken_programs() {
     let leave = |target, value| ExprKind::Break { target: LoopId::from_index(target), value };
     let repeat =
         |loop_id, source, body| ExprKind::Loop { id: LoopId::from_index(loop_id), source, body: id(body) };
+    let each = |loop_id, values, body| ExprKind::For {
+        id: LoopId::from_index(loop_id),
+        pattern: any(),
+        values: ForValues::Each(id(values)),
+        body: id(body),
+    };
     let statements = |stmts| ExprKind::Block { stmts, tail: None };
     let fields = |variant, fields| PatternKind::Adt { adt: AdtId::from_index(0), variant, fields };
     for (kinds, want) in [
@@ -315,7 +358,14 @@ fn the_verifier_rejects_broken_programs() {
             vec![unit(), repeat(0, LoopSource::Loop, 0), leave(0, None), statements(vec![id(1), id(2)])],
             "isn't around it",
         ),
-        (vec![unit(), leave(0, Some(id(0))), repeat(0, LoopSource::While, 1)], "a value to a `while`"),
+        (
+            vec![unit(), leave(0, Some(id(0))), repeat(0, LoopSource::While, 1)],
+            "a value to a loop without one",
+        ),
+        (vec![unit(), leave(0, Some(id(0))), unit(), each(0, 2, 1)], "a value to a loop without one"),
+        // What a `for` goes through is outside of it.
+        (vec![leave(0, None), unit(), each(0, 0, 1)], "isn't around it"),
+        (vec![unit(), unit(), each(0, 0, 1), unit(), each(0, 2, 3)], "loop 0 twice"),
         (vec![unit(), repeat(0, LoopSource::Loop, 0), repeat(0, LoopSource::Loop, 1)], "loop 0 twice"),
         (vec![unit(), ExprKind::Block { stmts: vec![id(0), id(0)], tail: None }], "two parents"),
         (vec![unit(), unit()], "no parent"),
@@ -818,7 +868,11 @@ fn a_range_only_makes_a_slice() {
         errors[0].help.clone().unwrap()
     };
     for source in ["1..3", "a[1..3]", "a[i..].len()", "f(a, ..2)", "a[1..2] = 3", "&(1..2)"] {
-        assert_eq!(one(source), "write `&a[1..3]` for a part of an array, a slice or a text", "{source}");
+        assert_eq!(
+            one(source),
+            "write `&a[1..3]` for a part of an array, a slice or a text, or `for i in 1..3`",
+            "{source}"
+        );
     }
     assert_eq!(one("&a[1..=i]"), "write `..` and the number after the last one");
 }

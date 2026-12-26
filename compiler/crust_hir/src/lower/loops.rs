@@ -5,13 +5,21 @@ use crust_source::{Id, Ident, Span, Symbol};
 use crust_syntax::ast;
 
 use super::Lowerer;
-use crate::hir::{ExprId, ExprKind, LoopId, LoopSource};
+use crate::hir::{ExprId, ExprKind, ForValues, LoopId, LoopSource};
+
+/// The keyword that starts a loop.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LoopWord {
+    Loop,
+    While,
+    For,
+}
 
 /// A loop that `break` and `continue` can belong to.
 pub(super) struct LoopScope {
     pub id: LoopId,
     label: Option<Symbol>,
-    source: LoopSource,
+    word: LoopWord,
     /// Whether a `break` with a value was reported here. The loop was meant to have a value then.
     has_wrong_value: bool,
 }
@@ -21,13 +29,13 @@ impl<'p> Lowerer<'_, 'p> {
     pub(super) fn enter_loop<T>(
         &mut self,
         label: Option<Ident>,
-        source: LoopSource,
+        word: LoopWord,
         inside: impl FnOnce(&mut Self) -> T,
     ) -> (LoopScope, T) {
         let id = LoopId::from_index(self.loop_count);
         self.loop_count += 1;
         let label = label.map(|label| label.name);
-        self.loops.push(LoopScope { id, label, source, has_wrong_value: false });
+        self.loops.push(LoopScope { id, label, word, has_wrong_value: false });
         let needs_label = std::mem::replace(&mut self.needs_label, false);
         let inside = inside(self);
         self.needs_label = needs_label;
@@ -46,20 +54,43 @@ impl<'p> Lowerer<'_, 'p> {
     /// leaves the loop.
     pub(super) fn while_loop(
         &mut self,
-        LoopScope { id, has_wrong_value, .. }: LoopScope,
+        scope: LoopScope,
         span: Span,
         step: impl FnOnce(ExprId) -> ExprKind,
     ) -> ExprKind {
+        let id = scope.id;
         let leave = self.push(ExprKind::Break { target: id, value: None }, span);
         let leave = self.push(ExprKind::Block { stmts: vec![leave], tail: None }, span);
         let step = self.push(step(leave), span);
         let body = self.push(ExprKind::Block { stmts: Vec::new(), tail: Some(step) }, span);
-        let kind = ExprKind::Loop { id, source: LoopSource::While, body };
-        if has_wrong_value {
-            let repeat = self.push(kind, span);
-            return self.broken(vec![repeat], span);
+        self.without_value(scope, ExprKind::Loop { id, source: LoopSource::While, body }, span)
+    }
+
+    /// Finishes a loop that can't have a value. If a `break` tried to give it one, its value is unknown.
+    pub(super) fn without_value(&mut self, scope: LoopScope, kind: ExprKind, span: Span) -> ExprKind {
+        if !scope.has_wrong_value {
+            return kind;
         }
-        kind
+        let repeat = self.push(kind, span);
+        self.broken(vec![repeat], span)
+    }
+
+    /// Lowers what a `for` goes through. This isn't in the loop yet.
+    pub(super) fn for_values(&mut self, values: &'p ast::Expr) -> ForValues {
+        let ast::ExprKind::Range { from, to, inclusive } = &values.kind else {
+            return ForValues::Each(self.expr(values));
+        };
+        let (message, help) = match (from, to) {
+            (Some(from), Some(to)) => {
+                return ForValues::Range { from: self.expr(from), to: self.expr(to), inclusive: *inclusive };
+            }
+            (None, _) => ("this range has no first number", "write `0..n` to start at 0"),
+            (_, None) => ("this range has no end", "write the end after the `..`, or count in a `loop`"),
+        };
+        self.out.push(Diagnostic::error(Code::E0100, values.span, message).help(help));
+        let ends = from.iter().chain(to).map(|end| self.expr(end)).collect();
+        let broken = self.broken(ends, values.span);
+        ForValues::Each(self.push(broken, values.span))
     }
 
     pub(super) fn break_loop(
@@ -73,12 +104,16 @@ impl<'p> Lowerer<'_, 'p> {
             return self.broken(value.into_iter().collect(), span);
         };
         let target = scope.id;
-        if scope.source == LoopSource::Loop || value.is_none() {
+        if scope.word == LoopWord::Loop || value.is_none() {
             return ExprKind::Break { target, value };
         }
         scope.has_wrong_value = true;
+        let label = match scope.word {
+            LoopWord::For => "this leaves a `for`",
+            _ => "this leaves a `while`",
+        };
         let error = Diagnostic::error(Code::E0324, span, "only a `loop` can have a value");
-        let error = error.label("this leaves a `while`");
+        let error = error.label(label);
         self.out.push(
             error.help("a `while` or a `for` can also end without a `break`; use a variable for the value"),
         );

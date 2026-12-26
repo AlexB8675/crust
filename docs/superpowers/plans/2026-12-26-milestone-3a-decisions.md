@@ -14,3 +14,14 @@ gave an answer, or the plan had to change. "If wrong" says what it takes to undo
   a function that ends with such a loop would get a second error, that it returns nothing. *If wrong:* one line.
 - If one `break` of a `loop` has a mistake, the value of the loop fits everything. Why: one mistake, one error.
   *If wrong:* an error can show up only after the first one is corrected.
+
+## `for` over ranges
+
+- `for i in 0..{ n } { … }` is one error, which says that the block needs parentheses. Why: by Rust's rules the first
+  block is the body, and three errors about the second one would follow. *If wrong:* one function in the parser.
+- `for (i = 0; i < n; i++)`, as in C, is one error with the way to write it here. Why: people who know C will write it.
+  *If wrong:* one function in the parser.
+- `loop`s and `for`s have one list of loops in the MIR builder, in a file of their own (`build/loops.rs`), and the parser
+  has one too (`parser/loops.rs`). *If wrong:* moving code.
+- A `for` with a pattern that doesn't fit every value suggests a name and a `match` inside. Why: the help of a `let`,
+  "write `if let`", makes no sense there. *If wrong:* a text.

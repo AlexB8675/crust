@@ -1,6 +1,6 @@
 //! Checks patterns: finds the types of their variables, and turns them into a form that later stages can use.
 
-use crust_hir::{self as hir, AdtKind, ExprId, ExprKind, LocalId, TypeRefId, UnaryOp};
+use crust_hir::{self as hir, AdtKind, ExprId, ExprKind, ForValues, LocalId, TypeRefId, UnaryOp};
 use crust_source::{Ident, Span, Symbol};
 use rustc_hash::FxHashMap;
 
@@ -159,12 +159,17 @@ impl<'a> Checker<'a> {
             // The first value that the variable gets decides its type.
             (None, None) => return,
         };
+        self.pattern_for_all(id, pattern, matched);
+        if let Some(init) = init {
+            self.check_kept_parts(pattern, init);
+        }
+    }
+
+    /// Checks the pattern of a `let` or a `for`, which must fit every value.
+    pub fn pattern_for_all(&mut self, id: ExprId, pattern: &'a hir::Pattern, matched: Matched) {
         let is_name = matches!(pattern.kind, hir::PatternKind::Bind(_));
         if self.pattern(pattern, matched) && !is_name {
             self.matches.push(id);
-        }
-        if let Some(init) = init {
-            self.check_kept_parts(pattern, init);
         }
     }
 
@@ -211,7 +216,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The value of an expression, for a pattern.
-    fn matched(&mut self, value: ExprId, ty: TypeId) -> Matched {
+    pub fn matched(&mut self, value: ExprId, ty: TypeId) -> Matched {
         let ty = if ty == TypeId::NEVER { self.infer.fresh(Kind::Diverging) } else { ty };
         Matched { ty, through: None, because: Because::Place(value) }
     }
@@ -520,6 +525,11 @@ impl<'a> Checker<'a> {
                     arms.iter().map(|arm| arm.guard.is_some()).collect(),
                 ),
                 ExprKind::Let { pattern, init, .. } => (*init, vec![pattern], vec![false]),
+                // Both ends of a range have the type of the values in it.
+                ExprKind::For { pattern, values, .. } => match *values {
+                    ForValues::Range { from, .. } => (Some(from), vec![pattern], vec![false]),
+                    ForValues::Each(_) => continue,
+                },
                 _ => unreachable!("only these have patterns"),
             };
             let ty = value.map_or(TypeId::ERROR, |value| self.type_of(value));

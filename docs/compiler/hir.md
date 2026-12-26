@@ -32,6 +32,7 @@ Statements are expressions too: a `let` is `ExprKind::Let` with a pattern, and a
 | `while c { … }` | `loop { if c { … } else { break; } }`, marked as `LoopSource::While` |
 | `if let p = v { … } else { … }` | `match v { p => { … }, _ => { … } }`, marked as `MatchSource::IfLet`. Without `else`, there is only one arm, and nothing happens if it doesn't fit. |
 | `while let p = v { … }` | `loop { if let p = v { … } else { break; } }` |
+| `for i in a..b { … }` | `For`, with `ForValues::Range`. It stays a loop of its own, since its counter is a promise to LLVM that `while` can't give. |
 | `'rows: loop { … break 'rows; … }` | Every loop has a `LoopId`, and `break` and `continue` have that of their loop. The labels are gone. |
 | `a && b` | `if a { b } else { false }` |
 | `a \|\| b` | `if a { true } else { b }` |
@@ -50,8 +51,9 @@ It also reports mistakes that need no types:
 - `break` or `continue` outside of all loops (E0203). In the condition of a `while` they need a label, because it isn't
   clear which loop is meant. The label can be that of the `while` itself.
 - A label that no loop around it has (E0213). If several have it, the innermost one counts.
-- `break` with a value in a `while` (E0324). The value stays in the tree, so that mistakes in it are found too, and
-  the `while` gets an unknown value, so that nothing says that one is missing.
+- `break` with a value in a `while` or a `for` (E0324). The value stays in the tree, so that mistakes in it are found
+  too, and the loop gets an unknown value, so that nothing says that one is missing.
+- A range that has no first number or no end (E0100), and one that isn't in a `for` or an index.
 - Assigning to something other than a place (E0100). A place is a variable, also a global one, `*p`, `p[i]` or
   `a.b`.
 - A `let` without a value whose name is that of a struct without fields, so that it isn't a variable (E0100).
@@ -72,7 +74,8 @@ What `a.b`, `a.b()` and `Point::new` refer to depends on types, so those stay na
 - Every id refers to something that exists. Fields are listed once each, and all of them, in a `Construct`.
 - Every expression has exactly one parent. The root of the body has none.
 - An `Or` pattern has at least two alternatives, and patterns compare only with literals and constants.
-- `Break` and `Continue` are inside the `Loop` that they name. No two loops of a body have the same `LoopId`.
+- `Break` and `Continue` are inside the body of the `Loop` or `For` that they name. What a `For` goes through isn't in
+  its body. No two loops of a function have the same `LoopId`.
 - A `Break` has a value only if its loop was written as `loop`.
 - The left side of an assignment is a `Local`, `Static`, `Deref`, `Index` or `Field`, or an `Error` that was already
   reported.

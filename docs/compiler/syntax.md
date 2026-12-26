@@ -101,9 +101,14 @@ From tightest to loosest. Operators in one row group from left to right, except 
 
 ### Loops
 
-`loop`, `while` and `while let` can have a label in front: `'rows: loop { … }`. `break` can have a label and a value,
-in this order, and `continue` a label. A `{` after `break` belongs to the value, except in a condition, as in
+`loop`, `while`, `while let` and `for` can have a label in front: `'rows: loop { … }`. `break` can have a label and a
+value, in this order, and `continue` a label. A `{` after `break` belongs to the value, except in a condition, as in
 `while a && break { … }`: there it starts the body, like after every other expression.
+
+`for pattern in values { … }` reads the values like a condition. So a struct needs parentheses, and in `0..{ … }` the
+`{` starts the body. If another `{` follows the block on the same line, it was meant as the end of the range, and the
+error says that it needs parentheses. A head with a `;` but without `in` is how C writes it, and gets an error of its
+own.
 
 ### Patterns
 

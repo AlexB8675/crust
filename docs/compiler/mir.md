@@ -66,6 +66,28 @@ them.
   `loop { … }` or `while true { … }` without a `break`.
 - **Loops** remember where their next round starts, where they end, and where their value goes. `break 5` writes the
   value there and jumps to the end, so no loop needs a variable for its result.
+- **`for i in a..b`** has a counter of its own, so `i` can change without changing the next round. Both ends are read
+  before the first round, and copied if the body could change them:
+
+```text
+a..b                                        a..=b
+
+    counter = a                                 counter = a
+test:                                           if counter <= b -> round else exit
+    if counter < b -> round else exit       round:
+round:                                          i = counter
+    i = counter                                 …
+    …                                       step:
+step:                                           if counter == b -> exit else next
+    counter = next(counter)                 next:
+    goto test                                   counter = next(counter)
+exit:                                           goto round
+                                            exit:
+```
+
+  `continue` goes to `step`. `next` is an addition that never overflows: in both loops, the counter is below `b` there.
+  So `0..=255u8` has 256 rounds, needs no check in any build, and LLVM may rely on it. For `i / 64` and `i % 64`, that
+  makes a loop over `i32` a quarter faster.
 
 ### Pointers
 

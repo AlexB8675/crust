@@ -384,13 +384,25 @@ impl Printer<'_> {
                 self.arms(arms);
             }
             ExprKind::Loop { id, body, .. } => {
-                if self.labelled.contains(id) {
-                    self.text(&format!("'{}: ", id.index()));
-                }
-                self.loops.push(*id);
+                self.label(*id);
                 self.text("loop ");
-                self.branch(*body);
-                self.loops.pop();
+                self.loop_body(*id, *body);
+            }
+            ExprKind::For { id, pattern, values, body } => {
+                self.label(*id);
+                self.text("for ");
+                self.pattern(pattern);
+                self.text(" in ");
+                match *values {
+                    ForValues::Range { from, to, inclusive } => {
+                        self.expr(from, 1);
+                        self.text(if inclusive { "..=" } else { ".." });
+                        self.expr(to, 1);
+                    }
+                    ForValues::Each(values) => self.expr(values, 1),
+                }
+                self.text(" ");
+                self.loop_body(*id, *body);
             }
             ExprKind::Break { target, value } => {
                 self.text("break");
@@ -417,6 +429,19 @@ impl Printer<'_> {
             }
             ExprKind::Error => self.text("error"),
         }
+    }
+
+    /// Prints the label of a loop, if it needs one.
+    fn label(&mut self, id: LoopId) {
+        if self.labelled.contains(&id) {
+            self.text(&format!("'{}: ", id.index()));
+        }
+    }
+
+    fn loop_body(&mut self, id: LoopId, body: ExprId) {
+        self.loops.push(id);
+        self.branch(body);
+        self.loops.pop();
     }
 
     /// Prints which loop a `break` or `continue` belongs to, unless it is the innermost one.
@@ -612,21 +637,22 @@ impl Printer<'_> {
 /// Finds the loops that a `break` or `continue` in an inner loop belongs to. `innermost` is the loop around `id`.
 fn find_labelled_loops(body: &Body, id: ExprId, innermost: Option<LoopId>, found: &mut FxHashSet<LoopId>) {
     let kind = &body.exprs[id].kind;
-    let innermost = match kind {
-        ExprKind::Loop { id, .. } => Some(*id),
-        ExprKind::Break { target, .. } | ExprKind::Continue { target } if innermost != Some(*target) => {
-            found.insert(*target);
-            innermost
-        }
-        _ => innermost,
-    };
-    kind.for_each_child(|child| find_labelled_loops(body, child, innermost, found));
+    if let ExprKind::Break { target, .. } | ExprKind::Continue { target } = kind
+        && innermost != Some(*target)
+    {
+        found.insert(*target);
+    }
+    let repeated = kind.as_loop();
+    kind.for_each_child(|child| {
+        let entered = repeated.filter(|(_, body)| *body == child);
+        find_labelled_loops(body, child, entered.map(|(id, _)| id).or(innermost), found);
+    });
 }
 
 /// Whether a statement of this kind needs no `;`.
 fn ends_itself(kind: &ExprKind) -> bool {
     use ExprKind::*;
-    matches!(kind, If { .. } | Match { .. } | Loop { .. } | Block { .. })
+    matches!(kind, If { .. } | Match { .. } | Loop { .. } | For { .. } | Block { .. })
 }
 
 fn precedence(kind: &ExprKind) -> u8 {
@@ -637,6 +663,7 @@ fn precedence(kind: &ExprKind) -> u8 {
         | ExprKind::If { .. }
         | ExprKind::Match { .. }
         | ExprKind::Loop { .. }
+        | ExprKind::For { .. }
         | ExprKind::Return(_)
         | ExprKind::Break { value: Some(_), .. }
         | ExprKind::Block { .. } => 0,

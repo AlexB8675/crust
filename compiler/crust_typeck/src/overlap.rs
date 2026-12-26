@@ -240,6 +240,7 @@ impl Checker<'_> {
             | ExprKind::If { .. }
             | ExprKind::Match { .. }
             | ExprKind::Loop { .. }
+            | ExprKind::For { .. }
             | ExprKind::Block { .. } => false,
             _ => true,
         };

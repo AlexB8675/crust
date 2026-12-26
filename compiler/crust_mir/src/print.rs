@@ -220,6 +220,7 @@ impl Printer<'_> {
         match value {
             Rvalue::Use(value) => operand(value),
             Rvalue::Unary(op, value) => format!("{}{}", op.symbol(), operand(value)),
+            Rvalue::Next(value) => format!("next({})", operand(value)),
             Rvalue::Binary(op, left, right) => {
                 format!("{} {} {}", operand(left), op.symbol(), operand(right))
             }

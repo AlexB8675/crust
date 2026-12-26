@@ -496,6 +496,13 @@ pub enum ExprKind {
         value: Box<Expr>,
         body: Block,
     },
+    /// `for pattern in values { … }`. The values can be a [`Range`](Self::Range).
+    For {
+        label: Option<Ident>,
+        pattern: Pattern,
+        values: Box<Expr>,
+        body: Block,
+    },
     Block(Block),
     Return(Option<Box<Expr>>),
     /// `break 'label value`. Without a label, it leaves the innermost loop.

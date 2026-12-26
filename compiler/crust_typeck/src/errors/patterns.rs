@@ -7,7 +7,7 @@ use crust_source::{Ident, Span};
 
 use crate::check::Checker;
 use crate::coverage::{Coverage, Missing};
-use crate::infer::Look;
+use crate::infer::{Kind, Look};
 use crate::patterns::{Matched, Pattern, PatternKind};
 use crate::types::{Type, TypeId};
 
@@ -76,6 +76,23 @@ impl Checker<'_> {
         self.out.push(error.help(owner.how_to_write(&variant)));
     }
 
+    /// Reports a value that a `for` can't go through.
+    pub fn not_a_list(&mut self, values: ExprId, ty: TypeId) {
+        let name = self.describe(ty);
+        let error =
+            Diagnostic::error(Code::E0323, self.span(values), format!("a `for` can't go through {name}"));
+        let error = error.label(format!("this is {name}"));
+        let number = match self.body.exprs[values].kind {
+            ExprKind::Int { value, .. } => value.to_string(),
+            _ => self.name_or(values, "n"),
+        };
+        let help = match self.infer.look(ty) {
+            Look::Open(Kind::Int, ..) | Look::Known(Type::Int(_)) => format!("write `0..{number}` to count"),
+            _ => "it goes through ranges, such as `0..n`".into(),
+        };
+        self.out.push(error.help(help));
+    }
+
     /// Reports an arm with a condition that would have to be tried too often.
     pub fn too_many_combinations(&mut self, span: Span, most: usize) {
         let error =
@@ -90,7 +107,7 @@ impl Checker<'_> {
         let expr = &self.body.exprs[id];
         let (at, is_match) = match &expr.kind {
             ExprKind::Match { value, .. } => (self.span(*value), true),
-            ExprKind::Let { pattern, .. } => (pattern.span, false),
+            ExprKind::Let { pattern, .. } | ExprKind::For { pattern, .. } => (pattern.span, false),
             _ => (expr.span, false),
         };
         let (message, label, help) = match (missing, is_match) {
@@ -107,12 +124,15 @@ impl Checker<'_> {
             (Missing::Value(value), false) => (
                 format!("`{value}` is not covered"),
                 "this must fit every value",
-                "write `if let` or `match` instead",
+                match &expr.kind {
+                    ExprKind::For { .. } => "write a name here, and a `match` in the loop",
+                    _ => "write `if let` or `match` instead",
+                },
             ),
         };
         let mut error = Diagnostic::error(Code::E0313, at, message).label(label).help(help);
         // This was probably meant to be a new variable.
-        if let ExprKind::Let { pattern, .. } = &expr.kind
+        if let ExprKind::Let { pattern, .. } | ExprKind::For { pattern, .. } = &expr.kind
             && let hir::PatternKind::Literal(literal) = pattern.kind
             && let ExprKind::Const(constant) = self.body.exprs[literal].kind
         {

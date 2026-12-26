@@ -45,6 +45,7 @@ uses LLVM.
 | `distance(p, q)` | The difference of the two addresses, divided by the size of a value. |
 | Pointers to `usize` and back | `ptrtoint` and `inttoptr`. |
 | `+ - *` | The plain instructions, which wrap. They never get LLVM's `nsw` or `nuw`. |
+| `next(i)` | `add nsw` or `add nuw`, by the sign of the type: the counter of a `for` never overflows. |
 | `overflows(a + b)` | `llvm.sadd.with.overflow` and its relatives. |
 | Float to integer | `llvm.fptosi.sat` and `llvm.fptoui.sat`, which clamp and turn NaN into 0. |
 | `assert` | A jump to a block that calls `crust_rt.panic` with the finished message. |

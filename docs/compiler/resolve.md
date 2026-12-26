@@ -76,7 +76,7 @@ in a module can write a type of another one. `items.rs` collects what each modul
    that couldn't be read (`Lost`), nothing is reported either: the syntax error is the mistake.
 3. **Walk each body** with a stack of scopes. A `let` becomes visible after its own value, so
    `let x = x;` reads the earlier `x`. The variables of a pattern are visible in the condition and the value of its
-   arm, or in the block after `if let` and `while let`.
+   arm, or in the block after `if let`, `while let` and `for`. What a `for` goes through can't use them.
    The parameters are only visible in the body. In the length of an array in the signature, a name means a constant,
    whatever the parameters are called. If there is none, but a parameter has the name, lowering reports that its value
    isn't known (E0310).

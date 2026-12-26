@@ -5,6 +5,7 @@
 
 mod expressions;
 mod items;
+mod loops;
 mod patterns;
 mod recovery;
 mod statements;

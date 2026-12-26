@@ -17,7 +17,7 @@ use crust_syntax::ast::{self, File, FnItem, GlobalItem, NodeId, Receiver, Receiv
 use rustc_hash::FxHashMap;
 
 use crate::hir::*;
-use loops::LoopScope;
+use loops::{LoopScope, LoopWord};
 use merge::{Lowered, Merger};
 use patterns::if_let;
 use types::{Adts, TypeLowerer};
@@ -355,21 +355,28 @@ impl<'p> Lowerer<'_, 'p> {
                 ExprKind::Match { value, arms: arms.collect(), source: MatchSource::Match }
             }
             ast::ExprKind::Loop { label, body } => {
-                let source = LoopSource::Loop;
-                let (scope, body) = self.enter_loop(*label, source, |lowerer| lowerer.block(body));
-                ExprKind::Loop { id: scope.id, source, body }
+                let (scope, body) = self.enter_loop(*label, LoopWord::Loop, |lowerer| lowerer.block(body));
+                ExprKind::Loop { id: scope.id, source: LoopSource::Loop, body }
             }
             ast::ExprKind::While { label, cond, body } => {
-                let (scope, (cond, then)) = self.enter_loop(*label, LoopSource::While, |lowerer| {
+                let (scope, (cond, then)) = self.enter_loop(*label, LoopWord::While, |lowerer| {
                     (lowerer.loop_condition(cond), lowerer.block(body))
                 });
                 self.while_loop(scope, expr.span, |leave| ExprKind::If { cond, then, otherwise: Some(leave) })
             }
             ast::ExprKind::WhileLet { label, pattern, value, body } => {
-                let (scope, (value, pattern, then)) = self.enter_loop(*label, LoopSource::While, |lowerer| {
+                let (scope, (value, pattern, then)) = self.enter_loop(*label, LoopWord::While, |lowerer| {
                     (lowerer.loop_condition(value), lowerer.pattern(pattern), lowerer.block(body))
                 });
                 self.while_loop(scope, expr.span, |leave| if_let(value, pattern, then, Some(leave)))
+            }
+            ast::ExprKind::For { label, pattern, values, body } => {
+                let values = self.for_values(values);
+                let (scope, (pattern, body)) = self.enter_loop(*label, LoopWord::For, |lowerer| {
+                    (lowerer.pattern(pattern), lowerer.block(body))
+                });
+                let kind = ExprKind::For { id: scope.id, pattern, values, body };
+                self.without_value(scope, kind, expr.span)
             }
             ast::ExprKind::Block(block) => return self.block(block),
             ast::ExprKind::Return(value) => ExprKind::Return(value.as_ref().map(|value| self.expr(value))),
