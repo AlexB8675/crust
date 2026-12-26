@@ -1,0 +1,28 @@
+fn labels(c: bool) {
+    loop { break 'outer; }
+    'rows: loop { 'columns: loop { continue 'colums; } }
+    loop { break 'a - 1; }
+    'loop: loop { break 'loop; }
+    'a: 'b: loop { }
+}
+
+fn other_labels(c: bool) {
+    'a: { c; }
+}
+
+fn values(c: bool) -> i32 {
+    while c { break 1; }
+    loop { if c { break 1; } break true; };
+    loop { if c { break; } break 1; };
+    loop { if c { break 1; } break; };
+    let p = loop { break &5; };
+    while true { return 1; }
+}
+
+fn conditions(c: bool) {
+    loop { while c && break { } }
+}
+
+const LOOP: i32 = loop { break 1; };
+
+fn main() { }

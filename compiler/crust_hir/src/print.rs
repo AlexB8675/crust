@@ -1,13 +1,14 @@
 //! Prints HIR in a form close to the source, for tests and `--dump=hir`.
 //!
 //! The text shows the structure exactly: parentheses appear only where operators need them, a `;` shows
-//! that a value is dropped, and the second variable called `x` in a function is written `x#2`.
+//! that a value is dropped, and the second variable called `x` in a function is written `x#2`. Loops have their number
+//! as a label where a `break` or `continue` in an inner loop uses it.
 
 use std::fmt::Write;
 
 use crust_resolve::{AdtId, AdtName, LibraryId, ModuleId, PrimitiveType};
 use crust_source::{Id, Ident, Interner, Symbol};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::hir::*;
 
@@ -152,8 +153,11 @@ impl Program {
     /// The outermost expression of a body.
     fn value(&self, body: &Body, names: &Interner) -> String {
         let mut out = String::new();
-        let locals = local_names(body, names);
-        Printer { program: self, body, names, locals, indent: 0, out: &mut out }.expr(body.root, 0);
+        let (locals, mut labelled) = (local_names(body, names), FxHashSet::default());
+        find_labelled_loops(body, body.root, None, &mut labelled);
+        let loops = Vec::new();
+        Printer { program: self, body, names, locals, labelled, loops, indent: 0, out: &mut out }
+            .expr(body.root, 0);
         out
     }
 
@@ -193,6 +197,10 @@ struct Printer<'a> {
     body: &'a Body,
     names: &'a Interner,
     locals: Vec<String>,
+    /// The loops that are left or repeated from inside another one.
+    labelled: FxHashSet<LoopId>,
+    /// The loops around what is being printed.
+    loops: Vec<LoopId>,
     indent: usize,
     out: &'a mut String,
 }
@@ -375,12 +383,27 @@ impl Printer<'_> {
                 self.expr(*value, 1);
                 self.arms(arms);
             }
-            ExprKind::Loop { body } => {
+            ExprKind::Loop { id, body, .. } => {
+                if self.labelled.contains(id) {
+                    self.text(&format!("'{}: ", id.index()));
+                }
+                self.loops.push(*id);
                 self.text("loop ");
                 self.branch(*body);
+                self.loops.pop();
             }
-            ExprKind::Break => self.text("break"),
-            ExprKind::Continue => self.text("continue"),
+            ExprKind::Break { target, value } => {
+                self.text("break");
+                self.target(*target);
+                if let Some(value) = value {
+                    self.text(" ");
+                    self.expr(*value, 0);
+                }
+            }
+            ExprKind::Continue { target } => {
+                self.text("continue");
+                self.target(*target);
+            }
             ExprKind::Return(None) => self.text("return"),
             ExprKind::Return(Some(value)) => {
                 self.text("return ");
@@ -393,6 +416,13 @@ impl Printer<'_> {
                 self.text(")");
             }
             ExprKind::Error => self.text("error"),
+        }
+    }
+
+    /// Prints which loop a `break` or `continue` belongs to, unless it is the innermost one.
+    fn target(&mut self, target: LoopId) {
+        if self.loops.last() != Some(&target) {
+            self.text(&format!(" '{}", target.index()));
         }
     }
 
@@ -579,6 +609,20 @@ impl Printer<'_> {
     }
 }
 
+/// Finds the loops that a `break` or `continue` in an inner loop belongs to. `innermost` is the loop around `id`.
+fn find_labelled_loops(body: &Body, id: ExprId, innermost: Option<LoopId>, found: &mut FxHashSet<LoopId>) {
+    let kind = &body.exprs[id].kind;
+    let innermost = match kind {
+        ExprKind::Loop { id, .. } => Some(*id),
+        ExprKind::Break { target, .. } | ExprKind::Continue { target } if innermost != Some(*target) => {
+            found.insert(*target);
+            innermost
+        }
+        _ => innermost,
+    };
+    kind.for_each_child(|child| find_labelled_loops(body, child, innermost, found));
+}
+
 /// Whether a statement of this kind needs no `;`.
 fn ends_itself(kind: &ExprKind) -> bool {
     use ExprKind::*;
@@ -594,6 +638,7 @@ fn precedence(kind: &ExprKind) -> u8 {
         | ExprKind::Match { .. }
         | ExprKind::Loop { .. }
         | ExprKind::Return(_)
+        | ExprKind::Break { value: Some(_), .. }
         | ExprKind::Block { .. } => 0,
         ExprKind::Binary { op, .. } => op.precedence(),
         ExprKind::Cast { .. } => CAST,
@@ -619,8 +664,8 @@ fn precedence(kind: &ExprKind) -> u8 {
         | ExprKind::Tuple(_)
         | ExprKind::Array(_)
         | ExprKind::Repeat { .. }
-        | ExprKind::Break
-        | ExprKind::Continue
+        | ExprKind::Break { value: None, .. }
+        | ExprKind::Continue { .. }
         | ExprKind::Panic(_)
         | ExprKind::Error => ATOM,
     }

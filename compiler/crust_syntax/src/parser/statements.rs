@@ -68,12 +68,15 @@ impl Parser<'_> {
 
     /// Reads an expression at the start of a statement, and returns whether a `;` must follow it.
     ///
-    /// `if`, `match`, `while` and blocks end the statement here: in `if a { } -1`, the `-1` is a new one.
+    /// `if`, `match`, loops and blocks end the statement here: in `if a { } -1`, the `-1` is a new one.
     pub(super) fn statement_expression(&mut self) -> (Expr, bool) {
         match self.peek().kind {
-            TokenKind::If | TokenKind::Match | TokenKind::While | TokenKind::LeftBrace => {
-                (self.nested(Self::primary), false)
-            }
+            TokenKind::If
+            | TokenKind::Match
+            | TokenKind::While
+            | TokenKind::Loop
+            | TokenKind::Label(_)
+            | TokenKind::LeftBrace => (self.nested(Self::primary), false),
             _ => (self.expression(), true),
         }
     }

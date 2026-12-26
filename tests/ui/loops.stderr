@@ -1,0 +1,110 @@
+error[E0213]: there is no loop called `'outer` around this
+ --> loops.crust:2:18
+  |
+2 |     loop { break 'outer; }
+  |                  ^^^^^^
+  |
+  = help: write `'outer:` in front of the loop that is meant
+
+error[E0213]: there is no loop called `'colums` around this
+ --> loops.crust:3:45
+  |
+3 |     'rows: loop { 'columns: loop { continue 'colums; } }
+  |                                             ^^^^^^^
+  |
+  = help: the loops around this are called `'rows` and `'columns`
+
+error[E0213]: there is no loop called `'a` around this
+ --> loops.crust:4:18
+  |
+4 |     loop { break 'a - 1; }
+  |                  ^^
+  |
+  = help: write `'a'` for the character, or `'a:` in front of a loop
+
+error[E0100]: a label can't be called `loop`
+ --> loops.crust:5:5
+  |
+5 |     'loop: loop { break 'loop; }
+  |     ^^^^^
+  |
+  = help: it is a keyword
+
+error[E0100]: expected a loop, found label `'b`
+ --> loops.crust:6:9
+  |
+6 |     'a: 'b: loop { }
+  |         ^^
+  |
+  = help: a loop can have only one label
+
+error[E0100]: expected a loop, found `{`
+  --> loops.crust:10:9
+   |
+10 |     'a: { c; }
+   |         ^
+   |
+   = help: only `loop`, `while` and `for` can have a label
+
+error[E0324]: only a `loop` can have a value
+  --> loops.crust:14:15
+   |
+14 |     while c { break 1; }
+   |               ^^^^^^^ this leaves a `while`
+   |
+   = help: a `while` or a `for` can also end without a `break`; use a variable for the value
+
+error[E0300]: expected a whole number, found `bool`
+  --> loops.crust:15:36
+   |
+15 |     loop { if c { break 1; } break true; };
+   |                         - this is a whole number
+   |                                    ^^^^ this is `bool`
+
+error[E0300]: expected `()`, found a whole number
+  --> loops.crust:16:34
+   |
+16 |     loop { if c { break; } break 1; };
+   |                   ----- this `break` has no value
+   |                                  ^ this is a whole number
+
+error[E0300]: expected a whole number, found `()`
+  --> loops.crust:17:30
+   |
+17 |     loop { if c { break 1; } break; };
+   |                         - this is a whole number
+   |                              ^^^^^ this `break` has no value
+
+error[E0316]: this points to a value that is gone after this statement
+  --> loops.crust:18:26
+   |
+18 |     let p = loop { break &5; };
+   |                          ^^ address of a temporary value
+   |
+   = help: store the value in a variable first, and take the address of that
+
+error[E0300]: expected `i32`, found `()`
+  --> loops.crust:19:5
+   |
+13 | fn values(c: bool) -> i32 {
+   |                       --- expected `i32` because of this
+19 |     while true { return 1; }
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^ this is `()`
+   |
+   = help: write `loop { … }`, which only ends with a `break`
+
+error[E0203]: in the condition of a `while`, `break` needs a label
+  --> loops.crust:23:23
+   |
+23 |     loop { while c && break { } }
+   |                       ^^^^^
+   |
+   = help: write `break 'name`, and `'name:` in front of the loop that is meant
+
+error[E0310]: a constant value can't have loops in it
+  --> loops.crust:26:19
+   |
+26 | const LOOP: i32 = loop { break 1; };
+   |                   ^^^^^^^^^^^^^^^^^ not a constant
+
+14 errors

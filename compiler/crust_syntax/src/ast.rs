@@ -479,20 +479,33 @@ pub enum ExprKind {
         value: Box<Expr>,
         arms: Vec<Arm>,
     },
+    /// Repeats until a `break`, whose value it has.
+    Loop {
+        label: Option<Ident>,
+        body: Block,
+    },
     While {
+        label: Option<Ident>,
         cond: Box<Expr>,
         body: Block,
     },
     /// `while let pattern = value { … }`
     WhileLet {
+        label: Option<Ident>,
         pattern: Pattern,
         value: Box<Expr>,
         body: Block,
     },
     Block(Block),
     Return(Option<Box<Expr>>),
-    Break,
-    Continue,
+    /// `break 'label value`. Without a label, it leaves the innermost loop.
+    Break {
+        label: Option<Ident>,
+        value: Option<Box<Expr>>,
+    },
+    Continue {
+        label: Option<Ident>,
+    },
     /// `panic!("text")`
     Panic(Symbol),
     Error,

@@ -15,7 +15,7 @@ use crate::token::{LONGEST_SYMBOL, Token, TokenKind};
 /// Turns a file into tokens. The last one is always [`TokenKind::Eof`].
 pub fn lex(file: FileId, sources: &SourceMap, names: &mut Interner, out: &mut Diagnostics) -> Vec<Token> {
     let (text, reported) = (sources.text(file), FxHashSet::default());
-    let mut lexer = Lexer { text, position: 0, after_dot: false, file, names, reported, out };
+    let mut lexer = Lexer { text, position: 0, previous: None, file, names, reported, out };
     let mut tokens = Vec::with_capacity(lexer.text.len() / 4);
     loop {
         let crossed_line = lexer.skip_blanks();
@@ -27,7 +27,7 @@ pub fn lex(file: FileId, sources: &SourceMap, names: &mut Interner, out: &mut Di
             span: lexer.span_from(start),
             starts_line: crossed_line || tokens.is_empty(),
         });
-        lexer.after_dot = kind == TokenKind::Dot;
+        lexer.previous = Some(kind);
         if kind == TokenKind::Eof {
             return tokens;
         }
@@ -38,8 +38,8 @@ struct Lexer<'a> {
     text: &'a str,
     /// The offset of the next character to read.
     position: usize,
-    /// Whether the last token was a `.`.
-    after_dot: bool,
+    /// The last token.
+    previous: Option<TokenKind>,
     file: FileId,
     names: &'a mut Interner,
     /// Names with foreign letters that have been reported. Each one gets a single error.
@@ -114,7 +114,7 @@ impl<'a> Lexer<'a> {
         let Some(first) = self.peek() else { return TokenKind::Eof };
         if self.rest().starts_with("c\"") {
             self.c_string()
-        } else if starts_name(first) || (first.is_ascii_digit() && self.after_dot) {
+        } else if starts_name(first) || (first.is_ascii_digit() && self.previous == Some(TokenKind::Dot)) {
             // `t.0.1` has two fields, not the number 0.1.
             self.name()
         } else if first.is_ascii_digit() {
@@ -122,13 +122,19 @@ impl<'a> Lexer<'a> {
         } else if first == '"' {
             self.string()
         } else if first == '\'' {
-            self.character()
+            self.label().unwrap_or_else(|| self.character())
         } else {
             self.symbol().unwrap_or_else(|| self.unknown())
         }
     }
 
     fn name(&mut self) -> TokenKind {
+        let name = self.word();
+        TokenKind::fixed(name).unwrap_or_else(|| TokenKind::Ident(self.names.intern(name)))
+    }
+
+    /// Reads the letters and digits of a name or a keyword.
+    fn word(&mut self) -> &'a str {
         let start = self.position;
         let name = self.take_while(is_name_part);
         if let Some(foreign) = name.find(|c: char| !c.is_ascii())
@@ -142,7 +148,7 @@ impl<'a> Lexer<'a> {
                     .help("names use the letters a to z, digits and `_`"),
             );
         }
-        TokenKind::fixed(name).unwrap_or_else(|| TokenKind::Ident(self.names.intern(name)))
+        name
     }
 
     /// Reads the longest symbol at this position.

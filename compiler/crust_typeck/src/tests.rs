@@ -102,6 +102,86 @@ fn literals_take_their_type_from_use() {
 }
 
 #[test]
+fn types_of_loops() {
+    let given = "c: bool, a: u8, p: *i32, q: *const i32";
+    for (value, want) in [
+        ("loop { break 1u8; }", "u8"),
+        ("loop { if c { break 1; } break a; }", "u8"),
+        ("loop { if c { break a; } break 1; }", "u8"),
+        ("loop { break; }", "()"),
+        ("loop { if c { break p; } break q; }", "*const i32"),
+        ("loop { if c { break q; } break p; }", "*const i32"),
+        ("'a: loop { loop { if c { break 'a 1.5; } break; } }", "f64"),
+        ("'a: loop { let y = loop { if c { break 'a 'x'; } break 2; }; }", "char"),
+        ("loop { while c { break; } break a; }", "u8"),
+        ("loop { if c { continue; } break { return; } }; let x = 1i8", "i8"),
+    ] {
+        assert_eq!(type_of(&format!("fn f({given}) {{ let x = {value}; }}"), "x"), want, "{value}");
+    }
+    let nested = "fn f(c: bool, a: u8) { let x = loop { let y = 1; if c { break y; } break a; }; }";
+    assert_eq!(type_of(nested, "y"), "u8");
+    for (body, want) in [
+        ("loop { }", vec![]),
+        ("loop { return 1; }", vec![]),
+        ("loop { loop { } }", vec![]),
+        ("loop { if c { break 1; } }", vec![]),
+        ("'a: loop { while c { break 'a 1; } }", vec![]),
+        ("loop { while true { } break 1; }", vec![]),
+        // The code after a loop that never ends doesn't run.
+        ("loop { } c;", vec![]),
+        ("'a: loop { loop { continue 'a; } } c;", vec![]),
+        ("while true { }", vec![E0300]),
+        ("loop { break; }", vec![E0300]),
+        ("loop { if c { break 1; } break; }", vec![E0300]),
+        ("loop { break true; }", vec![E0300]),
+        ("loop { 1 }", vec![E0300]),
+        ("loop { break 1; }; c;", vec![E0300]),
+        ("'a: loop { loop { break 'a; } } c;", vec![E0300]),
+    ] {
+        assert_eq!(codes(&format!("fn f(c: bool) -> i32 {{ {body} }}")), want, "{body}");
+    }
+    assert_eq!(codes("fn f(a: *[i32; 2]) -> *[i32] { loop { break a; } }"), []);
+    assert_eq!(codes("fn f(c: bool) { let x: i64 = loop { if c { break 1; } break true; }; }"), [E0300]);
+    assert_eq!(codes("fn f() { let x: i64 = loop { break nope; }; let y: bool = x; }"), [E0200, E0300]);
+    // A `while` with such a mistake was meant to have a value, so nothing says that it is missing.
+    assert_eq!(codes("fn f(c: bool) -> i32 { while c { break 1; } }"), [E0324]);
+    assert_eq!(codes("fn f(c: bool) { let x: i32 = 'a: while c { loop { break 'a 1; } }; }"), [E0324]);
+    assert_eq!(codes("fn f(c: bool) -> i32 { while let true = c { break 1; } }"), [E0324]);
+    assert_eq!(codes("fn f(c: bool) -> i32 { while c { loop { break 1; }; } }"), [E0300]);
+}
+
+#[test]
+fn values_of_breaks_must_agree() {
+    let found = error("fn f(c: bool) { loop { if c { break; } break 1; }; }");
+    assert_eq!(found.message, "expected `()`, found a whole number");
+    assert_eq!(found.secondary[0].text, "this `break` has no value");
+    let found = error("fn f(c: bool) { loop { if c { break 1; } break; }; }");
+    assert_eq!(found.message, "expected a whole number, found `()`");
+    assert_eq!(found.primary.text, "this `break` has no value");
+    assert_eq!(found.secondary[0].text, "this is a whole number");
+    let found = error("fn f(c: bool) { loop { if c { break 1; } break true; }; }");
+    assert_eq!(found.message, "expected a whole number, found `bool`");
+    assert_eq!(found.secondary[0].text, "this is a whole number");
+    let found = error("fn f() -> i32 { while true { return 1; } }");
+    assert_eq!(found.help.unwrap(), "write `loop { … }`, which only ends with a `break`");
+    assert_eq!(error("fn f(c: bool) -> i32 { while c { return 1; } }").help, None);
+}
+
+#[test]
+fn a_break_keeps_its_value() {
+    for (source, want) in [
+        ("let p = loop { break &1; };", vec![E0316]),
+        ("loop { break &(1 + 2); };", vec![E0316]),
+        ("let p; p = loop { if c { break &a; } break &1; };", vec![E0316]),
+        ("let &p = loop { break &1; };", vec![E0316]),
+        ("let (p, q) = loop { break (&a, &1); };", vec![E0316]),
+        ("let p = loop { break &a; };", vec![]),
+    ] {
+        assert_eq!(codes(&format!("fn f(c: bool) {{ let a = 1; {source} }}")), want, "{source}");
+    }
+}
+
+#[test]
 fn errors() {
     for (source, want) in [
         ("fn f() -> i32 { true }", vec![E0300]),

@@ -2,6 +2,7 @@
 
 use crust_resolve::AdtId;
 use crust_source::Id;
+use rustc_hash::FxHashSet;
 
 use crate::hir::*;
 
@@ -66,7 +67,8 @@ pub fn verify(program: &Program) -> Result<(), String> {
 }
 
 fn verify_body(program: &Program, body: &Body) -> Result<(), String> {
-    Verifier { program, body, has_parent: vec![false; body.exprs.len()] }.body()
+    let has_parent = vec![false; body.exprs.len()];
+    Verifier { program, body, has_parent, loops: Vec::new(), known_loops: FxHashSet::default() }.body()
 }
 
 fn length_exists(program: &Program, len: Length) -> Result<(), String> {
@@ -96,18 +98,21 @@ struct Verifier<'a> {
     program: &'a Program,
     body: &'a Body,
     has_parent: Vec<bool>,
+    /// The loops around the current expression.
+    loops: Vec<(LoopId, LoopSource)>,
+    known_loops: FxHashSet<LoopId>,
 }
 
 impl Verifier<'_> {
     fn body(&mut self) -> Result<(), String> {
-        self.expr(self.body.root, false)?;
+        self.expr(self.body.root)?;
         match self.has_parent.iter().position(|has_parent| !has_parent) {
             Some(orphan) => Err(format!("expression {orphan} has no parent")),
             None => Ok(()),
         }
     }
 
-    fn expr(&mut self, id: ExprId, in_loop: bool) -> Result<(), String> {
+    fn expr(&mut self, id: ExprId) -> Result<(), String> {
         let index = id.index();
         let Some(has_parent) = self.has_parent.get_mut(index) else {
             return Err(format!("expression {index} doesn't exist"));
@@ -116,15 +121,22 @@ impl Verifier<'_> {
             return Err(format!("expression {index} has two parents"));
         }
         let kind = &self.body.exprs[id].kind;
-        self.kind(kind, in_loop).map_err(|problem| format!("expression {index} {problem}"))?;
+        self.kind(kind).map_err(|problem| format!("expression {index} {problem}"))?;
 
-        let in_loop = in_loop || matches!(kind, ExprKind::Loop { .. });
+        let loops_outside = self.loops.len();
+        if let ExprKind::Loop { id, source, .. } = kind {
+            if !self.known_loops.insert(*id) {
+                return Err(format!("expression {index} is loop {} twice", id.index()));
+            }
+            self.loops.push((*id, *source));
+        }
         let mut result = Ok(());
         kind.for_each_child(|child| {
             if result.is_ok() {
-                result = self.expr(child, in_loop);
+                result = self.expr(child);
             }
         });
+        self.loops.truncate(loops_outside);
         result
     }
 
@@ -198,7 +210,7 @@ impl Verifier<'_> {
     }
 
     /// Checks everything about an expression except the ones inside it.
-    fn kind(&self, kind: &ExprKind, in_loop: bool) -> Result<(), String> {
+    fn kind(&self, kind: &ExprKind) -> Result<(), String> {
         match kind {
             ExprKind::Local(local) => self.local(*local),
             ExprKind::Let { pattern, ty, .. } => {
@@ -223,8 +235,15 @@ impl Verifier<'_> {
             ExprKind::Static(id) if id.index() >= self.program.statics.len() => {
                 Err(format!("uses static {}, which doesn't exist", id.index()))
             }
-            ExprKind::Break | ExprKind::Continue if !in_loop => {
-                Err("leaves or repeats a loop outside a loop".into())
+            ExprKind::Break { target, .. } | ExprKind::Continue { target } => {
+                let found = self.loops.iter().find(|(id, _)| id == target);
+                match (found, kind) {
+                    (None, _) => Err(format!("uses loop {}, which isn't around it", target.index())),
+                    (Some((_, LoopSource::While)), ExprKind::Break { value: Some(_), .. }) => {
+                        Err("gives a value to a `while`".into())
+                    }
+                    _ => Ok(()),
+                }
             }
             ExprKind::Assign { place, .. } | ExprKind::AssignOp { place, .. }
                 if place.index() < self.body.exprs.len() && !self.body.exprs[*place].kind.is_place() =>

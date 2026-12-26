@@ -13,6 +13,7 @@ mod errors;
 mod evaluate;
 mod infer;
 pub mod layout;
+mod loops;
 mod members;
 mod order;
 mod overlap;

@@ -104,6 +104,64 @@ fn if_and_blocks_are_expressions() {
 }
 
 #[test]
+fn loops_with_labels() {
+    for (source, want) in [
+        ("loop { }", "(loop (block))"),
+        ("'a: loop { break 'a; }", "(loop 'a (block (break 'a)))"),
+        ("'a: while p { continue 'a; }", "(while 'a p (block (continue 'a)))"),
+        ("'a: while let 1 = x { }", "(while 'a (let 1 x) (block))"),
+        ("let x = 'a: loop { };", "(let x (loop 'a (block)))"),
+        ("1 + loop { }", "(+ 1 (loop (block)))"),
+    ] {
+        let tree = tree(&format!("fn f() {{ {source} }}"));
+        assert!(tree.contains(want), "{source}: {tree}");
+    }
+    // They end a statement, like the other blocks.
+    assert_eq!(codes("fn f() { loop { } 'a: loop { } -1; 'b: while p { } loop { } }"), []);
+}
+
+#[test]
+fn break_values() {
+    for (source, want) in [
+        ("break", "break"),
+        ("break 1 + 2", "(break (+ 1 2))"),
+        ("break 'a", "(break 'a)"),
+        ("break 'a 1", "(break 'a 1)"),
+        ("break 'a 'b'", "(break 'a 'b')"),
+        ("break -1", "(break (neg 1))"),
+        ("break { 1 }", "(break (block (tail 1)))"),
+        ("break 'a: loop { }", "(break (loop 'a (block)))"),
+        ("break 'a 'b: loop { }", "(break 'a (loop 'b (block)))"),
+        ("break loop { }", "(break (loop (block)))"),
+        ("(break, break)", "(tuple break break)"),
+        ("match a { 1 => break, _ => break 2 }", "(match a (arm 1 break) (arm _ (break 2)))"),
+        ("if break { } else { }", "(if break (block) (block))"),
+        ("if (break { true }) { }", "(if (break (block (tail true))) (block))"),
+        ("while break 'a { }", "(while (break 'a) (block))"),
+    ] {
+        assert_eq!(expr(source), want, "{source}");
+    }
+}
+
+#[test]
+fn mistakes_in_labels_are_one_error() {
+    for (source, help) in [
+        ("'a: { }", "only `loop`, `while` and `for` can have a label"),
+        ("'a: if p { }", "only `loop`, `while` and `for` can have a label"),
+        ("'a: x = 1;", "only `loop`, `while` and `for` can have a label"),
+        ("'a: 'b: loop { }", "a loop can have only one label"),
+        ("'loop: loop { }", "it is a keyword"),
+        ("'_: loop { }", "names use the letters a to z, digits and `_`, and don't start with a digit"),
+    ] {
+        assert_eq!(self::help(&format!("fn f() {{ {source} }} fn g() {{ }}")), help, "{source}");
+    }
+    let many = format!("fn f() {{ {} loop {{ }} }}", "'a: ".repeat(100_000));
+    assert_eq!(codes(&many), [E0100]);
+    assert_eq!(codes("fn f() { let x = 1 'a: loop { } } fn g() { }"), [E0101]);
+    assert_eq!(codes("fn f() { continue 'a 1; } fn g() { }"), [E0100]);
+}
+
+#[test]
 fn a_block_at_the_start_of_a_statement_ends_it() {
     assert_eq!(tree("fn f() { if a { } -1 }"), "(fn f () (block (if a (block)) (tail (neg 1))))\n");
     assert_eq!(tree("fn f() { while a { } (b) }"), "(fn f () (block (while a (block)) (tail b)))\n");

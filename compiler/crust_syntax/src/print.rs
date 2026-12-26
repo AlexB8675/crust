@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use crust_source::{Interner, Symbol};
+use crust_source::{Ident, Interner, Symbol};
 
 use crate::ast::{
     Block, Expr, ExprKind, FieldItem, File, FnItem, GlobalItem, Item, Path, Pattern, PatternKind,
@@ -313,6 +313,14 @@ impl Printer<'_> {
         self.text(")");
     }
 
+    /// Prints the label of a loop, if there is one.
+    fn label(&mut self, label: Option<Ident>) {
+        if let Some(label) = label {
+            self.text(" '");
+            self.text(self.names.get(label.name));
+        }
+    }
+
     /// Prints `(head part part …)`.
     fn list<'e>(&mut self, head: &str, parts: impl IntoIterator<Item = &'e Expr>) {
         self.text("(");
@@ -427,20 +435,43 @@ impl Printer<'_> {
                 }
                 self.text(")");
             }
-            ExprKind::While { cond, body } => {
-                self.text("(while ");
+            ExprKind::Loop { label, body } => {
+                self.text("(loop");
+                self.label(*label);
+                self.branches(body, None);
+            }
+            ExprKind::While { label, cond, body } => {
+                self.text("(while");
+                self.label(*label);
+                self.text(" ");
                 self.expr(cond);
                 self.branches(body, None);
             }
-            ExprKind::WhileLet { pattern, value, body } => {
-                self.text("(while ");
+            ExprKind::WhileLet { label, pattern, value, body } => {
+                self.text("(while");
+                self.label(*label);
+                self.text(" ");
                 self.let_condition(pattern, value);
                 self.branches(body, None);
             }
             ExprKind::Block(block) => self.block(block),
             ExprKind::Return(value) => self.list("return", value.as_deref()),
-            ExprKind::Break => self.text("break"),
-            ExprKind::Continue => self.text("continue"),
+            ExprKind::Break { label: None, value: None } => self.text("break"),
+            ExprKind::Break { label, value } => {
+                self.text("(break");
+                self.label(*label);
+                if let Some(value) = value {
+                    self.text(" ");
+                    self.expr(value);
+                }
+                self.text(")");
+            }
+            ExprKind::Continue { label: None } => self.text("continue"),
+            ExprKind::Continue { label } => {
+                self.text("(continue");
+                self.label(*label);
+                self.text(")");
+            }
             ExprKind::Panic(text) => {
                 self.text("(panic ");
                 self.quoted("", *text);

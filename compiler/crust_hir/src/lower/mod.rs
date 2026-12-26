@@ -2,6 +2,7 @@
 
 mod arrays;
 mod construct;
+mod loops;
 mod merge;
 mod patterns;
 mod types;
@@ -16,6 +17,7 @@ use crust_syntax::ast::{self, File, FnItem, GlobalItem, NodeId, Receiver, Receiv
 use rustc_hash::FxHashMap;
 
 use crate::hir::*;
+use loops::LoopScope;
 use merge::{Lowered, Merger};
 use patterns::if_let;
 use types::{Adts, TypeLowerer};
@@ -100,7 +102,9 @@ impl<'p> Shared<'p> {
             locals: IdVec::new(),
             exprs: IdVec::new(),
             local_ids: FxHashMap::default(),
-            in_loop: false,
+            loops: Vec::new(),
+            loop_count: 0,
+            needs_label: false,
             has_foreign_variable: false,
         });
         (Lowered { item, refs: types.refs, lengths: types.lengths }, out)
@@ -136,7 +140,12 @@ struct Lowerer<'a, 'p> {
     exprs: IdVec<ExprId, Expr>,
     /// The local that each parameter and each variable in a pattern became.
     local_ids: FxHashMap<NodeId, LocalId>,
-    in_loop: bool,
+    /// The loops around the current expression, from the outside in.
+    loops: Vec<LoopScope>,
+    /// How many loops there were so far.
+    loop_count: usize,
+    /// Whether this is the condition of a `while`. A `break` without a label could belong to it or to the loop around it.
+    needs_label: bool,
     /// Whether the length of an array has used a variable of the function around it. This is reported once.
     has_foreign_variable: bool,
 }
@@ -345,19 +354,30 @@ impl<'p> Lowerer<'_, 'p> {
                 });
                 ExprKind::Match { value, arms: arms.collect(), source: MatchSource::Match }
             }
-            ast::ExprKind::While { cond, body } => {
-                let (cond, then) = self.loop_parts(cond, |lowerer| lowerer.block(body));
-                self.while_loop(expr.span, |leave| ExprKind::If { cond, then, otherwise: Some(leave) })
+            ast::ExprKind::Loop { label, body } => {
+                let source = LoopSource::Loop;
+                let (scope, body) = self.enter_loop(*label, source, |lowerer| lowerer.block(body));
+                ExprKind::Loop { id: scope.id, source, body }
             }
-            ast::ExprKind::WhileLet { pattern, value, body } => {
-                let (value, (pattern, then)) =
-                    self.loop_parts(value, |lowerer| (lowerer.pattern(pattern), lowerer.block(body)));
-                self.while_loop(expr.span, |leave| if_let(value, pattern, then, Some(leave)))
+            ast::ExprKind::While { label, cond, body } => {
+                let (scope, (cond, then)) = self.enter_loop(*label, LoopSource::While, |lowerer| {
+                    (lowerer.loop_condition(cond), lowerer.block(body))
+                });
+                self.while_loop(scope, expr.span, |leave| ExprKind::If { cond, then, otherwise: Some(leave) })
+            }
+            ast::ExprKind::WhileLet { label, pattern, value, body } => {
+                let (scope, (value, pattern, then)) = self.enter_loop(*label, LoopSource::While, |lowerer| {
+                    (lowerer.loop_condition(value), lowerer.pattern(pattern), lowerer.block(body))
+                });
+                self.while_loop(scope, expr.span, |leave| if_let(value, pattern, then, Some(leave)))
             }
             ast::ExprKind::Block(block) => return self.block(block),
             ast::ExprKind::Return(value) => ExprKind::Return(value.as_ref().map(|value| self.expr(value))),
-            ast::ExprKind::Break => self.only_in_loop(ExprKind::Break, "break", expr.span),
-            ast::ExprKind::Continue => self.only_in_loop(ExprKind::Continue, "continue", expr.span),
+            ast::ExprKind::Break { label, value } => self.break_loop(*label, value.as_deref(), expr.span),
+            ast::ExprKind::Continue { label } => match self.find_loop(*label, "continue", expr.span) {
+                Some(scope) => ExprKind::Continue { target: scope.id },
+                None => ExprKind::Error,
+            },
             ast::ExprKind::Panic(text) => ExprKind::Panic(*text),
             ast::ExprKind::Error => ExprKind::Error,
         };
@@ -431,33 +451,5 @@ impl<'p> Lowerer<'_, 'p> {
         }
         self.out.push(Diagnostic::error(Code::E0100, place.span, "this can't be assigned to").help(help));
         id.unwrap_or_else(|| self.push(ExprKind::Error, place.span))
-    }
-
-    /// Lowers the condition of a `while`, which isn't in the loop yet, and then what `body` does, which is.
-    fn loop_parts<T>(&mut self, cond: &'p ast::Expr, body: impl FnOnce(&mut Self) -> T) -> (ExprId, T) {
-        let in_loop = std::mem::replace(&mut self.in_loop, false);
-        let cond = self.expr(cond);
-        self.in_loop = true;
-        let body = body(self);
-        self.in_loop = in_loop;
-        (cond, body)
-    }
-
-    /// `while cond { … }` becomes `loop { if cond { … } else { break; } }`. `step` makes the `if` from the block that
-    /// leaves the loop.
-    fn while_loop(&mut self, span: Span, step: impl FnOnce(ExprId) -> ExprKind) -> ExprKind {
-        let leave = self.push(ExprKind::Break, span);
-        let leave = self.push(ExprKind::Block { stmts: vec![leave], tail: None }, span);
-        let step = self.push(step(leave), span);
-        ExprKind::Loop { body: self.push(ExprKind::Block { stmts: Vec::new(), tail: Some(step) }, span) }
-    }
-
-    fn only_in_loop(&mut self, kind: ExprKind, word: &str, span: Span) -> ExprKind {
-        if self.in_loop {
-            return kind;
-        }
-        let message = format!("`{word}` can only be used inside the body of a loop");
-        self.out.push(Diagnostic::error(Code::E0203, span, message));
-        ExprKind::Error
     }
 }

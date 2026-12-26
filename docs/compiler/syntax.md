@@ -38,6 +38,9 @@ expressions, patterns, types, `use` lines and recovery.
   they run inside `with_deep_stack`.
 - After a `.`, the lexer reads digits as a name, so `t.0.1` is two fields and not the number `0.1`.
 - A text or a character that isn't valid is reported once, and what follows it is read normally.
+- A `'` starts a label if a name follows without a second `'` behind it, and either a `:` comes next, as in
+  `'rows: loop`, or `break` or `continue` came before, as in `break 'rows`. In all other places it starts a character,
+  so a forgotten quote is reported as one.
 - A function whose parameters or return type have a syntax error is marked `signature_is_broken`, because
   its parameter list may be incomplete.
 - `File::lost` has the names in all parts of a file that were skipped where items are expected. Name resolution and
@@ -95,6 +98,12 @@ From tightest to loosest. Operators in one row group from left to right, except 
 | `\|\|` | |
 | `..` `..=` | can't be chained; only `..` has a meaning so far, in `&a[1..3]` |
 | `=` `+=` `-=` … | group from right to left |
+
+### Loops
+
+`loop`, `while` and `while let` can have a label in front: `'rows: loop { … }`. `break` can have a label and a value,
+in this order, and `continue` a label. A `{` after `break` belongs to the value, except in a condition, as in
+`while a && break { … }`: there it starts the body, like after every other expression.
 
 ### Patterns
 

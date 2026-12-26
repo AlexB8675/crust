@@ -38,8 +38,8 @@ pub(crate) fn not_constant(body: &Body) -> Option<Diagnostic> {
         | ExprKind::AssignOp { .. }
         | ExprKind::Match { .. }
         | ExprKind::Loop { .. }
-        | ExprKind::Break
-        | ExprKind::Continue
+        | ExprKind::Break { .. }
+        | ExprKind::Continue { .. }
         | ExprKind::Return(_)
         | ExprKind::Panic(_) => false,
         _ => true,
@@ -51,7 +51,7 @@ pub(crate) fn not_constant(body: &Body) -> Option<Diagnostic> {
         ExprKind::Deref(_) => return Some(behind_pointer(first.span)),
         ExprKind::Let { .. } | ExprKind::Local(_) => "variables",
         ExprKind::Match { .. } => "a `match` or an `if let`",
-        ExprKind::Loop { .. } | ExprKind::Break | ExprKind::Continue => "loops",
+        ExprKind::Loop { .. } | ExprKind::Break { .. } | ExprKind::Continue { .. } => "loops",
         ExprKind::Return(_) => "`return`",
         ExprKind::Panic(_) => "`panic!`",
         _ => "assignments",

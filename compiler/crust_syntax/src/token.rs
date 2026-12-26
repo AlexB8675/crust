@@ -15,7 +15,10 @@ impl Token {
     pub fn translate(&mut self, new: &IdVec<Symbol, Symbol>) {
         let translate = |symbol: &mut Symbol| *symbol = new[*symbol];
         match &mut self.kind {
-            TokenKind::Ident(name) | TokenKind::Str(name) | TokenKind::CStr(name) => translate(name),
+            TokenKind::Ident(name)
+            | TokenKind::Str(name)
+            | TokenKind::CStr(name)
+            | TokenKind::Label(name) => translate(name),
             TokenKind::Int { suffix, .. } => suffix.iter_mut().for_each(translate),
             TokenKind::Float { text, suffix } => {
                 translate(text);
@@ -39,6 +42,8 @@ macro_rules! token_kinds {
             Str(Symbol),
             /// The same for `c"text"`, without the zero byte at its end.
             CStr(Symbol),
+            /// The name of a loop, as in `'rows: loop` or `break 'rows`, without the quote.
+            Label(Symbol),
             $($name,)*
             /// Something the lexer already reported.
             Error,
@@ -70,6 +75,7 @@ macro_rules! token_kinds {
                     TokenKind::Int { .. } | TokenKind::Float { .. } => "a number".into(),
                     TokenKind::Char(_) => "a character".into(),
                     TokenKind::Str(_) | TokenKind::CStr(_) => "text".into(),
+                    TokenKind::Label(name) => format!("label `'{}`", names.get(*name)),
                     $(TokenKind::$name => concat!("`", $text, "`").into(),)*
                     TokenKind::Error => "an invalid token".into(),
                     TokenKind::Eof => "end of file".into(),

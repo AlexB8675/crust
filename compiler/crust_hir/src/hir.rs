@@ -18,6 +18,11 @@ crust_source::define_id!(
 );
 
 crust_source::define_id!(
+    /// A loop in a [`Body`], counted in the order in which they start.
+    pub struct LoopId
+);
+
+crust_source::define_id!(
     /// A type written in the source, in [`Program::types`].
     pub struct TypeRefId
 );
@@ -211,6 +216,14 @@ pub enum MatchSource {
     IfLet,
 }
 
+/// How a [`ExprKind::Loop`] is written.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LoopSource {
+    Loop,
+    /// `while cond { … }` stands for `loop { if cond { … } else { break; } }`.
+    While,
+}
+
 #[derive(Clone, Debug)]
 pub struct Expr {
     pub kind: ExprKind,
@@ -324,12 +337,19 @@ pub enum ExprKind {
         arms: Vec<Arm>,
         source: MatchSource,
     },
-    /// Repeats until a `Break`.
+    /// Repeats until a `Break` with its id. Only that of a `loop` can have a value.
     Loop {
+        id: LoopId,
+        source: LoopSource,
         body: ExprId,
     },
-    Break,
-    Continue,
+    Break {
+        target: LoopId,
+        value: Option<ExprId>,
+    },
+    Continue {
+        target: LoopId,
+    },
     Return(Option<ExprId>),
     Block {
         stmts: Vec<ExprId>,
@@ -420,7 +440,7 @@ impl ExprKind {
             | ExprKind::Field { base: only, .. }
             | ExprKind::Cast { value: only, .. }
             | ExprKind::Repeat { value: only, .. }
-            | ExprKind::Loop { body: only } => {
+            | ExprKind::Loop { body: only, .. } => {
                 visit(*only);
             }
             ExprKind::Slice { base, from, to } => {
@@ -455,7 +475,9 @@ impl ExprKind {
                     guard.iter().chain([body]).copied().for_each(&mut visit);
                 }
             }
-            ExprKind::Return(value) => value.iter().copied().for_each(visit),
+            ExprKind::Return(value) | ExprKind::Break { value, .. } => {
+                value.iter().copied().for_each(visit);
+            }
             ExprKind::Construct { fields, .. } => fields.iter().for_each(|(_, value)| visit(*value)),
             ExprKind::Tuple(values) | ExprKind::Array(values) => values.iter().copied().for_each(visit),
             ExprKind::Block { stmts, tail } => stmts.iter().chain(tail).copied().for_each(visit),
@@ -470,8 +492,7 @@ impl ExprKind {
             | ExprKind::Static(_)
             | ExprKind::Fn(_)
             | ExprKind::TypeMember { .. }
-            | ExprKind::Break
-            | ExprKind::Continue
+            | ExprKind::Continue { .. }
             | ExprKind::Panic(_)
             | ExprKind::Error => {}
         }

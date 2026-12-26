@@ -12,6 +12,7 @@ use crate::errors::{declared_differently, not_for_c};
 use crate::evaluate::Evaluator;
 use crate::infer::{Inference, Kind, Look};
 use crate::layout::Layouts;
+use crate::loops::LoopType;
 use crate::members::{Adjustment, Member, Members};
 use crate::overlap::check_overlap;
 use crate::overlay::{Added, Remap};
@@ -258,6 +259,8 @@ pub(crate) enum Because {
     Variable(Span),
     /// The function defined here has no return type.
     NoReturnType(Span),
+    /// The `break` here leaves the same loop without a value.
+    Break(Span),
 }
 
 /// The types an operator works on.
@@ -367,6 +370,8 @@ pub(crate) struct Checker<'a> {
     pub has_deep_type: bool,
     /// Whether the code at this point can't be reached, because of a `return`, `break` or `continue`.
     pub diverges: bool,
+    /// The loops around the current expression, from the outside in.
+    pub loops: Vec<LoopType>,
     /// The private members that have been reported. Each is reported once in a function.
     pub private_members: FxHashSet<(AdtId, Member)>,
 }
@@ -403,6 +408,7 @@ impl<'a> Checker<'a> {
             counts: Vec::new(),
             has_deep_type: false,
             diverges: false,
+            loops: Vec::new(),
             private_members: FxHashSet::default(),
         }
     }
@@ -537,6 +543,9 @@ impl<'a> Checker<'a> {
             ExprKind::Block { stmts, tail } => self.block(id, stmts, *tail, expected),
             ExprKind::If { cond, then, otherwise } => self.if_expr(id, *cond, *then, *otherwise, expected),
             ExprKind::Match { value, arms, source } => self.match_expr(id, *value, arms, *source, expected),
+            ExprKind::Loop { id: loop_id, source, body } => {
+                self.loop_expr(id, (*loop_id, *source), *body, expected)
+            }
             ExprKind::Tuple(values) => {
                 let found = self.tuple(id, values, expected);
                 self.fit(id, found, expected)
@@ -620,12 +629,6 @@ impl<'a> Checker<'a> {
                 self.check_can_change(*place);
                 TypeId::UNIT
             }
-            ExprKind::Loop { body } => {
-                let before = self.diverges;
-                self.expr(*body, Some(Expected { ty: TypeId::UNIT, because: Because::Always }));
-                self.diverges = before;
-                TypeId::UNIT
-            }
             ExprKind::Return(value) => {
                 match value {
                     Some(value) => {
@@ -636,11 +639,16 @@ impl<'a> Checker<'a> {
                 }
                 self.diverge()
             }
-            ExprKind::Break | ExprKind::Continue | ExprKind::Panic(_) => self.diverge(),
+            ExprKind::Break { target, value } => {
+                self.break_expr(id, *target, *value);
+                self.diverge()
+            }
+            ExprKind::Continue { .. } | ExprKind::Panic(_) => self.diverge(),
             ExprKind::Error => TypeId::ERROR,
             ExprKind::Block { .. }
             | ExprKind::If { .. }
             | ExprKind::Match { .. }
+            | ExprKind::Loop { .. }
             | ExprKind::Tuple(_)
             | ExprKind::Array(_)
             | ExprKind::Repeat { .. }

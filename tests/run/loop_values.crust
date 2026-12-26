@@ -1,0 +1,168 @@
+// stdout: 7 25 3 12 5321 77 21 40 9 1006 45
+// Loops that have a value, and labels that say which loop is left or repeated.
+
+extern "C" {
+    fn _rotl(n: u32, by: i32) -> u32;
+    fn putchar(c: i32) -> i32;
+}
+
+fn unknown(n: i32) -> i32 { _rotl(n as u32, 0) as i32 }
+
+fn print(n: i32) {
+    if n >= 10 { print(n / 10); }
+    putchar('0' as i32 + n % 10);
+}
+
+struct Pair { x: i32, y: i32 }
+struct Big { v: [i32; 9], pair: Pair }
+
+fn first_multiple(of: i32, above: i32) -> i32 {
+    let mut n = above + 1;
+    loop {
+        if n % of == 0 { break n; }
+        n += 1;
+    }
+}
+
+// 5 * 5 = 25 is the first product above 20 with x <= y <= 5.
+fn product_above(limit: i32) -> i32 {
+    let mut x = 0;
+    'rows: loop {
+        x += 1;
+        let mut y = x;
+        while y <= 5 {
+            if x * y > limit { break 'rows x * y; }
+            y += 1;
+        }
+        if x > 9 { break -1; }
+    }
+}
+
+// Rounds with x = 2 and x = 4 are left early by the inner loop, so 1, 3 and 5 are counted.
+fn skipped_rows() -> i32 {
+    let (mut x, mut counted) = (0, 0);
+    'rows: while x < 5 {
+        x += 1;
+        let mut y = 0;
+        loop {
+            y += 1;
+            if x == 2 * y { continue 'rows; }
+            if y > 5 { break; }
+        }
+        counted += 1;
+    }
+    counted
+}
+
+// The inner loop hides the outer one with the same label.
+fn same_label() -> i32 {
+    let a = 'here: loop {
+        let b = 'here: loop { break 'here unknown(4); };
+        break 'here b * 3;
+    };
+    a
+}
+
+// The value is made of the variable that it goes to. x and y change places in every round but the last.
+fn swapped() -> i32 {
+    let mut p = Pair { x: unknown(21), y: unknown(53) };
+    let mut rounds = 0;
+    while rounds < 3 {
+        rounds += 1;
+        p = 'outer: loop {
+            while true {
+                if rounds == 3 { break 'outer Pair { x: p.x, y: p.y }; }
+                break 'outer Pair { x: p.y, y: p.x };
+            }
+        };
+    }
+    p = loop { break { let q = p; Pair { x: q.y, y: q.x } }; };
+    p.x * 100 + p.y
+}
+
+fn big(n: i32) -> Big {
+    let mut b = Big { v: [n; 9], pair: Pair { x: 0, y: 0 } };
+    let mut at = 0usize;
+    b = loop {
+        b.v[at] += at as i32;
+        at += 1;
+        if at < 9 { continue; }
+        break Big {
+            v: [b.v[8], b.v[7], b.v[6], b.v[5], b.v[4], b.v[3], b.v[2], b.v[1], b.v[0]],
+            pair: b.pair,
+        };
+    };
+    b
+}
+
+fn never_returns_here(n: i32) -> i32 {
+    let mut n = n;
+    loop {
+        if n > 20 { return n; }
+        n += 4;
+    }
+}
+
+fn as_part_of_something(n: i32) -> i32 {
+    let mut n = n;
+    let sum = 10 + loop { n += 1; if n % 5 == 0 { break n; } } * 3;
+    let values = [loop { break 1; }, 'a: loop { loop { break 'a 2; } }, 3];
+    let mut i = 0usize;
+    let mut total = sum;
+    while i < values.len() { total -= values[i]; i += 1; }
+    total + loop { break if n > 0 { 6 } else { 7 }; }
+}
+
+fn in_a_condition() -> i32 {
+    let mut n = 0;
+    'outer: loop {
+        while if n > 8 { break 'outer; } else { true } { n += 1; }
+    }
+    n
+}
+
+fn text(n: i32) -> i32 {
+    let s = loop {
+        if n == 1 { break "a"; }
+        break "abc";
+    };
+    let numbers = [1, 2, 3];
+    let p: *const [i32] = loop { break &numbers[1..]; };
+    s.len() as i32 + 1000 + p[1]
+}
+
+fn while_let(n: i32) -> i32 {
+    let mut n = n;
+    let mut sum = 0;
+    'all: while let 1..=100 = n {
+        loop {
+            sum += n;
+            n -= 1;
+            if n % 2 == 0 { continue 'all; }
+        }
+    }
+    sum
+}
+
+fn main() {
+    let b = big(unknown(5));
+    let results = [
+        first_multiple(unknown(7), 2),
+        product_above(unknown(20)),
+        skipped_rows(),
+        same_label(),
+        swapped(),
+        b.v[0] * 5 + b.v[8] * 2 + b.v[5] - 1 - 5,
+        never_returns_here(unknown(1)),
+        as_part_of_something(unknown(7)),
+        in_a_condition(),
+        text(unknown(3)),
+        while_let(unknown(9)),
+    ];
+    let mut i = 0usize;
+    while i < results.len() {
+        if i > 0 { putchar(' ' as i32); }
+        print(results[i]);
+        i += 1;
+    }
+}

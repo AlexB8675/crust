@@ -101,7 +101,7 @@ impl S{index} {{
         let mut out = String::new();
         for name in 0..self.random.below(6) {
             let ty = self.ty(2);
-            match self.random.below(6) {
+            match self.random.below(7) {
                 0 => writeln!(out, "    let v{name}: *const {ty} = 8usize as *const {ty};"),
                 1 => writeln!(out, "    let v{name} = (a, [a; C{index}], &T{index}[..]);"),
                 4 => writeln!(
@@ -115,6 +115,10 @@ impl S{index} {{
     let v{name} = match (E{index}::C {{ x: &s{name}, y: [0; {index}] }}) {{
         E{index}::A => 1, E{index}::B(b) if b > 2 => b, E{index}::C {{ x, .. }} => x.a, _ => 3,
     }};"
+                ),
+                5 => writeln!(
+                    out,
+                    "    let v{name} = 'l{index}_{name}: loop {{ while true {{ break 'l{index}_{name} a; }} }};"
                 ),
                 _ => writeln!(out, "    let v{name} = 0usize as *({ty}, {ty}) == 0usize as *({ty}, {ty});"),
             }

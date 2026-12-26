@@ -273,5 +273,5 @@ pub(super) fn ends_statements(kind: TokenKind) -> bool {
 /// Whether this keyword is normally found at the start of a statement.
 fn starts_statement(kind: TokenKind) -> bool {
     use TokenKind::*;
-    matches!(kind, Let | If | Match | While | Return | Break | Continue)
+    matches!(kind, Let | If | Match | While | Loop | Label(_) | Return | Break | Continue)
 }

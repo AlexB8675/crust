@@ -29,8 +29,8 @@ the program is compiled: constants, the first values of global variables, and th
 
 ## Two special types
 
-- **`Never`** is the type of an expression that never finishes: `return`, `break` and `continue`. It fits
-  every type, so `if a { return 1; } else { 2 }` is an `i32`.
+- **`Never`** is the type of an expression that never finishes: `return`, `break`, `continue`, and a `loop` that no
+  `break` leaves. It fits every type, so `if a { return 1; } else { 2 }` is an `i32`.
 - **`Error`** is the type of something that has already been reported. It fits every type and turns off
   every check it takes part in, so one mistake gives one error.
 
@@ -56,6 +56,11 @@ doesn't fit, everything the attempt has changed is undone. Types can share parts
 `let b = (a, a); let c = (b, b);`, so every pair is looked at only once; as a tree, such a type would double
 with each line. Nothing here is recursive, because `let b = &a; let c = &b;` can go on for as long as the file
 does. A type that ends up too deep is E0105, once for each function.
+
+**Loops.** The checker keeps a list of the loops around an expression, each with the type that its value needs and the
+one that its `break`s have so far. They agree on a type like the arms of a `match`, and a `break` without a value counts
+as `()`. One that can't be reached doesn't count, as in `break return`, so a `loop` is `Never` exactly when nothing
+after it can run. A `while` is always `()`, because its condition can end it.
 
 **Overlays.** The ids of an overlay start where the shared ones end. When a function is finished, `absorb` adds
 its new types to the shared ones, in the order of the functions, and translates the ids. So the result is the

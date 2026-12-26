@@ -158,8 +158,12 @@ struct PendingBlock {
 }
 
 struct LoopBlocks {
+    id: hir::LoopId,
+    /// Where the next round starts.
     start: BlockId,
     exit: BlockId,
+    /// Where the value of the loop goes.
+    target: Option<Place>,
 }
 
 /// Builds one function.

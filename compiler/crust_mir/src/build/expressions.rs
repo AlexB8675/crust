@@ -4,7 +4,7 @@
 //! and the expression gives a pointer to an array, they turn it into one. What the expression gives by itself comes
 //! from `own_value_into`, `own_operand` and `own_rvalue`.
 
-use crust_hir::{AdtKind, BinaryOp, ExprId, ExprKind, FloatValue, PatternKind, UnaryOp};
+use crust_hir::{AdtKind, BinaryOp, ExprId, ExprKind, FloatValue, LoopId, PatternKind, UnaryOp};
 use crust_source::{Id, Span};
 use crust_typeck::{Builtin, ConstValue, Member, Type, TypeId};
 
@@ -79,12 +79,11 @@ impl Builder<'_> {
             }
             ExprKind::If { cond, then, otherwise } => self.if_into(target, *cond, *then, *otherwise, span),
             ExprKind::Match { value, arms, source } => self.match_into(target, id, *value, arms, *source),
-            ExprKind::Loop { body } => {
-                let blocks = LoopBlocks { start: self.new_block(), exit: self.new_block() };
-                let LoopBlocks { start, exit } = blocks;
+            ExprKind::Loop { id, body, .. } => {
+                let (start, exit) = (self.new_block(), self.new_block());
                 self.goto(start, span);
                 self.enter(start);
-                self.loops.push(blocks);
+                self.loops.push(LoopBlocks { id: *id, start, exit, target });
                 self.expr_into(None, *body);
                 self.loops.pop();
                 self.goto(start, span);
@@ -142,8 +141,14 @@ impl Builder<'_> {
                 self.assign(target, value, span);
                 self.mark_change(*place, span);
             }
-            ExprKind::Break => self.goto(self.innermost_loop().exit, span),
-            ExprKind::Continue => self.goto(self.innermost_loop().start, span),
+            ExprKind::Break { target, value } => {
+                let LoopBlocks { exit, target, .. } = *self.blocks_of(*target);
+                if let Some(value) = value {
+                    self.expr_into(target, *value);
+                }
+                self.goto(exit, span);
+            }
+            ExprKind::Continue { target } => self.goto(self.blocks_of(*target).start, span),
             ExprKind::Return(value) => {
                 if let Some(value) = value {
                     self.expr_into(self.return_place(), *value);
@@ -182,8 +187,9 @@ impl Builder<'_> {
         }
     }
 
-    fn innermost_loop(&self) -> &LoopBlocks {
-        self.loops.last().expect("lowering reports `break` and `continue` outside a loop")
+    fn blocks_of(&self, target: LoopId) -> &LoopBlocks {
+        let found = self.loops.iter().rfind(|blocks| blocks.id == target);
+        found.expect("lowering reports `break` and `continue` outside their loop")
     }
 
     fn assignment(&mut self, place: ExprId, value: ExprId, span: Span) {
@@ -224,6 +230,8 @@ impl Builder<'_> {
                 self.writes_too_early(*then, variable) || self.writes_too_early(*otherwise, variable)
             }
             ExprKind::Match { arms, .. } => arms.iter().any(|arm| self.writes_too_early(arm.body, variable)),
+            // The values can be anywhere in the body, so nothing looks for them.
+            ExprKind::Loop { .. } => true,
             _ => false,
         }
     }

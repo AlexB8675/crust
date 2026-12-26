@@ -6,6 +6,7 @@ use crust_source::{Ident, Span, Symbol};
 use super::recovery::{closing, is_opening};
 use super::{MAX_DEPTH, Parser};
 use crate::ast::{BinaryOp, Expr, ExprKind, FieldValue, Path, UnaryOp};
+use crate::name_problem;
 use crate::token::{Token, TokenKind};
 
 /// An operator between two operands.
@@ -95,6 +96,8 @@ fn starts_expression(kind: TokenKind) -> bool {
             | If
             | Match
             | While
+            | Loop
+            | Label(_)
             | Return
             | Break
             | Continue
@@ -534,22 +537,28 @@ impl Parser<'_> {
             TokenKind::Ident(name) => return self.path(name),
             TokenKind::SelfValue => return self.path(Symbol::SELF_VALUE),
             TokenKind::SelfType => return self.path(Symbol::SELF_TYPE),
-            TokenKind::While => {
-                self.advance();
-                let kind = if let Some((pattern, value)) = self.let_condition() {
-                    ExprKind::WhileLet { pattern, value: Box::new(value), body: self.block() }
-                } else {
-                    ExprKind::While { cond: Box::new(self.condition()), body: self.block() }
-                };
-                let span = self.span_from(token.span);
-                return self.expr(kind, span);
-            }
+            TokenKind::Label(name) => return self.labelled(name),
+            TokenKind::Loop | TokenKind::While => return self.loop_expression(None),
             TokenKind::Return => {
                 self.advance();
-                let has_value = starts_expression(self.peek().kind) || self.increment_signs().is_some();
-                let value = has_value.then(|| Box::new(self.expression()));
+                let value = self.value_to_leave_with();
                 let span = self.span_from(token.span);
                 return self.expr(ExprKind::Return(value), span);
+            }
+            TokenKind::Break => {
+                self.advance();
+                let label = self.used_label();
+                // In `if break { … }`, this is the block of the `if`.
+                let is_body = self.in_condition && self.at(TokenKind::LeftBrace);
+                let value = if is_body { None } else { self.value_to_leave_with() };
+                let span = self.span_from(token.span);
+                return self.expr(ExprKind::Break { label, value }, span);
+            }
+            TokenKind::Continue => {
+                self.advance();
+                let label = self.used_label();
+                let span = self.span_from(token.span);
+                return self.expr(ExprKind::Continue { label }, span);
             }
             TokenKind::Int { value, suffix } => ExprKind::Int { value, suffix },
             TokenKind::Float { text, suffix } => ExprKind::Float { text, suffix },
@@ -558,8 +567,6 @@ impl Parser<'_> {
             TokenKind::CStr(text) => ExprKind::CStr(text),
             TokenKind::True => ExprKind::Bool(true),
             TokenKind::False => ExprKind::Bool(false),
-            TokenKind::Break => ExprKind::Break,
-            TokenKind::Continue => ExprKind::Continue,
             TokenKind::Error => {
                 self.skip_reported();
                 let span = self.span_from(token.span);
@@ -577,6 +584,56 @@ impl Parser<'_> {
         };
         self.advance();
         self.expr(kind, token.span)
+    }
+
+    /// Reads the value after `return` or `break`, if there is one.
+    fn value_to_leave_with(&mut self) -> Option<Box<Expr>> {
+        let has_value = starts_expression(self.peek().kind) || self.increment_signs().is_some();
+        has_value.then(|| Box::new(self.expression()))
+    }
+
+    /// Reads the label after `break` or `continue`, if there is one. In `break 'a: loop { … }`, it is that of a new loop.
+    fn used_label(&mut self) -> Option<Ident> {
+        let Token { kind: TokenKind::Label(name), span, .. } = self.peek() else { return None };
+        if self.tokens[self.position + 1].kind == TokenKind::Colon {
+            return None;
+        }
+        self.advance();
+        Some(Ident { name, span })
+    }
+
+    /// Reads a label, and the loop after it.
+    fn labelled(&mut self, name: Symbol) -> Expr {
+        let label = Ident { name, span: self.advance().span };
+        let text = self.names.get(name);
+        // The lexer has reported foreign letters.
+        if let Some(problem) = name_problem(text).filter(|_| text.is_ascii()) {
+            self.report(label.span, &format!("a label can't be called `{text}`"), problem);
+        }
+        self.expect(TokenKind::Colon);
+        if let TokenKind::Loop | TokenKind::While = self.peek().kind {
+            return self.loop_expression(Some(label));
+        }
+        let help = match self.peek().kind {
+            TokenKind::Label(_) => "a loop can have only one label",
+            _ => "only `loop`, `while` and `for` can have a label",
+        };
+        self.unexpected_with_help("a loop", Some(help));
+        self.expr(ExprKind::Error, label.span)
+    }
+
+    /// Reads any kind of loop, whose keyword is next.
+    fn loop_expression(&mut self, label: Option<Ident>) -> Expr {
+        let keyword = self.advance();
+        let kind = if keyword.kind == TokenKind::Loop {
+            ExprKind::Loop { label, body: self.block() }
+        } else if let Some((pattern, value)) = self.let_condition() {
+            ExprKind::WhileLet { label, pattern, value: Box::new(value), body: self.block() }
+        } else {
+            ExprKind::While { label, cond: Box::new(self.condition()), body: self.block() }
+        };
+        let span = self.span_from(label.map_or(keyword.span, |label| label.span));
+        self.expr(kind, span)
     }
 
     /// Reads `(a)`, or a tuple.

@@ -136,6 +136,64 @@ fn break_outside_loop() {
 #[test]
 fn break_in_a_condition_belongs_to_no_loop() {
     assert_eq!(codes("fn f() { while true { while break { } } }"), [E0203]);
+    assert_eq!(codes("fn f() { 'a: while continue { } }"), [E0203]);
+    assert_eq!(codes("fn f() { loop { [0; { break; 3 }]; } }"), [E0203]);
+    // With a label, it is clear which loop is meant.
+    assert_eq!(codes("fn f() { 'a: loop { while break 'a { } } 'b: while break 'b { } }"), []);
+    // This condition has a loop of its own.
+    assert_eq!(codes("fn f() { while loop { break true; } { } }"), []);
+}
+
+#[test]
+fn breaks_name_their_loop() {
+    // An inner loop hides an outer one with the same label.
+    let source =
+        "'a: loop { 'b: loop { 'a: while p { break 'a; continue 'b; } break 'a 1 + 2; } break 'a a; }";
+    let want = "\
+'0: loop {
+        '1: loop {
+            loop {
+                if p {
+                    break;
+                    continue '1;
+                } else {
+                    break;
+                }
+            }
+            break '0 1 + 2;
+        }
+        break a;
+    }";
+    assert_eq!(expr(source), want);
+    assert_eq!(expr("(loop { break a; }) + 1"), "(loop {\n        break a;\n    }) + 1");
+    assert_eq!(expr("loop { 1 + (break a) }"), "loop {\n        1 + (break a)\n    }");
+}
+
+#[test]
+fn mistakes_with_labels() {
+    for (source, code) in [
+        ("loop { break 'a; }", E0213),
+        ("loop { continue 'a; }", E0213),
+        ("break 'a a;", E0213),
+        ("'a: loop { } loop { continue 'a; }", E0213),
+        ("'a: loop { [0; { break 'a; 3 }]; }", E0213),
+        ("while p { break 1; }", E0324),
+        ("'a: while p { loop { break 'a 1; } }", E0324),
+        ("while let 1 = a { break 1; }", E0324),
+    ] {
+        assert_eq!(codes(&format!("fn f(p: bool, a: i32) {{ {source} }}")), [code], "{source}");
+    }
+    // The value is still checked.
+    assert_eq!(codes("fn f() { while true { break nope; } }"), [E0324, E0200]);
+    let help = |source: &str| errors(source)[0].help.clone().unwrap();
+    assert_eq!(
+        help("fn f() { loop { break 'a; } }"),
+        "write `'a'` for the character, or `'a:` in front of a loop"
+    );
+    assert_eq!(help("fn f() { loop { break 'ab; } }"), "write `'ab:` in front of the loop that is meant");
+    let several = "fn f() { 'a: loop { 'b: loop { 'c: loop { break 'd; } } } }";
+    assert_eq!(help(several), "the loops around this are called `'a`, `'b` and `'c`");
+    assert_eq!(help("fn f() { 'a: loop { loop { break 'd; } } }"), "the loop around this is called `'a`");
 }
 
 #[test]
@@ -235,6 +293,10 @@ fn the_verifier_rejects_broken_programs() {
     let pattern = |kind| Pattern { kind, span: some_name().span };
     let bind = |kind| ExprKind::Let { pattern: pattern(kind), ty: None, init: None };
     let any = || pattern(PatternKind::Any);
+    let leave = |target, value| ExprKind::Break { target: LoopId::from_index(target), value };
+    let repeat =
+        |loop_id, source, body| ExprKind::Loop { id: LoopId::from_index(loop_id), source, body: id(body) };
+    let statements = |stmts| ExprKind::Block { stmts, tail: None };
     let fields = |variant, fields| PatternKind::Adt { adt: AdtId::from_index(0), variant, fields };
     for (kinds, want) in [
         (vec![ExprKind::Local(LocalId::from_index(9))], "_9"),
@@ -246,7 +308,15 @@ fn the_verifier_rejects_broken_programs() {
             "length 4",
         ),
         (vec![ExprKind::Return(Some(id(7)))], "expression 7"),
-        (vec![ExprKind::Break], "outside a loop"),
+        (vec![leave(0, None)], "isn't around it"),
+        (vec![ExprKind::Continue { target: LoopId::from_index(0) }], "isn't around it"),
+        (vec![leave(1, None), repeat(0, LoopSource::Loop, 0)], "isn't around it"),
+        (
+            vec![unit(), repeat(0, LoopSource::Loop, 0), leave(0, None), statements(vec![id(1), id(2)])],
+            "isn't around it",
+        ),
+        (vec![unit(), leave(0, Some(id(0))), repeat(0, LoopSource::While, 1)], "a value to a `while`"),
+        (vec![unit(), repeat(0, LoopSource::Loop, 0), repeat(0, LoopSource::Loop, 1)], "loop 0 twice"),
         (vec![unit(), ExprKind::Block { stmts: vec![id(0), id(0)], tail: None }], "two parents"),
         (vec![unit(), unit()], "no parent"),
         (

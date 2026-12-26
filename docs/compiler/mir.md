@@ -63,7 +63,9 @@ them.
 - **Assignments.** The right side runs first, then what leads to the place on the left, as in `*next() = value();`.
 - **Conditions** with `&&`, `||` and `!` become jumps, without storing a `bool`.
 - **Code that can't be reached** isn't built: after `return`, `break` and `continue`, and after
-  `while true { … }` without a `break`.
+  `loop { … }` or `while true { … }` without a `break`.
+- **Loops** remember where their next round starts, where they end, and where their value goes. `break 5` writes the
+  value there and jumps to the end, so no loop needs a variable for its result.
 
 ### Pointers
 
@@ -104,7 +106,8 @@ A method with `*self` changes a copy of a constant.
 
 A new struct or tuple is built field by field where it belongs. That is wrong when the old value is still needed, as
 in `p = P { x: p.y, y: p.x }`. So a variable that already exists gets such a value as a whole, after it is
-complete, and so does everything behind a pointer. The same goes for the result of a function if the address of the
+complete, and so does everything behind a pointer. A `loop` always counts as such a value, since its `break`s can be
+anywhere in its body. The same goes for the result of a function if the address of the
 variable is taken anywhere: the function could read the variable while it writes the result.
 
 Changing one field needs a value in all of them: `let mut p: P; p.x = 1;` is E0303.

@@ -52,6 +52,7 @@ impl Checker<'_> {
             }
             Because::Variable(span) => diagnostic.also(span, format!("this variable is {ty}")),
             Because::NoReturnType(span) => diagnostic.also(span, "this function returns nothing"),
+            Because::Break(span) => diagnostic.also(span, "this `break` has no value"),
         }
     }
 
@@ -78,6 +79,9 @@ impl Checker<'_> {
         match kinds {
             (ExprKind::Assign { .. }, _, _) if expected.ty == TypeId::BOOL => {
                 Some("write `==` to compare".into())
+            }
+            (ExprKind::Loop { body, .. }, _, _) if self.repeats_always(*body) => {
+                Some("write `loop { … }`, which only ends with a `break`".into())
             }
             (ExprKind::Int { value, .. }, Look::Open(..), Look::Known(Type::Float(_))) => {
                 Some(format!("write `{value}.0`"))
@@ -170,6 +174,22 @@ impl Checker<'_> {
                 .help("add an `else`");
         let diagnostic = self.explain(diagnostic, expected);
         self.out.push(diagnostic);
+    }
+
+    /// Reports a `break` without a value where one is needed.
+    pub fn missing_break_value(&mut self, id: ExprId, expected: Expected) {
+        let name = self.describe(expected.ty);
+        let message = format!("expected {name}, found `()`");
+        let diagnostic =
+            Diagnostic::error(Code::E0300, self.span(id), message).label("this `break` has no value");
+        let diagnostic = self.explain(diagnostic, expected);
+        self.out.push(diagnostic);
+    }
+
+    /// Whether `body` is that of a `while true`.
+    fn repeats_always(&self, body: ExprId) -> bool {
+        let kind = |id: ExprId| &self.body.exprs[id].kind;
+        matches!(kind(self.value_of(body)), ExprKind::If { cond, .. } if matches!(kind(*cond), ExprKind::Bool(true)))
     }
 
     pub fn function_as_value(&mut self, id: ExprId, function: FnId) {

@@ -283,6 +283,17 @@ mod tests {
                 vec![E0303, E0307],
             ),
             ("fn f(a: bool) { if a { let x: i32; x = 1; x; } else { let y: i32; y; } }", vec![E0303]),
+            ("fn f() -> i32 { let x: i32; loop { x = 1; break; } x }", vec![]),
+            ("fn f() { let x: i32; loop { x = 1; } }", vec![E0307]),
+            ("fn f(a: bool) -> i32 { let x: i32; loop { if a { x = 1; break; } } x }", vec![]),
+            ("fn f(a: bool) -> i32 { let x: i32; loop { if a { break; } x = 1; break; } x }", vec![E0303]),
+            (
+                "fn f(a: bool) -> i32 { let x; 'l: loop { loop { x = 1; if a { break 'l; } } } x }",
+                vec![E0307],
+            ),
+            ("fn f(a: bool) -> i32 { let x: i32; x = loop { if a { break 1; } break 2; }; x }", vec![]),
+            ("fn f() -> i32 { let x: i32; loop { break x; } }", vec![E0303]),
+            ("fn f() -> i32 { let x: i32; loop { } x }", vec![]),
         ] {
             assert_eq!(codes(source), want, "{source}");
         }

@@ -30,4 +30,12 @@ error[E0303]: `q` has no value yet
 13 |     *q = 1;
    |      ^ used here
 
-4 errors
+error[E0303]: `r` might not have a value here
+  --> no_value_yet.crust:16:5
+   |
+14 |     let r: i32;
+   |         - declared here without a value
+16 |     r + 1;
+   |     ^ used here
+
+5 errors

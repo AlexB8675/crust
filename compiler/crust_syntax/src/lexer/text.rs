@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use crust_diagnostics::{Code, Diagnostic};
 use crust_source::{Span, Symbol};
 
-use super::{Lexer, is_name_part};
+use super::{Lexer, is_name_part, starts_name};
 use crate::token::TokenKind;
 
 /// What is wrong with an escape, and how to write it.
@@ -87,6 +87,22 @@ impl<'a> Lexer<'a> {
         let span = self.span_from(start);
         self.out.push(Diagnostic::error(Code::E0002, span, "this text is never closed").help(help));
         self.names.intern(content)
+    }
+
+    /// Reads a label, if one is next: a quote and a name, without a second quote after it. The label of a loop has a `:`
+    /// behind it, and the use of one a `break` or a `continue` before it. Anything else is a character.
+    pub(super) fn label(&mut self) -> Option<TokenKind> {
+        let text = &self.rest()[1..];
+        let after = text.trim_start_matches(is_name_part);
+        let next = after.trim_start();
+        let is_used = matches!(self.previous, Some(TokenKind::Break | TokenKind::Continue));
+        let is_defined = next.starts_with(':') && !next.starts_with("::");
+        if !text.starts_with(starts_name) || after.starts_with('\'') || !(is_used || is_defined) {
+            return None;
+        }
+        self.position += 1;
+        let name = self.word();
+        Some(TokenKind::Label(self.names.intern(name)))
     }
 
     /// Reads a character in single quotes.

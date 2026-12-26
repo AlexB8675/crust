@@ -247,11 +247,12 @@ impl Resolver<'_> {
                     self.scopes.leave(scope);
                 }
             }
-            ExprKind::While { cond, body } => {
+            ExprKind::Loop { body, .. } => self.block(body),
+            ExprKind::While { cond, body, .. } => {
                 self.expr(cond);
                 self.block(body);
             }
-            ExprKind::WhileLet { pattern, value, body } => {
+            ExprKind::WhileLet { pattern, value, body, .. } => {
                 self.expr(value);
                 let scope = self.scopes.enter();
                 self.pattern(pattern);
@@ -259,15 +260,14 @@ impl Resolver<'_> {
                 self.scopes.leave(scope);
             }
             ExprKind::Block(block) => self.block(block),
-            ExprKind::Return(value) => self.exprs(value.as_deref()),
+            ExprKind::Return(value) | ExprKind::Break { value, .. } => self.exprs(value.as_deref()),
             ExprKind::Int { .. }
             | ExprKind::Float { .. }
             | ExprKind::Bool(_)
             | ExprKind::Char(_)
             | ExprKind::Str(_)
             | ExprKind::CStr(_)
-            | ExprKind::Break
-            | ExprKind::Continue
+            | ExprKind::Continue { .. }
             | ExprKind::Panic(_)
             | ExprKind::Error => {}
         }

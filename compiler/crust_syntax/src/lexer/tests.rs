@@ -207,6 +207,33 @@ fn characters_and_text() {
     assert_eq!(codes(r#"'' 'ab' '\q' "\xff" "\u{d800}""#), [Code::E0004; 5]);
 }
 
+/// A label looks like a character without its second quote. What comes before and after it decides.
+#[test]
+fn labels_and_characters() {
+    for (source, kinds) in [
+        ("'a: loop", &["label `'a`", "`:`", "`loop`"][..]),
+        ("'a : loop", &["label `'a`", "`:`", "`loop`"]),
+        ("'outer: while c != 'x'", &["label `'outer`", "`:`", "`while`", "name `c`", "`!=`", "a character"]),
+        ("break 'a", &["`break`", "label `'a`"]),
+        ("break 'a'", &["`break`", "a character"]),
+        ("break 'a 'b'", &["`break`", "label `'a`", "a character"]),
+        ("break 'a - 1", &["`break`", "label `'a`", "`-`", "a number"]),
+        ("break /* a */ 'long_2;", &["`break`", "label `'long_2`", "`;`"]),
+        ("continue 'a;", &["`continue`", "label `'a`", "`;`"]),
+        ("break '\\n'", &["`break`", "a character"]),
+        ("break ' '", &["`break`", "a character"]),
+        ("x: 'a', y", &["name `x`", "`:`", "a character", "`,`", "name `y`"]),
+        ("'a':", &["a character", "`:`"]),
+        ("'é':", &["a character", "`:`"]),
+    ] {
+        let lexed = lexed(source);
+        assert_eq!(lexed.kinds, kinds, "{source}");
+        assert_eq!(lexed.errors.len(), 0, "{source}: {:?}", lexed.errors);
+    }
+    assert_eq!(codes("break 'ab'"), [Code::E0004]);
+    assert_eq!(codes("'größe: loop { break 'größe; }"), [Code::E0001]);
+}
+
 #[test]
 fn escapes() {
     for (source, want) in [
@@ -285,7 +312,9 @@ fn text_and_characters_that_are_not_closed() {
         ("\"\\", "\"\\", continued),
         ("'a;\nx", "'a ; x", add_single),
         ("f('(, 'b')", "f ( '( , 'b' )", add_single),
-        ("'outer: x", "'outer : x", "write text in double quotes"),
+        ("'outer; x", "'outer ; x", "write text in double quotes"),
+        ("'a::b", "'a :: b", add_single),
+        ("'1: x", "'1 : x", add_single),
         ("'\nx", "' x", add_single),
         ("'\\", "'\\", add_single),
         (r"c = '\u{e9; }", r"c = '\u{e9 ; }", add_single),
@@ -356,7 +385,7 @@ fn some_texts_cannot_be_names() {
 
 #[test]
 fn tokens_can_change_to_the_symbols_of_another_interner() {
-    let text = "name 7 7u8 1.5 1.5f32 \"text\" c\"text\" 'c' fn == §";
+    let text = "name 7 7u8 1.5 1.5f32 \"text\" c\"text\" 'c' 'label: fn == §";
     let (mut sources, mut out) = (SourceMap::default(), Diagnostics::default());
     let file = sources.add("a.crust".into(), text.into());
     let (mut own, mut shared, mut wanted) = (Interner::default(), Interner::default(), Interner::default());
