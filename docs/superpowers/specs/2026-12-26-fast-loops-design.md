@@ -267,14 +267,27 @@ and data, one program for each version, five starts, new data for every measured
 Each one is finished, reviewed and measured before the next one starts. **[decided]**
 
 1. **Merging,** now. It repairs something that is slow today.
-2. **`for`, `zip` and slices,** with milestone 3.
-3. **`Box`, `Buffer`, `List` and `extend`, and the pass with entry 12,** with milestone 4.
-4. **A larger program,** about 1,000 lines with lists and structs that hold them, measured as written and with values
+2. **A report of slow loops,** right after merging, so that it doesn't report what merging repairs. See below.
+3. **`for`, `zip` and slices,** with milestone 3.
+4. **`Box`, `Buffer`, `List` and `extend`, and the pass with entry 12,** with milestone 4.
+5. **A larger program,** about 1,000 lines with lists and structs that hold them, measured as written and with values
    kept by hand. It shows whether more is worth it: the rule about types, inlining on the MIR, or following pointers.
 
 Gemini suggests to measure the larger program before the pass is built. In all 12 loops measured, slices were as fast as
 `while` with ownership, or faster. So the pass only pays off if programs have many `while` loops that go through fields.
 **[open]** This can be decided when milestone 4 starts, since nothing before it depends on it.
+
+**The report of slow loops** tells the programmer which loops LLVM didn't vectorize, and why. LLVM can say this itself
+(`-pass-remarks-missed` and `-pass-remarks-analysis`), with file and line. A trial showed what can be used:
+
+- For the loop in section 1, it names both reads that are repeated in every round. With both fields in local variables,
+  it says that the loop is vectorized.
+- It repeats itself, up to 7 times for one line, and has something to say about fast loops too. So Crust has to choose.
+- It names the read, but not the write that is to blame, and none of Crust's names or remedies. Crust has to add those.
+- What it says about registers can mislead: with 64 columns, it reports fewer values in memory for the slower version.
+
+The tests can use it as well, to say why a loop isn't vectorized. The order is **[decided]**. The name of the option,
+what is shown and how it looks get a small design of their own first. **[open]**
 
 **Later: inlining on the MIR.** LLVM forgets `restrict` when it inlines a function, so such calls have to wait for a
 first round today. If Crust inlined functions itself, its own pass could use `restrict` before LLVM sees the code, and a
