@@ -154,7 +154,8 @@ In dev and release builds, `optimize` in `llvm.rs` runs these steps:
 
 1. Variables get registers, and values that are calculated twice are only calculated once
    (`function(sroa,early-cse)`). This leaves out variables whose address goes somewhere else, such as to a function. Now
-   LLVM knows which arguments are constants, before it decides what to inline.
+   LLVM knows which arguments are constants, before it decides what to inline. It doesn't know those yet that come out of
+   another function, or are in a struct whose address goes somewhere else.
 2. Small functions are inlined, before their loops are optimized (`cgscc(inline,function(sroa,early-cse))`), and equal
    copies are merged. See "Two copies of one value".
 3. If calls wait because of `restrict`, there is a first round (`thinlto-pre-link<O3>,function(slp-vectorizer)`). Then
@@ -192,7 +193,7 @@ it lists where the program can come from, and the value for each way.
 This only finds values that are equal by the way they are calculated. So it can't merge two that are equal by chance, or
 because of something that only the programmer knows.
 
-**What gets slower.** Inlining first changes what LLVM's later steps see. Three kinds of loops lose by that:
+**What gets slower.** Inlining first changes what LLVM's later steps see. Four kinds of loops lose by that:
 
 - Matrix multiplication with 60 or 64 columns that are known while compiling. The whole row is in 16 vectors, and the
   processor has 16 registers for them. LLVM then moves one value to memory and back in each round.
@@ -202,6 +203,7 @@ because of something that only the programmer knows.
 - A product of 4 x 4 matrices, returned or written through a pointer, if both matrices are nearly the same in each
   round. It takes up to 2.5 times as long. If at least one of them is new in each round, a returned product is as fast as
   before.
+- A cipher whose function returns blocks of 64 bytes takes 10% longer. We don't know the reason.
 
 ### Mistakes of LLVM with `noalias`
 
@@ -232,10 +234,12 @@ int main(int argc, char **argv) {
 ```
 
 So LLVM must not make these notes (`-enable-noalias-to-md-conversion=false`), and forgets `noalias` when it inlines a
-function. It has to use the promise before that. A call of a function with a `noalias` parameter therefore has to wait:
-it isn't inlined in a first round, `thinlto-pre-link<O3>`, which is made to come before another one. This round leaves
-out the vectorization of loops, but not that of code without loops (`slp-vectorizer`), because LLVM couldn't see any
-more that this is allowed once the function is inlined. After it, these calls are inlined like others.
+function. It has to use the promise before that. A call of a function with a `restrict` parameter that is `noalias`
+therefore has to wait: it isn't inlined in a first round, `thinlto-pre-link<O3>`, which is made to come before another
+one. This round leaves out the vectorization of loops, but not that of code without loops (`slp-vectorizer`), because
+LLVM couldn't see any more that this is allowed once the function is inlined. After it, these calls are inlined like
+others. The memory for a large argument or result is `noalias` too, but that is no reason to wait: with data that
+changes, waiting rarely makes a program faster, and some much slower.
 
 A call doesn't have to wait if the caller promises the same: each `noalias` parameter gets a pointer that comes from a
 `noalias` parameter of the caller, and no other argument comes from that one too. If no call has to wait, there is no

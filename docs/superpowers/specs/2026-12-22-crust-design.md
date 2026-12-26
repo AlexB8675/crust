@@ -625,7 +625,8 @@ error[E0302]: `text` was moved and can't be used again
   a function keeps `*best` in a register, and its caller has a second one for the variable that `best` leads to. LLVM
   doesn't see that both are always equal, and a loop with `if x > *best { *best = x; }` isn't vectorized. **[decided]**
 - A call of a function with `restrict` is only inlined after a first round of optimization, which includes the
-  vectorization of code without loops. This holds for `inline(always)` too. Then copies are merged again.
+  vectorization of code without loops. This holds for `inline(always)` too. Then these functions are inlined, and
+  copies are merged again.
   It is inlined at once if each of its `restrict` parameters gets another `restrict` parameter of the caller, or
   something reached from it, and no other argument is reached from the same one, since the promise of the caller then
   says the same. If the caller's `restrict` is on something else, inlining at once loses the promise: a small

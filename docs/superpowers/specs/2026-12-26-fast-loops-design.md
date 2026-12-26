@@ -89,9 +89,10 @@ So this comes before LLVM's usual order:
    are inlined, and the same merging runs again.
 
 Calls of functions that return a large value waited for the end of step 3 at first, since that made a returned 4 x 4
-matrix up to 2.6 times faster. But this only holds if both matrices are nearly the same in each round. In 27 programs
-with new ones, no wait costs at most 5%, and some take only 0.7 times as long. And with the wait, a loop in such a
-function had two copies again, and took 24 times as long. So they don't wait any more.
+matrix up to 2.6 times faster. But this only holds if both matrices are nearly the same in each round. In 32 programs
+with data that changes, most take the same time without the wait. A cipher takes 10% longer, and a filter for pictures
+only half as long. And with the wait, a loop in such a function had two copies again, and took 24 times as long. So
+they don't wait any more.
 
 **How it merges.** Only `phi` instructions are compared, and only those of the same block. Every other value is equal
 only to itself. At first, all `phi`s of a block with the same type and flags are taken for equal. Then those with
