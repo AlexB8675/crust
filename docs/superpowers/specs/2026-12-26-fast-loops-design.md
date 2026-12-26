@@ -138,6 +138,9 @@ self.items.extend(other);
 
 - **`zip`** goes over two or more slices at once and stops at the end of the shortest one. It covers loops over several
   objects, and fields that only some rounds use. **[proposed]**
+  It must have one counter for all of them. Made of one iterator for each slice, it has two places where the loop can
+  end, and LLVM doesn't vectorize it: 4,096 bytes took 3,268 ns instead of 26. With one counter, an iterator in a
+  library is as fast as a loop written by hand.
 - **`extend`** makes room once and writes the length once. **[proposed]**
 - **A loop that needs the index** takes slices first. That works for any pattern, such as `b[i - 1] + b[i + 1]`:
 
@@ -277,8 +280,8 @@ and data, one program for each version, five starts, new data for every measured
 
 Each one is finished, reviewed and measured before the next one starts. **[decided]**
 
-1. **Merging,** now. It repairs something that is slow today.
-2. **A report of slow loops,** right after merging, so that it doesn't report what merging repairs. See below.
+1. **Merging,** which repaired something that was slow. It is built.
+2. **A report of slow loops:** tried after merging, and left out. See below.
 3. **`for`, `zip` and slices,** with milestone 3.
 4. **`Box`, `Buffer`, `List` and `extend`, and the pass with entry 12,** with milestone 4.
 5. **A larger program,** about 1,000 lines with lists and structs that hold them, measured as written and with values
@@ -288,17 +291,18 @@ Gemini suggests to measure the larger program before the pass is built. In all 1
 `while` with ownership, or faster. So the pass only pays off if programs have many `while` loops that go through fields.
 **[open]** This can be decided when milestone 4 starts, since nothing before it depends on it.
 
-**The report of slow loops** tells the programmer which loops LLVM didn't vectorize, and why. LLVM can say this itself
-(`-pass-remarks-missed` and `-pass-remarks-analysis`), with file and line. A trial showed what can be used:
+**The report of slow loops** isn't built for programmers. LLVM can say which loops it didn't vectorize, and why, with
+the line. It is a tool for building the compiler. **[decided]** Trials with 20 programs showed why it helps nobody else:
 
-- For the loop in section 1, it names both reads that are repeated in every round. With both fields in local variables,
-  it says that the loop is vectorized.
-- It repeats itself, up to 7 times for one line, and has something to say about fast loops too. So Crust has to choose.
-- It names the read, but not the write that is to blame, and none of Crust's names or remedies. Crust has to add those.
+- A program with 206 lines gets 861 remarks, also about fast loops, and up to 7 for one line.
+- Nearly all loops that it names there can't be vectorized at all: a lexer, a hash table, a simulation in steps.
+- The largest of many floats and a hash get the same reason, though only the first one could be vectorized.
+- It names the read that is repeated in every round, but not the write that is to blame.
 - What it says about registers can mislead: with 64 columns, it reports fewer values in memory for the slower version.
 
-The tests can use it as well, to say why a loop isn't vectorized. The order is **[decided]**. The name of the option,
-what is shown and how it looks get a small design of their own first. **[open]**
+To use it, build a copy of the compiler with `-pass-remarks=.*`, `-pass-remarks-missed=.*` and
+`-pass-remarks-analysis=.*` in `LLVM_OPTIONS`, and a program with debug information. The reasons for a loop come right
+before the line `loop not vectorized`, which has the loop's own position.
 
 **Later: inlining on the MIR.** LLVM forgets `restrict` when it inlines a function, so such calls have to wait for a
 first round today. If Crust inlined functions itself, its own pass could use `restrict` before LLVM sees the code, and a
