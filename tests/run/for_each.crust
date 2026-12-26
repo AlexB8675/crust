@@ -1,0 +1,201 @@
+// stdout: 60 60 12 24 36 0 0 0 6 14 306 321 1 2 3 1 2 3 9 9 9 123 10 100 5 30 24 6 45 1200 97 5 126 2 1 m21 55 7 2 28 6 6 9 15
+// Loops over the values in slices and arrays.
+
+extern "C" {
+    fn _rotl(n: u32, by: i32) -> u32;
+    fn putchar(c: i32) -> i32;
+}
+
+fn unknown(n: i32) -> i32 { _rotl(n as u32, 0) as i32 }
+
+fn digits(n: i32) {
+    if n >= 10 { digits(n / 10); }
+    putchar('0' as i32 + n % 10);
+}
+
+fn print(n: i32) {
+    if n < 0 { putchar('-' as i32); }
+    digits(if n < 0 { -n } else { n });
+    putchar(' ' as i32);
+}
+
+struct Point { x: i32, y: i32 }
+struct Large { values: [i32; 40], name: i32 }
+struct Nothing { }
+struct Holder { list: [i32; 3], rest: i32 }
+
+const LIST: [i32; 3] = [1, 2, 3];
+static mut ALL: [i32; 3] = [1, 2, 3];
+static LIST_BEFORE: [i32; 3] = [1, 2, 3];
+static LIST_AFTER: [i32; 3] = [4, 5, 6];
+const GRID: [[i32; 3]; 2] = [[1, 2, 3], [4, 5, 6]];
+
+fn sum(numbers: *const [i32]) -> i32 {
+    let mut sum = 0;
+    for n in numbers { sum += *n; }
+    sum
+}
+
+fn sum_of_copies(numbers: *const [i32]) -> i32 {
+    let mut sum = 0;
+    for &n in numbers { sum += n; }
+    sum
+}
+
+fn make(n: i32) -> [i32; 3] { putchar('m' as i32); [n, n + 1, n + 2] }
+
+fn grid_of(by: i32) -> [[i32; 3]; 2] { [[by, by, by], [2 * by, 3 * by, 4 * by]] }
+
+fn change_all() { for x in &ALL { *x = 9; } }
+
+fn overwrite(p: *[i32; 3]) { p[0] = 100; p[1] = 100; p[2] = 100; }
+
+fn large(n: i32) -> Large {
+    let mut large = Large { values: [n; 40], name: n };
+    large.values[39] = n + 1;
+    large
+}
+
+fn main() {
+    let ten = unknown(10);
+    let mut a = [ten, 2 * ten, 3 * ten];
+    print(sum(&a));
+    print(sum_of_copies(&a));
+
+    // Writing through the pointer.
+    for x in &a { *x = *x / 5 * 6; }
+    for x in a { print(x); }
+
+    // Nothing to do.
+    print(sum(&a[1..1]));
+    let empty: [i32; 0] = [];
+    let mut rounds = 0;
+    for x in empty { rounds += x + 1; }
+    for x in &empty { rounds += 1; }
+    print(rounds);
+    let nothing: *[i32] = &a[3..];
+    for x in nothing { *x = 5; rounds += 1; }
+    print(rounds);
+
+    // Constants and temporary values. The last one is 1 + 4 + 9.
+    let mut total = 0;
+    for x in LIST { total += x; }
+    print(total);
+    total = 0;
+    for x in &[1, 2, 3] { total += *x * *x; }
+    print(total);
+    total = 0;
+    for x in [unknown(100), 101, 105] { total += x; }
+    print(total);
+
+    // The array changes, but the loop goes through what it was.
+    let mut places = 0;
+    let mut b = [unknown(3), 2, 1];
+    for x in b { b = [7, 7, 7]; places = places * 10 + x; }
+    print(places);
+    b = LIST;
+    for x in b { b[2] += 5; b[1] += 5; print(x); }
+    b = LIST;
+    let p = &b;
+    for x in b { overwrite(p); print(x); }
+    // Here it goes through what the array is now.
+    for x in &ALL { change_all(); print(*x); }
+    ALL = LIST;
+    places = 0;
+    for x in ALL { change_all(); places = places * 10 + x; }
+    print(places);
+    let mut holder = Holder { list: [1, 3, 6], rest: 0 };
+    let h = &holder;
+    for x in h.list { h.list = LIST; holder.list[2] = 50; h.rest += x; }
+    print(holder.rest);
+    b = [unknown(100), 0, 0];
+    for x in &b { b[1] = 0; if *x > 0 { print(*x); } }
+
+    // The slice variable changes, but not the loop.
+    let short = [1, 2, 2];
+    let mut s = &short[..];
+    total = 0;
+    for x in s { s = &ALL[2..]; total += *x; }
+    print(total);
+
+    // Large and empty values.
+    let many = [large(1), large(3)];
+    total = 0;
+    for one in &many { for v in &one.values { total += *v; } total -= 66; }
+    print(total);
+    total = 0;
+    for Large { name, values } in many { total += name * values[39]; }
+    print(total + 10);
+    rounds = 0;
+    for x in [Nothing { }, Nothing { }] { rounds += 1; }
+    for x in &[(); 4] { rounds += 1; }
+    print(rounds);
+
+    // Patterns.
+    let points = [Point { x: 1, y: 2 }, Point { x: 3, y: 4 }, Point { x: 5, y: 6 }];
+    total = 0;
+    for Point { x, y } in &points { total += *x * 2 + *y * 2 + 1; }
+    print(total);
+    let pairs = [(unknown(3), (4, true)), (5, (6, false))];
+    total = 0;
+    for (a, (b, is_first)) in pairs { total += if is_first { a * b * 100 } else { 0 }; }
+    print(total);
+    for &(first, (_, _)) in &pairs[..1] { print(first + 94); }
+
+    // Rows of rows, labels, and everything else that a loop can do.
+    let rows = [[1, 2, 3], [4, 5, 6], [7, 8, 9]];
+    let found = loop {
+        for row in &rows { for &n in row { if n * n > 20 { break; } } }
+        break 5;
+    };
+    print(found);
+    total = 0;
+    'rows: for row in rows {
+        for n in row {
+            if n == 5 { continue 'rows; }
+            if n == 9 { break 'rows; }
+            total = total * 2 + n;
+        }
+    }
+    print(total);
+    total = 0;
+    for byte in "ab".as_bytes() { total = *byte as i32 - 'a' as i32 + total + 1; }
+    print(total - 1);
+    print(total - 2);
+
+    // Read once, in order.
+    total = 0;
+    for x in make(unknown(6)) { total += x; }
+    print(total);
+    total = 0;
+    for i in 0..=ten { for x in [i] { total += x; } }
+    print(total);
+    let mut last = 0;
+    for mut x in LIST { x *= 2; last = x + 1; }
+    print(last);
+    let grid = [[unknown(1); 2]; 2];
+    total = 0;
+    for i in 0..2usize { for x in grid[i] { total += x; } total -= 1; }
+    print(total);
+    total = 0;
+    for x in { total = 4; rows[1] } { total += x; }
+    print(total + 9);
+
+    // What leads to the values may change in the loop, too.
+    let mut to_list = &LIST_BEFORE;
+    total = 0;
+    for x in to_list { to_list = &LIST_AFTER; total += *x; }
+    print(total);
+    let mut row = 0usize;
+    total = 0;
+    for x in GRID[row] { row = 1; total += x; }
+    print(total);
+    total = 0;
+    for x in grid_of(1)[row] { row = 0; total += x; }
+    print(total);
+    let kept = GRID;
+    row = 1;
+    total = 0;
+    for x in &kept[row] { row = 0; total += *x; }
+    print(total);
+}

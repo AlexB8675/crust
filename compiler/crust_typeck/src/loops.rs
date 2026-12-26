@@ -3,7 +3,8 @@
 use crust_hir::{ExprId, ForValues, LoopId, LoopSource, Pattern};
 
 use crate::check::{Because, Checker, Expected, Needs};
-use crate::types::TypeId;
+use crate::infer::{Kind, Look};
+use crate::types::{Type, TypeId, TypeStore};
 
 /// What is known about a loop while its body is checked.
 #[derive(Clone, Copy)]
@@ -52,21 +53,45 @@ impl<'a> Checker<'a> {
         let matched = match values {
             ForValues::Range { from, to, inclusive } => {
                 let ty = self.range(from, to, inclusive);
-                self.matched(from, ty)
+                self.matched(ty, Because::Place(from))
             }
             ForValues::Each(values) => {
-                let ty = self.expr(values, None);
-                let is_known = !matches!(ty, TypeId::NEVER | TypeId::ERROR);
-                if is_known {
-                    self.not_a_list(values, ty);
-                }
-                self.matched(values, if is_known { TypeId::ERROR } else { ty })
+                let all = self.expr(values, None);
+                let one = self.one_of(values, all);
+                self.for_values.insert(id, one);
+                self.matched(one, Because::Each(values, one))
             }
         };
         self.pattern_for_all(id, pattern, matched);
         let before = self.diverges;
         self.loop_body(loop_id, body, None);
         self.diverges = before;
+    }
+
+    /// The type of what a `for` takes out of `values` in a round.
+    fn one_of(&mut self, values: ExprId, all: TypeId) -> TypeId {
+        let (open, pointer) = match self.infer.look(all) {
+            Look::Known(Type::Array { of, .. }) => return of,
+            Look::Known(Type::Error | Type::Never) => return all,
+            Look::Known(Type::Slice { of, mutable }) => (None, Some((of, mutable))),
+            Look::Known(Type::Pointer { to, mutable }) => match self.infer.look(to) {
+                Look::Known(Type::Array { of, .. }) => (None, Some((of, mutable))),
+                Look::Known(Type::Error) => return TypeId::ERROR,
+                Look::Open(Kind::Any | Kind::Diverging) => (Some(to), None),
+                _ => (None, None),
+            },
+            Look::Open(Kind::Any | Kind::Diverging) => (Some(all), None),
+            _ => (None, None),
+        };
+        match (open, pointer) {
+            (_, Some((to, mutable))) => return self.infer.types.intern(Type::Pointer { to, mutable }),
+            (Some(open), _) => {
+                self.not_known_yet(values, "its type is needed here", "*[i32]");
+                self.infer.unify(open, TypeId::ERROR);
+            }
+            _ => self.not_a_list(values, all),
+        }
+        TypeId::ERROR
     }
 
     /// Checks the ends of a range, and returns the type that both have.

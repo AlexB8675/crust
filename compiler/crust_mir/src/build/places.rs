@@ -50,7 +50,7 @@ impl Builder<'_> {
     }
 
     /// Whether an expression is a constant that is in memory, or a part of one.
-    fn is_in_constant(&self, id: ExprId) -> bool {
+    pub(super) fn is_in_constant(&self, id: ExprId) -> bool {
         match self.body.exprs[id].kind {
             ExprKind::Const(_) => self.constant(id).is_none(),
             ExprKind::Field { base, .. } => {

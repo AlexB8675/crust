@@ -2,8 +2,9 @@
 
 use crust_hir::{BinaryOp, ExprId, ForValues, LoopId, Pattern, PatternKind};
 use crust_source::{Id, Span};
-use crust_typeck::TypeId;
+use crust_typeck::{Type, TypeId};
 
+use super::arrays::usize;
 use super::{Builder, slot_of};
 use crate::mir::*;
 
@@ -47,8 +48,9 @@ impl Builder<'_> {
         values: ForValues,
         body: ExprId,
     ) {
-        let ForValues::Range { from, to, inclusive } = values else {
-            unreachable!("only programs without errors are built")
+        let (from, to, inclusive) = match values {
+            ForValues::Range { from, to, inclusive } => (from, to, inclusive),
+            ForValues::Each(values) => return self.for_each(id, loop_id, pattern, values, body),
         };
         // The body could change what the ends are read from. The step relies on ends that stay the same.
         let first = self.operand_before(from, self.may_write[to.index()]);
@@ -60,6 +62,30 @@ impl Builder<'_> {
         let counter = self.temporary_with(Rvalue::Use(first), ty, span);
         let count = Count { counter, last, inclusive, span };
         self.count(count, loop_id, body, |builder| builder.loop_variables(id, pattern, counter.into(), span));
+    }
+
+    /// Builds a `for` over a slice or an array.
+    fn for_each(&mut self, id: ExprId, loop_id: LoopId, pattern: &Pattern, values: ExprId, body: ExprId) {
+        let (ty, span) = (self.body_types.for_values[&id], pattern.span.to(self.span(values)));
+        let (each, len) = if let Type::Array { len, .. } = self.types.get(self.type_of(values)) {
+            let Some(array) = self.unchanged_array(values, self.may_write[body.index()]) else { return };
+            (Each::Copy(array), usize(len))
+        } else {
+            let Some((first, len)) = self.all_values(values, ty) else { return };
+            (Each::Pointer(first), len)
+        };
+        let counter = self.temporary_with(Rvalue::Use(usize(0)), TypeId::USIZE, span);
+        let count = Count { counter, last: len, inclusive: false, span };
+        self.count(count, loop_id, body, |builder| {
+            let value = match each {
+                Each::Copy(array) => builder.project(array, Projection::Index(counter)),
+                Each::Pointer(first) => {
+                    let value = Rvalue::Offset { pointer: first, by: Operand::Copy(counter.into()) };
+                    builder.temporary_with(value, ty, span).into()
+                }
+            };
+            builder.loop_variables(id, pattern, value, span);
+        });
     }
 
     /// Runs the body of a loop for each number that `count` has. In each round, `start_round` comes first.
@@ -116,6 +142,14 @@ impl Builder<'_> {
         }
         self.open_scope(pattern);
     }
+}
+
+/// What the pattern of a `for` gets in each round.
+enum Each {
+    /// The value in this array.
+    Copy(Place),
+    /// A pointer to the value. This is the one to the first.
+    Pointer(Operand),
 }
 
 /// How a loop counts, from the value that the counter has at first.

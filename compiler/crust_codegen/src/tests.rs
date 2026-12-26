@@ -240,6 +240,59 @@ fn ranges_vectorize() {
     assert_contains(&ir(&slice, Release), &["store <8 x i32>"]);
 }
 
+#[test]
+fn local_arrays_are_not_copied() {
+    let source = "extern \"C\" { fn get(n: i32) -> i32; }
+        fn main() -> i32 {
+            let mut a = [0; 1000];
+            let mut i = 0usize;
+            while i < 1000 { a[i] = get(i as i32); i += 1; }
+            let mut sum = 0;
+            for x in a { sum += x; }
+            sum
+        }";
+    let text = ir(source, Release);
+    assert!(!text.contains("llvm.memcpy"), "{text}");
+    assert_eq!(text.matches("alloca").count(), 1, "{text}");
+}
+
+#[test]
+fn slices_vectorize() {
+    let get = "extern \"C\" { fn numbers() -> *f64; fn whole() -> *i32; fn count() -> usize; }";
+    let source = format!(
+        "{get}
+        fn scale(s: *[f64], by: f64) {{ for x in s {{ *x = *x * by + 1.0; }} }}
+        fn main() {{ let p = numbers(); scale(&p[0..count()], 0.5); }}"
+    );
+    let sum = format!(
+        "{get}
+        fn sum(s: *const [i32]) -> i32 {{ let mut sum = 0; for &x in s {{ sum ^= x; }} sum }}
+        fn main() -> i32 {{ let p = whole(); sum(&p[0..count()]) }}"
+    );
+    for profile in [Dev, Release] {
+        assert_contains(&ir(&source, profile), &["fmul <4 x double>"]);
+        assert_contains(&ir(&sum, profile), &["xor <8 x i32>"]);
+    }
+    // Two slices need a test whether they overlap, unless one is `restrict`. Calling itself twice keeps LLVM from
+    // inlining the function, which would lose the promise.
+    let add = |mark: &str| {
+        let source = format!(
+            "{get}
+            fn add({mark}to: *[f64], from: *const [f64], again: i32) {{
+                let mut i = 0usize;
+                for x in to {{ *x += from[i]; i += 1; }}
+                if again > 0 {{ add(to, from, again - 1); add(to, from, again - 2); }}
+            }}
+            fn main() {{ let p = numbers(); let q = numbers(); add(&p[0..count()], &q[0..count()], 5); }}"
+        );
+        ir(&source, Release)
+    };
+    let (with, without) = (add("restrict "), add(""));
+    assert_contains(&with, &["fadd <4 x double>"]);
+    assert_contains(&without, &["fadd <4 x double>", "%found.conflict"]);
+    assert!(!with.contains("%found.conflict"), "{with}");
+}
+
 const GET: &str = "extern \"C\" { fn get() -> *i32; fn count() -> usize; fn put(n: i32); }";
 
 #[test]

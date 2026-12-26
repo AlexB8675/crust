@@ -20,7 +20,7 @@ enum Values {
     Pointer(Operand),
 }
 
-fn usize(value: u64) -> Operand {
+pub(super) fn usize(value: u64) -> Operand {
     Operand::Int(value.into(), TypeId::USIZE)
 }
 
@@ -50,6 +50,29 @@ impl Builder<'_> {
             }
         };
         self.current.map(|_| values)
+    }
+
+    /// The pointer to the first of the values that a `for` goes through, which has the type `ty`, and how many there
+    /// are. Both are read once. Returns `None` if that never finishes.
+    pub(super) fn all_values(&mut self, id: ExprId, ty: TypeId) -> Option<(Operand, Operand)> {
+        let span = self.span(id);
+        let values = self.values(id, false)?;
+        let pointer = self.first_pointer(values, ty, span);
+        let len = self.len(values, span).expect("type checking wants to know how many there are");
+        Some((pointer, len))
+    }
+
+    /// The array that a `for` takes copies from. It is copied itself if the loop could change it. Returns `None` if that
+    /// never finishes.
+    pub(super) fn unchanged_array(&mut self, id: ExprId, may_write: bool) -> Option<Place> {
+        let place = self.place(id);
+        self.mark_read(id);
+        self.current?;
+        let can_change = may_write && !self.is_in_constant(id);
+        match self.keep(Operand::Copy(place), self.span(id), can_change) {
+            Operand::Copy(kept) => Some(kept),
+            _ => unreachable!("a place stays one"),
+        }
     }
 
     /// The place of `base[index]`, or `None` if one of the two never finishes.

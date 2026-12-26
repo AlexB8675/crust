@@ -50,6 +50,10 @@ impl Checker<'_> {
                 let ty = self.describe(self.type_of(other));
                 diagnostic.also(self.span(other), format!("this is {ty}"))
             }
+            Because::Each(values, one) => {
+                let one = self.describe(one);
+                diagnostic.also(self.span(values), format!("each round gets {one} from this"))
+            }
             Because::Variable(span) => diagnostic.also(span, format!("this variable is {ty}")),
             Because::NoReturnType(span) => diagnostic.also(span, "this function returns nothing"),
             Because::Break(span) => diagnostic.also(span, "this `break` has no value"),

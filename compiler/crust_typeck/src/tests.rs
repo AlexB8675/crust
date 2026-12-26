@@ -205,6 +205,70 @@ fn loops_over_ranges() {
 }
 
 #[test]
+fn values_of_for() {
+    let head = "struct P { x: i32 } fn make() -> [u8; 2] { [1, 2] }
+        fn f(s: *[i32], c: *const [i32], p: *[i32; 3], q: *const [i32; 3], a: [i64; 3], pairs: *[(i32, P)],
+            rows: *[[u8; 4]], text: str)";
+    for (values, want) in [
+        ("s", "*i32"),
+        ("c", "*const i32"),
+        ("p", "*i32"),
+        ("q", "*const i32"),
+        ("a", "i64"),
+        ("*q", "i32"),
+        ("&a", "*const i64"),
+        ("&[1, 2, 3]", "*const i32"),
+        ("[1, 2u8]", "u8"),
+        ("make()", "u8"),
+        ("&s[1..]", "*i32"),
+        ("pairs", "*(i32, P)"),
+        ("rows", "*[u8; 4]"),
+        ("rows[0]", "u8"),
+        ("&rows[0]", "*u8"),
+        ("text.as_bytes()", "*const u8"),
+        ("(if true { s } else { return; })", "*i32"),
+    ] {
+        let source = format!("{head} {{ for x in {values} {{ }} }}");
+        assert_eq!(type_of(&source, "x"), want, "{values}");
+    }
+    for (pattern, values, want) in [
+        ("&x", "s", "i32"),
+        ("(x, _)", "pairs", "*i32"),
+        ("&(x, _)", "pairs", "i32"),
+        ("(_, P { x })", "pairs", "*i32"),
+        ("(_, P { x: &x })", "pairs", "i32"),
+        ("mut x", "a", "i64"),
+        ("(x, _)", "[(1u8, true)]", "u8"),
+    ] {
+        let source = format!("{head} {{ for {pattern} in {values} {{ }} }}");
+        assert_eq!(type_of(&source, "x"), want, "{pattern} in {values}");
+    }
+    for (source, want) in [
+        ("for x in &s { }", vec![E0323]),
+        ("for x in &&a { }", vec![E0323]),
+        ("for x in text { }", vec![E0323]),
+        ("for x in \"abc\" { }", vec![E0323]),
+        ("for x in s.as_ptr() { }", vec![E0323]),
+        ("for x in &text { x + 1; }", vec![E0323]),
+        ("for (a, b) in s { a; }", vec![E0300]),
+        ("for &x in a { x; }", vec![E0300]),
+        ("for 1 in a { }", vec![E0313]),
+        ("for &1 in s { }", vec![E0313]),
+        ("for (1, _) in pairs { }", vec![E0313]),
+        ("for x in c { *x = 1; }", vec![E0315]),
+        ("for x in s { x.y; }", vec![E0311]),
+        ("for x in [] { }", vec![E0304]),
+        ("let l; for x in l { } l = [1];", vec![E0304]),
+    ] {
+        assert_eq!(codes(&format!("{head} {{ {source} }}")), want, "{source}");
+    }
+    let help_for = |source: &str| help(&format!("{head} {{ {source} }}"));
+    assert_eq!(help_for("for x in &s { }"), "leave out the `&`");
+    assert_eq!(help_for("for x in text { }"), "write `text.as_bytes()` for its bytes");
+    assert_eq!(help_for("for x in s.as_ptr() { }"), "write where the values end, as in `&pointer[..3]`");
+}
+
+#[test]
 fn values_of_breaks_must_agree() {
     let found = error("fn f(c: bool) { loop { if c { break; } break 1; }; }");
     assert_eq!(found.message, "expected `()`, found a whole number");

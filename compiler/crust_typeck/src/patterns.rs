@@ -155,7 +155,7 @@ impl<'a> Checker<'a> {
         let found = init.map(|init| (init, self.expr(init, declared)));
         let matched = match (declared, found) {
             (Some(Expected { ty, because }), _) => Matched { ty, through: None, because },
-            (None, Some((init, ty))) => self.matched(init, ty),
+            (None, Some((init, ty))) => self.matched(ty, Because::Place(init)),
             // The first value that the variable gets decides its type.
             (None, None) => return,
         };
@@ -215,10 +215,10 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The value of an expression, for a pattern.
-    pub fn matched(&mut self, value: ExprId, ty: TypeId) -> Matched {
+    /// A value for a pattern. `because` says where it is from.
+    pub fn matched(&mut self, ty: TypeId, because: Because) -> Matched {
         let ty = if ty == TypeId::NEVER { self.infer.fresh(Kind::Diverging) } else { ty };
-        Matched { ty, through: None, because: Because::Place(value) }
+        Matched { ty, through: None, because }
     }
 
     /// Checks a `match` or an `if let`, and returns the type of the arm that runs.
@@ -231,7 +231,7 @@ impl<'a> Checker<'a> {
         expected: Option<Expected>,
     ) -> TypeId {
         let ty = self.expr(value, None);
-        let matched = self.matched(value, ty);
+        let matched = self.matched(ty, Because::Place(value));
         let before = self.diverges;
         if let (hir::MatchSource::IfLet, [arm]) = (source, arms) {
             if self.pattern(&arm.pattern, matched) {
@@ -526,13 +526,14 @@ impl<'a> Checker<'a> {
                 ),
                 ExprKind::Let { pattern, init, .. } => (*init, vec![pattern], vec![false]),
                 // Both ends of a range have the type of the values in it.
-                ExprKind::For { pattern, values, .. } => match *values {
-                    ForValues::Range { from, .. } => (Some(from), vec![pattern], vec![false]),
-                    ForValues::Each(_) => continue,
-                },
+                ExprKind::For { pattern, values: ForValues::Range { from, .. }, .. } => {
+                    (Some(*from), vec![pattern], vec![false])
+                }
+                ExprKind::For { pattern, .. } => (None, vec![pattern], vec![false]),
                 _ => unreachable!("only these have patterns"),
             };
-            let ty = value.map_or(TypeId::ERROR, |value| self.type_of(value));
+            let one = self.for_values.get(&id).copied();
+            let ty = one.or(value.map(|value| self.type_of(value))).unwrap_or(TypeId::ERROR);
             if matches!(ty, TypeId::ERROR | TypeId::NEVER) {
                 continue;
             }

@@ -82,13 +82,28 @@ impl Checker<'_> {
         let error =
             Diagnostic::error(Code::E0323, self.span(values), format!("a `for` can't go through {name}"));
         let error = error.label(format!("this is {name}"));
-        let number = match self.body.exprs[values].kind {
+        let kind = &self.body.exprs[values].kind;
+        let number = match kind {
             ExprKind::Int { value, .. } => value.to_string(),
             _ => self.name_or(values, "n"),
         };
-        let help = match self.infer.look(ty) {
-            Look::Open(Kind::Int, ..) | Look::Known(Type::Int(_)) => format!("write `0..{number}` to count"),
-            _ => "it goes through ranges, such as `0..n`".into(),
+        let pointed_to = self.pointer(ty).map(|(to, _)| self.infer.look(to));
+        let is_address = matches!(kind, ExprKind::AddressOf(_));
+        let help = match (self.infer.look(ty), pointed_to) {
+            (Look::Open(Kind::Int) | Look::Known(Type::Int(_)), _) => format!("write `0..{number}` to count"),
+            (Look::Known(Type::Str), _) | (_, Some(Look::Known(Type::Str))) => {
+                format!("write `{}.as_bytes()` for its bytes", self.name_or(values, "text"))
+            }
+            (_, Some(Look::Known(Type::Slice { .. } | Type::Pointer { .. }))) if is_address => {
+                "leave out the `&`".into()
+            }
+            (_, Some(Look::Known(Type::Slice { .. } | Type::Pointer { .. }))) => {
+                format!("write `*{}` for what it leads to", self.name_or(values, "pointer"))
+            }
+            (_, Some(_)) => {
+                format!("write where the values end, as in `&{}[..3]`", self.name_or(values, "pointer"))
+            }
+            _ => "it goes through ranges, slices and arrays".into(),
         };
         self.out.push(error.help(help));
     }

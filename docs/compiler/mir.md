@@ -88,6 +88,13 @@ exit:                                           goto round
   `continue` goes to `step`. `next` is an addition that never overflows: in both loops, the counter is below `b` there.
   So `0..=255u8` has 256 rounds, needs no check in any build, and LLVM may rely on it. For `i / 64` and `i % 64`, that
   makes a loop over `i32` a quarter faster.
+- **`for x in s`** is `a..b` with a `usize` from 0 to the length. The pointer to the first value and the length are read
+  before the first round, so nothing in the loop can change them. Each round starts with `offset(first, counter)`, which
+  needs no check. For an array, the pattern looks at `array[counter]` instead, and copies only the parts that it names.
+- **An array by value** must stay as it was before the loop. So it is copied if the loop has an assignment or a call,
+  and the array is `mut`, has its address taken or is behind a pointer. LLVM nearly always removes the copy of a local
+  array. Behind a pointer it often can't, and `for &x in &p.numbers` is up to three times faster than
+  `for x in p.numbers` for thousands of numbers.
 
 ### Pointers
 

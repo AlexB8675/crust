@@ -41,8 +41,11 @@ pub struct BodyTypes {
     /// The expressions that give a pointer to an array, which then becomes a slice by itself. Here is the type
     /// of the pointer, and in `exprs` that of the slice.
     pub array_pointers: FxHashMap<ExprId, TypeId>,
-    /// The patterns of each `match`, one for each arm, and of each `let` that has more than a name. There are none
-    /// if the matched value never arrives.
+    /// What each `for` over a slice or an array takes out of it in a round: a pointer to a value, or a copy if it goes
+    /// through an array itself.
+    pub for_values: FxHashMap<ExprId, TypeId>,
+    /// The patterns of each `match`, one for each arm, and of each `let` and `for` that has more than a name. There are
+    /// none if the matched value never arrives.
     pub patterns: FxHashMap<ExprId, Vec<Pattern>>,
 }
 
@@ -55,7 +58,7 @@ impl BodyTypes {
     /// Replaces the ids of an overlay with those of the `Types` that took it in.
     pub(crate) fn translate(mut self, remap: &Remap) -> Self {
         let addresses = self.adjustments.values_mut().filter_map(|adjustment| adjustment.address.as_mut());
-        let pointers = self.array_pointers.values_mut();
+        let pointers = self.array_pointers.values_mut().chain(self.for_values.values_mut());
         let all = self.exprs.iter_mut().chain(self.locals.iter_mut()).chain(addresses).chain(pointers);
         all.for_each(|ty| *ty = remap.id(*ty));
         self
@@ -259,6 +262,8 @@ pub(crate) enum Because {
     Variable(Span),
     /// The function defined here has no return type.
     NoReturnType(Span),
+    /// It must fit what a `for` takes out of this expression in each round, which has this type, or a part of that.
+    Each(ExprId, TypeId),
     /// The `break` here leaves the same loop without a value.
     Break(Span),
 }
@@ -358,7 +363,8 @@ pub(crate) struct Checker<'a> {
     pub members_used: FxHashMap<ExprId, Member>,
     pub adjustments: FxHashMap<ExprId, Adjustment>,
     pub array_pointers: FxHashMap<ExprId, TypeId>,
-    /// Each `match` and `let` whose patterns fit the type of the value.
+    pub for_values: FxHashMap<ExprId, TypeId>,
+    /// Each `match`, `let` and `for` whose patterns fit the type of the value.
     pub matches: Vec<ExprId>,
     pub patterns: FxHashMap<ExprId, Vec<Pattern>>,
     /// Arrays without values, when nothing said what they could hold.
@@ -401,6 +407,7 @@ impl<'a> Checker<'a> {
             members_used: FxHashMap::default(),
             adjustments: FxHashMap::default(),
             array_pointers: FxHashMap::default(),
+            for_values: FxHashMap::default(),
             matches: Vec::new(),
             patterns: FxHashMap::default(),
             empty_arrays: Vec::new(),
@@ -445,13 +452,18 @@ impl<'a> Checker<'a> {
                 let pointer = self.finish(pointer, expr.span).unwrap_or(TypeId::ERROR);
                 self.array_pointers.insert(id, pointer);
             }
+            if let Some(&value) = self.for_values.get(&id) {
+                let value = self.finish(value, expr.span).unwrap_or(TypeId::ERROR);
+                self.for_values.insert(id, value);
+            }
         }
         for (id, local) in self.body.locals.iter_enumerated() {
             self.locals[id] = self.finish(self.locals[id], local.name.span).unwrap_or(TypeId::ERROR);
         }
         self.finish_patterns();
-        let Self { exprs, locals, members_used: members, adjustments, array_pointers, patterns, .. } = self;
-        let types = BodyTypes { exprs, locals, members, adjustments, array_pointers, patterns };
+        let Self { exprs, locals, adjustments, array_pointers, for_values, patterns, .. } = self;
+        let members = self.members_used;
+        let types = BodyTypes { exprs, locals, members, adjustments, array_pointers, for_values, patterns };
         ((types, self.infer.types.finish()), self.out)
     }
 

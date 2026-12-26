@@ -1489,6 +1489,77 @@ fn the_ends_of_a_range_are_read_once() {
     assert_in_order(&text, &["_3 = 0_i32;", "_3 < _1", "_2 = _3;"]);
 }
 
+/// The array is only copied before the loop if something in there could change it.
+#[test]
+fn arrays_are_kept() {
+    let head = "const LIST: [i32; 3] = [1, 2, 3]; static mut ALL: [i32; 3] = [1, 2, 3];
+        struct Q { list: [i32; 3] } fn g(n: i32) { } fn make() -> [i32; 3] { LIST }";
+    // The names of variables stand behind their types.
+    let count = |source: &str, body: &str| {
+        let text = mir(&format!("{head} fn f{} {{ {body} }} }}", source.replace(" => ", " { ")), RELEASE);
+        let last = &text[text.rfind("fn ").unwrap()..];
+        last.lines().filter(|line| line.trim_end().ends_with(": [i32; 3];")).count()
+    };
+    for (source, body, want) in [
+        ("(a: [i32; 3]) => for x in a", "g(x);", 0),
+        ("() => let a = [1, 2, 3]; for x in a", "g(x);", 0),
+        ("() => for x in LIST", "g(x);", 0),
+        ("() => let mut a = [1, 2, 3]; for x in a", "x;", 0),
+        ("(p: *[i32; 3]) => for x in *p", "x;", 0),
+        // The result of the call itself.
+        ("() => for x in make()", "g(x);", 1),
+        ("() => for x in [1, 2, 3]", "g(x);", 1),
+        ("() => let mut a = [1, 2, 3]; for x in a", "g(x);", 1),
+        ("() => let mut a = [1, 2, 3]; for x in a", "a[2] = x;", 1),
+        ("() => let mut a = [1, 2, 3]; for x in a", "a[2] += x;", 1),
+        ("() => let mut a = [1, 2, 3]; let p = &a; for x in a", "p[2] = x;", 1),
+        ("(p: *[i32; 3]) => for x in *p", "g(x);", 1),
+        ("(q: *Q) => for x in q.list", "g(x);", 1),
+        ("() => for x in ALL", "g(x);", 1),
+        // Only pointers are read.
+        ("(p: *[i32; 3]) => for x in p", "g(*x);", 0),
+        ("() => let mut a = [1, 2, 3]; for x in &a", "g(*x);", 0),
+    ] {
+        assert_eq!(count(source, body), want, "{source} {{ {body} }}");
+    }
+}
+
+#[test]
+fn for_over_a_slice() {
+    let text = blocks("fn g(n: *i32) { } fn f(s: *[i32]) { for x in s { g(x); } }", DEBUG);
+    let want = "    bb0: {
+        _3 = pointer(_1);
+        _4 = len(_1);
+        _5 = 0_usize;
+        goto -> bb1;
+    }
+
+    bb1: {
+        _6 = _5 < _4;
+        if _6 -> bb2 else bb4;
+    }
+
+    bb2: {
+        _7 = offset(_3, _5);
+        _2 = _7;
+        _8 = g(_2) -> bb3;
+    }
+
+    bb3: {
+        _5 = next(_5);
+        goto -> bb1;
+    }
+
+    bb4: {
+        return;
+    }
+";
+    assert_eq!(text, want);
+    // The parts that the pattern names are read from the array itself.
+    let text = blocks("fn f(a: [(i32, bool); 3]) { for (x, _) in a { x; } }", DEBUG);
+    assert_in_order(&text, &["_3 = 0_usize;", "_4 = _3 < 3_usize;", "_2 = _1[_3].0;", "_3 = next(_3);"]);
+}
+
 #[test]
 fn loops_that_are_left_at_once() {
     // Nothing counts on if no round gets to its end.

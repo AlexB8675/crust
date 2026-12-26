@@ -225,7 +225,10 @@ It is no part of the type. A struct that contains a pointer can't be `restrict`,
 
 - **`for i in a..b`** and `a..=b` need two ends of one integer type. The body can decide which one it is, and if nothing
   does, it is `i32`.
-- **Anything else** after `in` is E0323.
+- **`for x in s`** goes through a slice, or through the array that a pointer leads to, and `x` is a pointer to each
+  value, with `const` if `s` has it. For an array itself, `x` is a copy of each value. `BodyTypes::for_values` has this
+  type. The pattern then fits like in a `let`, so `&x` copies, and `(a, b)` takes a pair apart, on a pointer too.
+- **Anything else** after `in` is E0323: a number, a text, or a pointer to a slice, which isn't a slice itself.
 
 ### Constants
 

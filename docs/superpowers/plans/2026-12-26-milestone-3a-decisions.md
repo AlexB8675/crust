@@ -25,3 +25,11 @@ gave an answer, or the plan had to change. "If wrong" says what it takes to undo
   has one too (`parser/loops.rs`). *If wrong:* moving code.
 - A `for` with a pattern that doesn't fit every value suggests a name and a `match` inside. Why: the help of a `let`,
   "write `if let`", makes no sense there. *If wrong:* a text.
+
+## `for` over slices and arrays
+
+- `BodyTypes::for_values` has the type of one value, and nothing says whether it is a pointer or a copy. Why: the type
+  of what the loop goes through says it already, and two places can't disagree. The plan had a field for it.
+  *If wrong:* one more field.
+- An array is only copied if the loop has an assignment or a call. Why: everything else can't change it. *If wrong:* a
+  loop would see its array change; `arrays_are_kept` and `for_each.crust` test this.

@@ -7,6 +7,17 @@ fn not_a_range(count: i32, p: Point, c: bool) {
     for i in p { i.x; }
 }
 
+fn not_a_list(s: *[i32], p: *i32, a: [i32; 3], text: str) {
+    for x in &s { x; }
+    for x in p { x; }
+    for x in &&a { x; }
+    for x in text { x; }
+    for x in &text { x; }
+    let later;
+    for x in later { x; }
+    later = [1];
+}
+
 fn ends(count: u8, wide: i64) {
     for i in 0..wide + count { i; }
     for i in count..wide { i; }
@@ -25,7 +36,13 @@ fn heads(n: i32) {
     for i in Point { x: 1, y: 2 }.x..n { i; }
 }
 
-fn patterns(n: i32) {
+fn patterns(n: i32, s: *const [i32], pairs: *[(i32, bool)]) {
+    for 1 in s { }
+    for &1 in s { }
+    for (a, b) in s { a; b; }
+    for (a, true) in pairs { a; }
+    for x in s { let y: i32 = x; }
+    for x in s { *x = 1; }
     for 0 in 0..3 { }
     for (a, b) in 0..3 { a; b; }
     for i in 0..n { i = 5; }
