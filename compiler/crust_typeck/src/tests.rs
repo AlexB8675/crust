@@ -311,6 +311,10 @@ fn breaks_inside_of_a_break() {
         let source = format!("{head} {{ let x = 'a: loop {{ if c {{ break {value}; }} break {value}; }}; }}");
         assert_eq!(type_of(&source, "x"), want, "{value}, twice");
     }
+    // The first value also says what the parts of the next ones have to be.
+    let source =
+        format!("{head} {{ let x = loop {{ if c {{ break s; }} break if c {{ &a }} else {{ &a }}; }}; }}");
+    assert_eq!(type_of(&source, "x"), "*const [i32]");
     for value in [
         "{ if c { break 1; } true }",
         "{ if c { break true; } 1 }",
@@ -335,12 +339,17 @@ fn loops_that_are_never_reached() {
         ("return; let x = loop { break 1u8; };", "u8"),
         ("return; let x = loop { if c { break 1; } break 2i64; };", "i64"),
         ("loop { break; let x = loop { break 1u8; }; }", "u8"),
-        // Only the inner `break` has a value that arrives, if anything did.
-        ("let x = 'a: loop { return; loop { break 'a true; } };", "()"),
+        ("let x = 'a: loop { return; loop { break 'a true; } };", "bool"),
         ("let x = 'a: loop { if c { break 1u8; } return; loop { break 'a 2; } };", "u8"),
-        ("let x = 'a: loop { loop { return; loop { break 'a true; } } };", "()"),
+        ("let x = 'a: loop { loop { return; loop { break 'a true; } } };", "bool"),
         ("return; let x = 'a: loop { loop { break 'a true; } };", "bool"),
         ("return; let x = loop { };", "()"),
+        ("let x = loop { continue; break 1u8; };", "u8"),
+        ("let x = loop { if c { break return; } continue; break 1u8; };", "u8"),
+        ("let x = loop { return; break; };", "()"),
+        ("let x = loop { break return; };", "()"),
+        ("let x = { return; 1u8 };", "u8"),
+        ("let x = loop { break { return; 1u8 }; };", "u8"),
     ] {
         assert_eq!(type_of(&format!("fn f(c: bool) {{ {source} }}"), "x"), want, "{source}");
     }
@@ -349,11 +358,47 @@ fn loops_that_are_never_reached() {
         "return; let x: bool = loop { break 1; };",
         "loop { continue; loop { if c { break 1; } break; }; }",
         "'a: loop { if c { break 1; } return; loop { break 'a true; } };",
+        "loop { continue; if c { break 1; } break true; };",
+        "loop { if c { break { return; 1 }; } break true; };",
+        "let x = loop { continue; break 1u8; }; let y: bool = x;",
+        "for x in (loop { continue; break 1u8; })..(return) { let y: bool = x; }",
     ] {
         assert_eq!(codes(&format!("fn f(c: bool) {{ {source} }}")), [E0300], "{source}");
     }
     assert_eq!(codes("fn f() -> i32 { return 1; loop { break; } }"), [E0300]);
     assert_eq!(codes("fn f() -> i32 { 'a: loop { return 1; loop { break 'a 2; } } }"), []);
+    assert_eq!(codes("fn f() -> i32 { loop { break return 1; }; }"), []);
+    // Whether a `break` is reached doesn't matter for what comes after the loop, as in Rust.
+    for body in ["return 1; break;", "return 1; break 2u8;", "if c { break 2u8; } return 1;"] {
+        assert_eq!(codes(&format!("fn f(c: bool) -> i32 {{ loop {{ {body} }}; }}")), [E0300], "{body}");
+    }
+}
+
+/// An expression is checked in the same way, whether what comes before it finishes or not.
+#[test]
+fn code_after_something_that_never_finishes() {
+    for value in ["{ }", "{ ; }", "if c { }", "if c { } else { 5 }", "if c { 5 } else { }", "while c { }"] {
+        for before in ["", "return 1;", "loop { }", "{ return 1; };"] {
+            for source in [format!("{before} {value}"), format!("{before} let x: i32 = {value}; x")] {
+                assert_eq!(codes(&format!("fn f(c: bool) -> i32 {{ {source} }}")), [E0300], "{source}");
+            }
+        }
+    }
+    for source in [
+        "return 1;",
+        "{ return 1; }",
+        "{ { return 1; }; }",
+        "return 1; 2; ",
+        "return 1; let x = 2;",
+        "if c { return 1; } else { return 2; }",
+        "if c { return 1; } else { return 2; };",
+        "if return 1 { };",
+        "let x: i32 = if c { return 1; } else { 5 }; x",
+        "match c { true => return 1, false => loop { } };",
+        "g(return 1);",
+    ] {
+        assert_eq!(codes(&format!("fn g(a: i32) {{ }} fn f(c: bool) -> i32 {{ {source} }}")), [], "{source}");
+    }
 }
 
 #[test]

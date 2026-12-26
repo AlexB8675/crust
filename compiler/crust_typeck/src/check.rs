@@ -374,7 +374,7 @@ pub(crate) struct Checker<'a> {
     pub counts: Vec<(ExprId, TypeId)>,
     /// Whether a type that is too deep has been reported. There can be many that contain it.
     pub has_deep_type: bool,
-    /// Whether the code at this point can't be reached, because of a `return`, `break` or `continue`.
+    /// Whether a part of the current expression never finishes, such as a `return`, `break` or `continue`.
     pub diverges: bool,
     /// The loops around the current expression, from the outside in.
     pub loops: Vec<LoopType>,
@@ -548,8 +548,10 @@ impl<'a> Checker<'a> {
 
     /// Finds the type of an expression. Reports it when it doesn't fit `expected`.
     ///
-    /// Returns `Never` for an expression that never finishes, and `Error` after reporting.
+    /// Returns `Never` for an expression that never has a value, and `Error` after reporting.
     pub fn expr(&mut self, id: ExprId, expected: Option<Expected>) -> TypeId {
+        // Whether something before it finishes must not change its type.
+        let is_unreachable = std::mem::replace(&mut self.diverges, false);
         let body = self.body;
         let ty = match &body.exprs[id].kind {
             // These pass `expected` on, so that errors point at the value inside.
@@ -583,6 +585,7 @@ impl<'a> Checker<'a> {
             }
         };
         self.exprs[id] = ty;
+        self.diverges |= is_unreachable;
         ty
     }
 

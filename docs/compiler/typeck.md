@@ -37,7 +37,8 @@ the program is compiled: constants, the first values of global variables, and th
 ## Invariants
 
 - Without errors, every expression and variable has a type other than `Error`, and every constant has a value.
-- An expression has the type `Never` exactly when nothing after it can run.
+- An expression of the type `Never` never finishes. One with another type can be like that too: `{ return; 6 }` is an
+  integer, and only `diverges` says that nothing after it runs.
 - `Error` never appears without an error having been reported.
 - Without errors, the arms of every `match` cover all values, and the pattern of every `let` fits all of them.
 - No type contains itself, and no type in the result contains a variable.
@@ -59,13 +60,17 @@ does. A type that ends up too deep is E0105, once for each function.
 
 **Loops.** The checker keeps a list of the loops around an expression, each with the type that its value needs and the
 one that its `break`s have so far. They agree on a type like the arms of a `match`, and a `break` without a value counts
-as `()`. One that can't be reached doesn't count, as in `break return`, so a `loop` is `Never` exactly when nothing
-after it can run. A `while` or a `for` is always `()`, because it can end without a `break`.
+as `()`. A `loop` is `Never` if no `break` has a value, as in `loop { break return; }`. A `while` or a `for` is always
+`()`, because it can end without a `break`.
 
 - The value of a `break` can have another `break` for the same loop, as in `break { if c { break 1; } 2 }`. The inner one
   comes first, so what is known about the loop is read again after the value.
-- Types are the same in code that nothing reaches. A loop therefore starts as if it was reached, and remembers whether it
-  was. A `break` counts if it can be reached itself, and so can every loop between it and the one it leaves.
+- A `loop` never finishes if it has no `break`. One whose value never arrives doesn't count, as in `break return`.
+
+**Code that nothing reaches** is checked like all other code, as in Rust. `diverges` says whether the expression that is
+checked now has a part that never finishes. It starts as false for every expression, so what comes before one can't
+change its type: after `return;` too, `if c { } else { 5 }` is an error. What it decides is whether a block without a
+value at the end may stand where one is needed, as in `{ return 1; }`.
 
 **Overlays.** The ids of an overlay start where the shared ones end. When a function is finished, `absorb` adds
 its new types to the shared ones, in the order of the functions, and translates the ids. So the result is the

@@ -12,11 +12,11 @@ pub(crate) struct LoopType {
     id: LoopId,
     /// The type that its value needs to have outside of it, if anything says so.
     expected: Option<Expected>,
-    /// The type of the values so far, and where it comes from. Those that never arrive don't count.
+    /// The type of the values so far, and where it comes from.
     found: Option<Expected>,
     has_error: bool,
-    /// Whether the loop is in code that nothing reaches, inside of the next loop around it.
-    is_unreachable: bool,
+    /// Whether there is a `break` for the loop. One whose value never arrives doesn't count.
+    is_left: bool,
 }
 
 impl<'a> Checker<'a> {
@@ -29,11 +29,12 @@ impl<'a> Checker<'a> {
         expected: Option<Expected>,
     ) -> TypeId {
         let has_value = source == LoopSource::Loop;
-        let LoopType { found, has_error, .. } = self.loop_body(loop_id, body, expected.filter(|_| has_value));
+        let LoopType { found, has_error, is_left, .. } =
+            self.loop_body(loop_id, body, expected.filter(|_| has_value));
         if !has_value {
             return self.fit(id, TypeId::UNIT, expected);
         }
-        self.diverges |= found.is_none() && !has_error;
+        self.diverges |= !is_left;
         match found {
             _ if has_error => TypeId::ERROR,
             Some(found) => found.ty,
@@ -110,13 +111,13 @@ impl<'a> Checker<'a> {
         if both_fit { second } else { TypeId::ERROR }
     }
 
-    /// Checks what a loop repeats. Returns what is known about its value then. Afterwards, `diverges` is as before.
+    /// Checks what a loop repeats, and returns what is known about its value then. This leaves `diverges` as it was,
+    /// because the body may never run.
     fn loop_body(&mut self, id: LoopId, body: ExprId, expected: Option<Expected>) -> LoopType {
-        // The types in there are the same whether the loop is ever reached or not.
-        let is_unreachable = std::mem::replace(&mut self.diverges, false);
-        self.loops.push(LoopType { id, expected, found: None, has_error: false, is_unreachable });
+        let before = self.diverges;
+        self.loops.push(LoopType { id, expected, found: None, has_error: false, is_left: false });
         self.expr(body, Some(Expected { ty: TypeId::UNIT, because: Because::Always }));
-        self.diverges = is_unreachable;
+        self.diverges = before;
         self.loops.pop().expect("it was added above")
     }
 
@@ -140,20 +141,13 @@ impl<'a> Checker<'a> {
             }
             None => (self.break_without_value(id, needed), Because::Break(self.body.exprs[id].span)),
         };
-        let never_arrives = self.diverges || self.loops[index + 1..].iter().any(|inner| inner.is_unreachable);
-        if never_arrives {
-            return;
+        self.loops[index].is_left |= !self.diverges;
+        match (ty, self.loops[index].found) {
+            (TypeId::NEVER, _) => {}
+            (TypeId::ERROR, _) => self.loops[index].has_error = true,
+            (_, Some(first)) if self.either(first.ty, ty) == first.ty => {}
+            _ => self.loops[index].found = Some(Expected { ty, because }),
         }
-        let found = self.loops[index].found;
-        let found = match found {
-            _ if ty == TypeId::ERROR => {
-                self.loops[index].has_error = true;
-                return;
-            }
-            Some(first) if self.either(first.ty, ty) == first.ty => first,
-            _ => Expected { ty, because },
-        };
-        self.loops[index].found = Some(found);
     }
 
     fn break_without_value(&mut self, id: ExprId, needed: Option<Expected>) -> TypeId {
