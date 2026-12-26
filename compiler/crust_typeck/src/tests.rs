@@ -176,6 +176,12 @@ fn loops_over_ranges() {
         ("for i in 'a'..='z' { }", vec![E0305]),
         ("for i in p..p + 3 { }", vec![E0305]),
         ("for i in true..nope { }", vec![E0305, E0200]),
+        // One end never finishes, so the other one decides the type.
+        ("for 0 in (return)..5 { }", vec![E0313]),
+        ("for 0 in 5..(return) { }", vec![E0313]),
+        ("for (a, b) in (return)..5 { a; }", vec![E0300]),
+        ("for i in (return)..5u8 { let n: i32 = i; }", vec![E0300]),
+        ("for 0 in (return)..(return) { }", vec![]),
         ("for 0 in 0..3 { }", vec![E0313]),
         ("for N in 0..3 { }", vec![E0313]),
         ("for 0..=255 in 0..n { }", vec![]),
@@ -283,6 +289,71 @@ fn values_of_breaks_must_agree() {
     let found = error("fn f() -> i32 { while true { return 1; } }");
     assert_eq!(found.help.unwrap(), "write `loop { … }`, which only ends with a `break`");
     assert_eq!(error("fn f(c: bool) -> i32 { while c { return 1; } }").help, None);
+}
+
+/// The value of a `break` can itself have one for the same loop.
+#[test]
+fn breaks_inside_of_a_break() {
+    let head = "fn f(c: bool, p: *i32, q: *const i32, a: [i32; 2], s: *const [i32])";
+    for (value, want) in [
+        ("{ if c { break 1i64; } 2 }", "i64"),
+        ("{ if c { break 2; } 1i64 }", "i64"),
+        ("{ if c { break q; } p }", "*const i32"),
+        ("{ if c { break p; } q }", "*const i32"),
+        ("{ if c { break s; } &a }", "*const [i32]"),
+        ("break break 1u8", "u8"),
+        ("loop { break 'a true; }", "bool"),
+        ("{ loop { if c { break 'a q; } break; } p }", "*const i32"),
+        ("if c { break 'a p } else { break 'a q }", "*const i32"),
+    ] {
+        let source = format!("{head} {{ let x = 'a: loop {{ break {value}; }}; }}");
+        assert_eq!(type_of(&source, "x"), want, "{value}");
+        let source = format!("{head} {{ let x = 'a: loop {{ if c {{ break {value}; }} break {value}; }}; }}");
+        assert_eq!(type_of(&source, "x"), want, "{value}, twice");
+    }
+    for value in [
+        "{ if c { break 1; } true }",
+        "{ if c { break true; } 1 }",
+        "{ if c { break; } 1 }",
+        "{ loop { if c { break 'a 1; } break; } }",
+        "{ if c { break p; } 1 }",
+        "if c { break 'a 1 } else { break 'a true }",
+    ] {
+        assert_eq!(codes(&format!("{head} {{ 'a: loop {{ break {value}; }}; }}")), [E0300], "{value}");
+    }
+    let source = "fn f(c: bool) { loop { break { if c { break 1; } true }; }; }";
+    let found = error(source);
+    assert_eq!(found.message, "expected a whole number, found `bool`");
+    assert_eq!(found.primary.span.start as usize, source.find("true").unwrap());
+    assert_eq!(found.secondary[0].text, "this is a whole number");
+}
+
+/// Code that nothing reaches has the same types as everywhere else.
+#[test]
+fn loops_that_are_never_reached() {
+    for (source, want) in [
+        ("return; let x = loop { break 1u8; };", "u8"),
+        ("return; let x = loop { if c { break 1; } break 2i64; };", "i64"),
+        ("loop { break; let x = loop { break 1u8; }; }", "u8"),
+        // Only the inner `break` has a value that arrives, if anything did.
+        ("let x = 'a: loop { return; loop { break 'a true; } };", "()"),
+        ("let x = 'a: loop { if c { break 1u8; } return; loop { break 'a 2; } };", "u8"),
+        ("let x = 'a: loop { loop { return; loop { break 'a true; } } };", "()"),
+        ("return; let x = 'a: loop { loop { break 'a true; } };", "bool"),
+        ("return; let x = loop { };", "()"),
+    ] {
+        assert_eq!(type_of(&format!("fn f(c: bool) {{ {source} }}"), "x"), want, "{source}");
+    }
+    for source in [
+        "return; loop { if c { break 1; } break true; };",
+        "return; let x: bool = loop { break 1; };",
+        "loop { continue; loop { if c { break 1; } break; }; }",
+        "'a: loop { if c { break 1; } return; loop { break 'a true; } };",
+    ] {
+        assert_eq!(codes(&format!("fn f(c: bool) {{ {source} }}")), [E0300], "{source}");
+    }
+    assert_eq!(codes("fn f() -> i32 { return 1; loop { break; } }"), [E0300]);
+    assert_eq!(codes("fn f() -> i32 { 'a: loop { return 1; loop { break 'a 2; } } }"), []);
 }
 
 #[test]

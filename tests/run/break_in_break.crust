@@ -1,0 +1,9 @@
+// stdout: 23
+// The value of a `break` becomes a slice because of another `break` inside of it.
+extern "C" { fn putchar(c: i32) -> i32; }
+fn f(c: bool, s: *const [i32]) -> usize {
+    let a = [7, 8, 9];
+    let x = loop { break { if c { break s; } &a }; };
+    x.len()
+}
+fn main() { let b = [1, 2]; putchar('0' as i32 + f(true, &b) as i32); putchar('0' as i32 + f(false, &b) as i32); }

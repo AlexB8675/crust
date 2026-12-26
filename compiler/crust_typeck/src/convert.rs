@@ -14,7 +14,7 @@ impl Checker<'_> {
             return found;
         }
         self.convert(id, found, expected).unwrap_or_else(|| {
-            self.mismatch(id, found, expected);
+            self.mismatch(self.value_of(id), found, expected);
             TypeId::ERROR
         })
     }

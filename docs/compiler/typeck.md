@@ -62,6 +62,11 @@ one that its `break`s have so far. They agree on a type like the arms of a `matc
 as `()`. One that can't be reached doesn't count, as in `break return`, so a `loop` is `Never` exactly when nothing
 after it can run. A `while` or a `for` is always `()`, because it can end without a `break`.
 
+- The value of a `break` can have another `break` for the same loop, as in `break { if c { break 1; } 2 }`. The inner one
+  comes first, so what is known about the loop is read again after the value.
+- Types are the same in code that nothing reaches. A loop therefore starts as if it was reached, and remembers whether it
+  was. A `break` counts if it can be reached itself, and so can every loop between it and the one it leaves.
+
 **Overlays.** The ids of an overlay start where the shared ones end. When a function is finished, `absorb` adds
 its new types to the shared ones, in the order of the functions, and translates the ids. So the result is the
 same in whatever order the functions were checked. That allows two rounds on many threads: the first finds the types

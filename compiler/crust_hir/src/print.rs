@@ -665,7 +665,7 @@ fn precedence(kind: &ExprKind) -> u8 {
         | ExprKind::Loop { .. }
         | ExprKind::For { .. }
         | ExprKind::Return(_)
-        | ExprKind::Break { value: Some(_), .. }
+        | ExprKind::Break { .. }
         | ExprKind::Block { .. } => 0,
         ExprKind::Binary { op, .. } => op.precedence(),
         ExprKind::Cast { .. } => CAST,
@@ -691,7 +691,6 @@ fn precedence(kind: &ExprKind) -> u8 {
         | ExprKind::Tuple(_)
         | ExprKind::Array(_)
         | ExprKind::Repeat { .. }
-        | ExprKind::Break { value: None, .. }
         | ExprKind::Continue { .. }
         | ExprKind::Panic(_)
         | ExprKind::Error => ATOM,

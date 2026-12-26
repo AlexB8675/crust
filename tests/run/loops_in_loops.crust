@@ -1,0 +1,105 @@
+// stdout: 11 4306 2409 60 155 2818
+extern "C" {
+    fn _rotl(n: u32, by: i32) -> u32;
+    fn putchar(c: i32) -> i32;
+}
+
+fn unknown(n: i32) -> i32 { _rotl(n as u32, 0) as i32 }
+
+fn print(n: i32) {
+    if n >= 10 { print(n / 10); }
+    putchar('0' as i32 + n % 10);
+}
+
+fn break_labelled_loop(n: i32) -> i32 {
+    let mut x = n;
+    loop {
+        break 'inner: loop {
+            x += 3;
+            if x > 10 { break 'inner x; }
+        };
+    }
+}
+
+fn break_of_break(c: i32) -> i32 {
+    'a: loop {
+        let _v: bool = loop {
+            if c == 1 { break break 'a 42; }
+            if c == 2 { break return 99; }
+            break true;
+        };
+        break 'a 7;
+    }
+}
+
+fn delayed_init(n: i32) -> i32 {
+    let result: i32;
+    let mut i = 0;
+    'find: loop {
+        i += 1;
+        for j in 0..n {
+            let step: i32;
+            if j == 0 { continue; }
+            step = i * 10 + j;
+            if step == 23 {
+                result = step + 1;
+                break 'find;
+            }
+        }
+        if i > 5 {
+            result = -1;
+            break 'find;
+        }
+    }
+    result
+}
+
+fn patterns_and_mut(n: i32) -> i32 {
+    let mut total = 0;
+    for mut i in 0..n {
+        let orig = i;
+        i = 100;
+        for (0..=1 | _) in 0..orig {
+            total += 1;
+        }
+        total += i - 90;
+    }
+    total
+}
+
+fn break_char(c: i32) -> i32 {
+    let ch = 'pick: loop {
+        if c == 0 { break 'pick 'A'; }
+        break 'Z';
+    };
+    ch as i32
+}
+
+fn inferred_types() -> i32 {
+    let mut sum = 0;
+    for i in 250..=260 {
+        let x: u16 = i;
+        sum += x as i32;
+    }
+    let min = -9223372036854775807i64 - 1;
+    let mut steps = 0;
+    for i in min..min + 4 {
+        if i == min { steps += 10; } else { steps += 1; }
+    }
+    sum + steps
+}
+
+fn main() {
+    let results = [
+        break_labelled_loop(unknown(2)),
+        break_of_break(unknown(1)) * 100 + break_of_break(unknown(2)) + break_of_break(unknown(3)),
+        delayed_init(unknown(5)) * 100 + (delayed_init(unknown(2)) + 10),
+        patterns_and_mut(unknown(5)),
+        break_char(unknown(0)) + break_char(unknown(1)),
+        inferred_types(),
+    ];
+    for i in 0..results.len() {
+        if i > 0 { putchar(' ' as i32); }
+        print(results[i]);
+    }
+}

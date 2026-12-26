@@ -1,0 +1,143 @@
+// stdout: 45123 4321 257 378 589 1395 11
+extern "C" {
+    fn _rotl(n: u32, by: i32) -> u32;
+    fn putchar(c: i32) -> i32;
+}
+
+fn unknown(n: i32) -> i32 { _rotl(n as u32, 0) as i32 }
+
+fn print(n: i32) {
+    if n >= 10 { print(n / 10); }
+    putchar('0' as i32 + n % 10);
+}
+
+struct Five { a: i32, b: i32, c: i32, d: i32, e: i32 }
+struct Pair { x: i32, y: i32 }
+
+fn rotate_five() -> i32 {
+    let mut v = Five { a: unknown(1), b: 2, c: 3, d: 4, e: 5 };
+    for _ in 0..unknown(3) {
+        v = if unknown(1) == 1 {
+            'rot: loop {
+                for _ in 0..1 {
+                    break 'rot Five { a: v.b, b: v.c, c: v.d, d: v.e, e: v.a };
+                }
+            }
+        } else {
+            v
+        };
+    }
+    v.a * 10000 + v.b * 1000 + v.c * 100 + v.d * 10 + v.e
+}
+
+fn reverse_array() -> i32 {
+    let mut a = [unknown(1), 2, 3, 4];
+    a = {
+        let k = unknown(1);
+        match k {
+            1 => loop { break [a[3], a[2], a[1], a[0]]; },
+            _ => a,
+        }
+    };
+    a[0] * 1000 + a[1] * 100 + a[2] * 10 + a[3]
+}
+
+fn mix(x: i32, y: i32, z: i32) -> i32 { x * 100 + y * 10 + z }
+
+fn loop_args() -> i32 {
+    let mut t = unknown(0);
+    mix(
+        loop { t += 1; if t == 2 { break t; } },
+        loop { t += 3; break t; },
+        loop {
+            t += 1;
+            if t == 6 { continue; }
+            break t;
+        },
+    )
+}
+
+fn partial_break(limit: i32) -> i32 {
+    let mut n = 0;
+    let p = 'p: loop {
+        n += 1;
+        break 'p Pair {
+            x: n * 10,
+            y: if n < limit {
+                continue 'p;
+            } else if n == limit {
+                break 'p Pair { x: 7, y: 8 };
+            } else {
+                99
+            },
+        };
+    };
+    p.x * 10 + p.y + n * 100
+}
+
+fn slice_from_loop(c: i32) -> i32 {
+    let mut a = [10, 20, 30];
+    let b = [4, 5];
+    let s: *const [i32] = loop {
+        if c == 1 { break &a; }
+        break &b;
+    };
+    let s2 = loop {
+        if c == 1 { break &a[1..]; }
+        break &b;
+    };
+    (s.len() as i32) * 100 + s[0] + (s2.len() as i32) * 10 + s2[1]
+}
+
+fn label_shadowing() -> i32 {
+    let mut x = unknown(0);
+    let mut log = 0;
+    'a: loop {
+        x += 1;
+        'a: while if x == 2 { x += 1; continue 'a; } else if x == 4 { break 'a; } else { x < 6 } {
+            log = log * 10 + x;
+            x += 1;
+        }
+        if x == 4 {
+            log = log * 10 + 9;
+        } else {
+            break 'a log;
+        }
+    }
+}
+
+fn while_let_cond() -> i32 {
+    let mut n = unknown(5);
+    let mut sum = 0;
+    let u: () = 'outer: loop {
+        'wl: while let 1..=10 = if n == 3 {
+            n -= 1;
+            continue 'wl;
+        } else if n == 1 {
+            break 'outer;
+        } else {
+            n
+        } {
+            sum += n;
+            n -= 1;
+        }
+    };
+    let _ = u;
+    sum
+}
+
+fn main() {
+    let results = [
+        rotate_five(),
+        reverse_array(),
+        loop_args(),
+        partial_break(unknown(3)),
+        slice_from_loop(unknown(1)) + slice_from_loop(unknown(0)),
+        label_shadowing(),
+        while_let_cond(),
+    ];
+    for i in 0..results.len() {
+        if i > 0 { putchar(' ' as i32); }
+        print(results[i]);
+    }
+}

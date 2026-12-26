@@ -180,9 +180,8 @@ impl Parser<'_> {
         let start = from.as_ref().map_or(operator.span, |from| from.span);
         let inclusive = operator.kind == TokenKind::DotDotEqual;
         let mut is_block = self.in_condition && self.at(TokenKind::LeftBrace);
-        if is_block
-            && matches!(self.after_block(), Token { kind: TokenKind::LeftBrace, starts_line: false, .. })
-        {
+        // A block on the next line is something new, after a loop whose range has no end.
+        if is_block && self.block_has_more() && !self.after_block().starts_line {
             let help = "write `( … )` around it, or calculate it before the loop";
             self.report(self.peek().span, "a block at the end of a range needs parentheses here", help);
             is_block = false;

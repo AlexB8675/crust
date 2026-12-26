@@ -167,6 +167,8 @@ fn breaks_name_their_loop() {
     assert_eq!(expr(source), want);
     assert_eq!(expr("(loop { break a; }) + 1"), "(loop {\n        break a;\n    }) + 1");
     assert_eq!(expr("loop { 1 + (break a) }"), "loop {\n        1 + (break a)\n    }");
+    assert_eq!(expr("loop { (break) - 1 }"), "loop {\n        (break) - 1\n    }");
+    assert_eq!(expr("loop { (continue) - 1 }"), "loop {\n        continue - 1\n    }");
 }
 
 #[test]
@@ -231,6 +233,12 @@ fn mistakes_with_labels() {
     let several = "fn f() { 'a: loop { 'b: loop { 'c: loop { break 'd; } } } }";
     assert_eq!(help(several), "the loops around this are called `'a`, `'b` and `'c`");
     assert_eq!(help("fn f() { 'a: loop { loop { break 'd; } } }"), "the loop around this is called `'a`");
+    assert_eq!(help("fn f() { 'a: loop { 'a: loop { break 'd; } } }"), "the loop around this is called `'a`");
+    let twice = "fn f() { 'a: loop { 'b: loop { 'a: loop { break 'd; } } } }";
+    assert_eq!(help(twice), "the loops around this are called `'a` and `'b`");
+    let keyword = "write a name in front of the loop that is meant, such as `'outer:`";
+    assert_eq!(help("fn f() { loop { break 'loop; } }"), keyword);
+    assert_eq!(help("fn f() { loop { break '_; } }"), "write `'_'` for the character");
 }
 
 #[test]

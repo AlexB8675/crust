@@ -2,7 +2,7 @@
 
 use crust_diagnostics::{Code, Diagnostic};
 use crust_source::{Id, Ident, Span, Symbol};
-use crust_syntax::ast;
+use crust_syntax::{ast, name_problem};
 
 use super::Lowerer;
 use crate::hir::{ExprId, ExprKind, ForValues, LoopId, LoopSource};
@@ -153,11 +153,22 @@ impl<'p> Lowerer<'_, 'p> {
 
     fn unknown_label(&self, label: Ident) -> Diagnostic {
         let name = self.names.get(label.name);
-        let labels = self.loops.iter().filter_map(|scope| scope.label);
-        let mut labels: Vec<_> = labels.map(|label| format!("`'{}`", self.names.get(label))).collect();
+        let mut labels = Vec::new();
+        for label in self.loops.iter().filter_map(|scope| scope.label) {
+            let label = format!("`'{}`", self.names.get(label));
+            if !labels.contains(&label) {
+                labels.push(label);
+            }
+        }
         let help = match (labels.pop(), labels.as_slice()) {
+            (None, _) if name.chars().count() == 1 && name_problem(name).is_some() => {
+                format!("write `'{name}'` for the character")
+            }
             (None, _) if name.chars().count() == 1 => {
                 format!("write `'{name}'` for the character, or `'{name}:` in front of a loop")
+            }
+            (None, _) if name_problem(name).is_some() => {
+                "write a name in front of the loop that is meant, such as `'outer:`".into()
             }
             (None, _) => format!("write `'{name}:` in front of the loop that is meant"),
             (Some(only), []) => format!("the loop around this is called {only}"),

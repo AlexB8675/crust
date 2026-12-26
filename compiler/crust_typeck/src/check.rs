@@ -41,8 +41,7 @@ pub struct BodyTypes {
     /// The expressions that give a pointer to an array, which then becomes a slice by itself. Here is the type
     /// of the pointer, and in `exprs` that of the slice.
     pub array_pointers: FxHashMap<ExprId, TypeId>,
-    /// What each `for` over a slice or an array takes out of it in a round: a pointer to a value, or a copy if it goes
-    /// through an array itself.
+    /// What each `for` gets in a round: a number of a range, a copy of a value in an array, or a pointer to one.
     pub for_values: FxHashMap<ExprId, TypeId>,
     /// The patterns of each `match`, one for each arm, and of each `let` and `for` that has more than a name. There are
     /// none if the matched value never arrives.
@@ -358,7 +357,7 @@ pub(crate) struct Checker<'a> {
     pub constants: &'a Constants,
     ret: Expected,
     /// `Error` until an expression has been checked.
-    exprs: IdVec<ExprId, TypeId>,
+    pub exprs: IdVec<ExprId, TypeId>,
     locals: IdVec<LocalId, TypeId>,
     pub members_used: FxHashMap<ExprId, Member>,
     pub adjustments: FxHashMap<ExprId, Adjustment>,

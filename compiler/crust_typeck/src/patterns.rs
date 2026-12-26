@@ -1,6 +1,6 @@
 //! Checks patterns: finds the types of their variables, and turns them into a form that later stages can use.
 
-use crust_hir::{self as hir, AdtKind, ExprId, ExprKind, ForValues, LocalId, TypeRefId, UnaryOp};
+use crust_hir::{self as hir, AdtKind, ExprId, ExprKind, LocalId, TypeRefId, UnaryOp};
 use crust_source::{Ident, Span, Symbol};
 use rustc_hash::FxHashMap;
 
@@ -526,9 +526,6 @@ impl<'a> Checker<'a> {
                 ),
                 ExprKind::Let { pattern, init, .. } => (*init, vec![pattern], vec![false]),
                 // Both ends of a range have the type of the values in it.
-                ExprKind::For { pattern, values: ForValues::Range { from, .. }, .. } => {
-                    (Some(*from), vec![pattern], vec![false])
-                }
                 ExprKind::For { pattern, .. } => (None, vec![pattern], vec![false]),
                 _ => unreachable!("only these have patterns"),
             };

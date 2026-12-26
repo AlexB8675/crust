@@ -3,7 +3,7 @@
 use crust_source::{Ident, Span, Symbol};
 
 use super::Parser;
-use super::recovery::ends_statements;
+use super::expressions::continues_expression;
 use crate::ast::{Expr, ExprKind, Pattern, PatternKind};
 use crate::name_problem;
 use crate::token::{Token, TokenKind};
@@ -81,11 +81,12 @@ impl Parser<'_> {
         (pattern, values)
     }
 
-    /// Whether the block that starts here is a part of what a `for` goes through. Otherwise it is the body.
-    fn block_has_more(&self) -> bool {
+    /// Whether the block that starts here is a part of the head of a loop. Otherwise it is the body.
+    pub(super) fn block_has_more(&self) -> bool {
+        use TokenKind::{DotDot, DotDotEqual, LeftBrace};
         let after = self.after_block();
-        after.kind == TokenKind::LeftBrace
-            || !(after.starts_line || ends_statements(after.kind) || after.kind == TokenKind::Semicolon)
+        let goes_on = continues_expression(after.kind) || matches!(after.kind, DotDot | DotDotEqual);
+        after.kind == LeftBrace || (goes_on && !after.starts_line)
     }
 
     /// Skips what comes next if it has a `;` but no `in`, as in C, and returns where it is.

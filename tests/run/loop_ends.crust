@@ -1,0 +1,126 @@
+// stdout: 507 856 1524 1501 10 6 383
+extern "C" {
+    fn _rotl(n: u32, by: i32) -> u32;
+    fn putchar(c: i32) -> i32;
+}
+
+fn unknown(n: i32) -> i32 { _rotl(n as u32, 0) as i32 }
+
+fn print(n: i32) {
+    if n >= 10 { print(n / 10); }
+    putchar('0' as i32 + n % 10);
+}
+
+static mut START: u8 = 253;
+static mut END: u8 = 255;
+
+fn bump_start() -> u8 {
+    START = 250;
+    255
+}
+
+fn u8_max_continue() -> i32 {
+    let mut sum = 0;
+    let hi = unknown(255) as u8;
+    for i in 252u8..=hi {
+        if i == 253 { continue; }
+        if i == 255 { sum += 1; continue; }
+        sum += i as i32;
+    }
+    sum
+}
+
+fn i8_edges() -> i32 {
+    let mut acc = 0;
+    let lo = unknown(124) as i8;
+    let hi = unknown(127) as i8;
+    for i in lo..=hi {
+        if i == 127 { acc += 100; continue; }
+        acc += i as i32;
+    }
+    let min = unknown(-128) as i8;
+    let stop = unknown(-126) as i8;
+    for i in min..=stop {
+        acc += -(i as i32);
+    }
+    acc
+}
+
+fn mutated_statics() -> i32 {
+    let mut sum = 0;
+    for i in START..=bump_start() {
+        sum += i as i32;
+    }
+    START = 253;
+    END = 255;
+    for i in START..=END {
+        sum += i as i32;
+        END = 0;
+        START = 1;
+    }
+    sum + END as i32
+}
+
+fn mutated_array_ends() -> i32 {
+    let mut arr = [2, 6, 10];
+    let mut idx = unknown(0) as usize;
+    let mut sum = 0;
+    for i in arr[idx]..({ idx = 1; arr[0] = 99; arr[idx] }) {
+        arr[1] = 0;
+        idx = 2;
+        sum += i;
+    }
+    sum * 100 + arr[0] + idx as i32
+}
+
+fn head_control_flow() -> i32 {
+    let mut k = 0;
+    let mut acc = 0;
+    'top: loop {
+        k += 1;
+        for i in (if k == 2 { continue 'top; } else { k })..(if k == 4 { break 'top acc; } else { k + 2 }) {
+            acc += i;
+        }
+    }
+}
+
+fn nested_continue_at_max() -> i32 {
+    let mut acc = 0;
+    'outer: for x in 253u8..=(unknown(255) as u8) {
+        for y in 0..3 {
+            acc += 1;
+            if y == 1 { continue 'outer; }
+        }
+        acc += 100;
+    }
+    acc
+}
+
+fn empty_and_single_edges() -> i32 {
+    let mut sum = 0;
+    let umax = unknown(255) as u8;
+    let imax = unknown(127) as i8;
+    let imin = unknown(-128) as i8;
+    for i in umax..umax { sum += i as i32; }
+    for i in umax..=umax { sum += i as i32; }
+    for i in umax..=(umax - 1) { sum += i as i32; }
+    for i in imax..=imin { sum += i as i32; }
+    for i in imin..=imin { sum += -(i as i32); }
+    sum
+}
+
+fn main() {
+    let results = [
+        u8_max_continue(),
+        i8_edges(),
+        mutated_statics(),
+        mutated_array_ends(),
+        head_control_flow(),
+        nested_continue_at_max(),
+        empty_and_single_edges(),
+    ];
+    for i in 0..results.len() {
+        if i > 0 { putchar(' ' as i32); }
+        print(results[i]);
+    }
+}

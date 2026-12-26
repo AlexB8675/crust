@@ -15,6 +15,8 @@ pub(crate) struct LoopType {
     /// The type of the values so far, and where it comes from. Those that never arrive don't count.
     found: Option<Expected>,
     has_error: bool,
+    /// Whether the loop is in code that nothing reaches, inside of the next loop around it.
+    is_unreachable: bool,
 }
 
 impl<'a> Checker<'a> {
@@ -26,14 +28,12 @@ impl<'a> Checker<'a> {
         body: ExprId,
         expected: Option<Expected>,
     ) -> TypeId {
-        let before = self.diverges;
         let has_value = source == LoopSource::Loop;
         let LoopType { found, has_error, .. } = self.loop_body(loop_id, body, expected.filter(|_| has_value));
         if !has_value {
-            self.diverges = before;
             return self.fit(id, TypeId::UNIT, expected);
         }
-        self.diverges = before || (found.is_none() && !has_error);
+        self.diverges |= found.is_none() && !has_error;
         match found {
             _ if has_error => TypeId::ERROR,
             Some(found) => found.ty,
@@ -53,7 +53,9 @@ impl<'a> Checker<'a> {
         let matched = match values {
             ForValues::Range { from, to, inclusive } => {
                 let ty = self.range(from, to, inclusive);
-                self.matched(ty, Because::Place(from))
+                self.for_values.insert(id, ty);
+                let is_from_end = self.type_of(from) == TypeId::NEVER;
+                self.matched(ty, Because::Place(if is_from_end { to } else { from }))
             }
             ForValues::Each(values) => {
                 let all = self.expr(values, None);
@@ -63,9 +65,7 @@ impl<'a> Checker<'a> {
             }
         };
         self.pattern_for_all(id, pattern, matched);
-        let before = self.diverges;
         self.loop_body(loop_id, body, None);
-        self.diverges = before;
     }
 
     /// The type of what a `for` takes out of `values` in a round.
@@ -110,10 +110,13 @@ impl<'a> Checker<'a> {
         if both_fit { second } else { TypeId::ERROR }
     }
 
-    /// Checks what a loop repeats. Returns what is known about its value then.
+    /// Checks what a loop repeats. Returns what is known about its value then. Afterwards, `diverges` is as before.
     fn loop_body(&mut self, id: LoopId, body: ExprId, expected: Option<Expected>) -> LoopType {
-        self.loops.push(LoopType { id, expected, found: None, has_error: false });
+        // The types in there are the same whether the loop is ever reached or not.
+        let is_unreachable = std::mem::replace(&mut self.diverges, false);
+        self.loops.push(LoopType { id, expected, found: None, has_error: false, is_unreachable });
         self.expr(body, Some(Expected { ty: TypeId::UNIT, because: Because::Always }));
+        self.diverges = is_unreachable;
         self.loops.pop().expect("it was added above")
     }
 
@@ -125,16 +128,23 @@ impl<'a> Checker<'a> {
         let needed = expected.or(found);
         let (ty, because) = match value {
             Some(value) => {
-                let ty = self.expr(value, needed);
+                let mut ty = self.expr(value, needed);
+                if needed.is_none() {
+                    // There can be a `break` for the same loop inside of the value, and it comes first.
+                    ty = self.fit(value, ty, self.loops[index].found);
+                    self.exprs[value] = ty;
+                }
                 // What this statement creates is gone after it.
                 self.check_kept_addresses(value);
                 (ty, Because::SameAs(self.value_of(value)))
             }
             None => (self.break_without_value(id, needed), Because::Break(self.body.exprs[id].span)),
         };
-        if self.diverges {
+        let never_arrives = self.diverges || self.loops[index + 1..].iter().any(|inner| inner.is_unreachable);
+        if never_arrives {
             return;
         }
+        let found = self.loops[index].found;
         let found = match found {
             _ if ty == TypeId::ERROR => {
                 self.loops[index].has_error = true;
