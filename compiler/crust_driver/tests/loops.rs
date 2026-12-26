@@ -2,13 +2,14 @@
 //!
 //! Every function is one line that means the same in both languages, apart from a few marks. Some have a type that is
 //! wrong. Both compilers must reject the same functions, and the others must print the same in every kind of build.
-//! A second test has many small functions that never run, with more mistakes and more code that nothing reaches.
+//! A second test has many small functions that are only compiled, with more mistakes and more code that nothing reaches.
 //!
 //! A failure leaves the program in the test folder. `CRUST_SEEDS=100` tests more programs than usual.
 
 mod common;
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fmt::Write;
 use std::path::Path;
 use std::process::Command;
@@ -16,39 +17,51 @@ use std::process::Command;
 use common::{PROFILES, Random, compare_with_rust, crust, folder, side_by_side, text};
 
 /// The marks, with what they are in Crust and in Rust.
-const MARKS: [(&str, &str, &str); 4] = [
+const MARKS: [(&str, &str, &str); 8] = [
     ("FN ", "fn ", "unsafe fn "),
     ("WRITE ", "&", "&mut "),
     ("RAW ", "&", "&raw mut "),
-    // Rust's loops don't go through raw pointers.
-    ("EACH ", "", "&*"),
+    ("TO ", "*", "*mut "),
+    ("VIEW ", "*const ", "&"),
+    // Rust's loops don't go through raw pointers, and a `&` promises that nothing changes the array.
+    ("EACH", "", "each"),
+    ("RUST ", "// ", ""),
+    // In Crust, every enum without fields can be compared.
+    ("PLAIN ", "", "#[derive(Clone, Copy, PartialEq)] "),
 ];
 
 /// Every value ends up in `SUM`, together with the order in which things happen. No loop runs forever: each round uses
 /// some of `FUEL`, and without it the function returns.
 const GIVEN: &str = "\
+PLAIN enum Kind { A, B, C }
 static mut SUM: i64 = 0; static mut FUEL: i32 = 0;
 FN mix(n: i32) { SUM = (SUM * 31 + (n & 65535) as i64) & 1099511627775; }
 FN seen(n: i32) -> i32 { mix(n); n & 255 }
+FN change(p: TO [i32; 4], n: i32) { (*p)[(n & 3) as usize] = seen(n + 5); }
+RUST unsafe fn each(p: *mut [i32; 4]) -> [*mut i32; 4] { [0, 1, 2, 3].map(|i| p.cast::<i32>().add(i)) }
 FN tick() -> bool { FUEL -= 1; mix(7); FUEL < 0 }
 FN print() { let mut i = 0; while i < 10 { put(97 + ((SUM >> (i * 4)) & 15) as i32); i += 1; } put(10); }
 ";
 
 /// How many lines come before the first function.
-const GIVEN_LINES: usize = 5;
+const GIVEN_LINES: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Type {
     I32,
     U8,
     I8,
+    I64,
     Bool,
     Unit,
     /// `[i32; 4]`
     Array,
+    /// An enum without fields.
+    Kind,
 }
 
-const TYPES: [Type; 6] = [Type::I32, Type::U8, Type::I8, Type::Bool, Type::Unit, Type::Array];
+const TYPES: [Type; 8] =
+    [Type::I32, Type::U8, Type::I8, Type::I64, Type::Bool, Type::Unit, Type::Array, Type::Kind];
 
 impl Type {
     fn text(self) -> &'static str {
@@ -56,9 +69,11 @@ impl Type {
             Type::I32 => "i32",
             Type::U8 => "u8",
             Type::I8 => "i8",
+            Type::I64 => "i64",
             Type::Bool => "bool",
             Type::Unit => "()",
             Type::Array => "[i32; 4]",
+            Type::Kind => "Kind",
         }
     }
 
@@ -68,9 +83,11 @@ impl Type {
             Type::I32 => "41",
             Type::U8 => "42u8",
             Type::I8 => "43i8",
+            Type::I64 => "44i64",
             Type::Bool => "true",
             Type::Unit => "()",
             Type::Array => "[4, 5, 6, 7]",
+            Type::Kind => "Kind::B",
         }
     }
 }
@@ -161,9 +178,11 @@ impl Writer<'_> {
             Type::I8 => {
                 self.random.pick(&["0i8", "2i8", "-1i8", "126i8", "127i8", "-127i8", "(-128i8)"]).into()
             }
+            Type::I64 => self.random.pick(&["0i64", "-2i64", "5i64", "9223372036854775806i64"]).into(),
             Type::Bool if self.has_late_values => self.random.pick(&["(n < 9)", "(n > 9)"]).into(),
             Type::Bool => self.random.pick(&["true", "false"]).into(),
             Type::Unit => "()".into(),
+            Type::Kind => self.random.pick(&["Kind::A", "Kind::B", "Kind::C"]).into(),
             Type::Array => {
                 let values: Vec<_> = (0..4).map(|_| self.operand(Type::I32, 1)).collect();
                 format!("[{}]", values.join(", "))
@@ -180,16 +199,26 @@ impl Writer<'_> {
     fn operand(&mut self, ty: Type, depth: usize) -> String {
         if depth > 0 && self.one_in(3) {
             return match ty {
+                Type::I32 if self.one_in(4) => format!("({} as i32)", self.operand(Type::Kind, depth - 1)),
                 Type::I32 => format!("seen({})", self.value(Type::I32, depth - 1)),
                 Type::U8 => format!("(seen({}) as u8)", self.value(Type::I32, depth - 1)),
                 Type::I8 => format!("(seen({}) as i8)", self.value(Type::I32, depth - 1)),
+                Type::I64 => format!("(seen({}) as i64)", self.value(Type::I32, depth - 1)),
+                Type::Bool if self.one_in(3) => {
+                    let op = if self.is_wrong() { "<" } else { self.random.pick(&["==", "!="]) };
+                    format!(
+                        "({} {op} {})",
+                        self.operand(Type::Kind, depth - 1),
+                        self.operand(Type::Kind, depth - 1)
+                    )
+                }
                 Type::Bool => {
-                    let of = [Type::I32, Type::U8, Type::I8][self.random.below(3)];
+                    let of = [Type::I32, Type::U8, Type::I8, Type::I64][self.random.below(4)];
                     let op = self.random.pick(&["<", "==", ">=", "!="]);
                     format!("({} {op} {})", self.operand(of, depth - 1), self.operand(of, depth - 1))
                 }
                 Type::Unit => format!("mix({})", self.value(Type::I32, depth - 1)),
-                Type::Array => self.literal(Type::Array),
+                Type::Array | Type::Kind => self.literal(ty),
             };
         }
         match self.variable(ty) {
@@ -220,12 +249,20 @@ impl Writer<'_> {
             6 => {
                 let of = self.operand(Type::I32, depth - 1);
                 let [first, second, rest] = [0; 3].map(|_| self.value(ty, depth - 1));
-                format!("match {of} {{ 0..=2 => {first}, 3 | 5 => {{ {second} }} _ => {rest} }}")
+                match self.random.below(3) {
+                    0 => format!("match {of} {{ 0..=2 => {first}, 3 | 5 => {{ {second} }} _ => {rest} }}"),
+                    1 => {
+                        let guard = self.value(Type::Bool, depth - 1);
+                        format!("match {of} {{ 0..=2 => {first}, _ if ({guard}) => {second}, _ => {rest} }}")
+                    }
+                    _ => format!("if let 1..=6 = {of} {{ {first} }} else {{ {second} }}"),
+                }
             }
             7 => format!("({})", self.leave(depth - 1)),
             8 if ty == Type::I32 => {
                 let op = self.random.pick(&["+", "-", "*", "&", "^"]);
-                format!("(({} {op} {}) & 1023)", self.operand(ty, depth - 1), self.operand(ty, depth - 1))
+                // With the type, since Rust only has a lint against a number that doesn't fit where it is wrong.
+                format!("(({} {op} {}) & 1023i32)", self.operand(ty, depth - 1), self.operand(ty, depth - 1))
             }
             8 if ty == Type::Bool => {
                 let op = self.random.pick(&["&&", "||"]);
@@ -271,6 +308,10 @@ impl Writer<'_> {
                 } else {
                     format!("break {label} {}", self.value(ty, depth))
                 }
+            }
+            // Only a `loop` can have a value.
+            None if word == "break" && self.is_wrong() => {
+                format!("break {label} {}", self.operand(Type::I32, 0))
             }
             _ => format!("{word} {label}"),
         }
@@ -397,7 +438,11 @@ impl Writer<'_> {
                 let cond = self.value(Type::Bool, deeper);
                 self.loops.pop();
                 self.in_condition = was_in_condition;
-                format!("{before}while !tick() && ({cond}) {}", self.round(label, None, deeper))
+                let round = self.round(label, None, deeper);
+                match self.one_in(3) {
+                    true => format!("{before}while let true = (!tick() && ({cond})) {round}"),
+                    false => format!("{before}while !tick() && ({cond}) {round}"),
+                }
             }
             _ if depth > 0 => self.for_loop(deeper),
             _ => format!("mix({});", self.operand(Type::I32, 1)),
@@ -409,9 +454,9 @@ impl Writer<'_> {
         let (known, name) = (self.variables.len(), self.name());
         let is_mut = if self.one_in(3) { "mut " } else { "" };
         let added = Variable { name: name.clone(), ty: Type::I32, can_change: !is_mut.is_empty() };
-        let (prelude, head, shown) = match self.random.below(12) {
+        let (prelude, head, shown) = match self.random.below(14) {
             0..=2 => {
-                let ty = [Type::I32, Type::U8, Type::I8][self.random.below(3)];
+                let ty = [Type::I32, Type::U8, Type::I8, Type::I64][self.random.below(4)];
                 let dots = self.random.pick(&["..", "..="]);
                 let (from, to) = match (ty, self.one_in(3)) {
                     (_, true) if self.one_in(2) => (self.found_value(ty, depth), self.value(ty, depth)),
@@ -419,6 +464,10 @@ impl Writer<'_> {
                     (Type::U8, _) => ("(q | 250)".into(), self.random.pick(&["255u8", "q", "254u8"]).into()),
                     (Type::I8, _) => {
                         ("124i8".into(), self.random.pick(&["127i8", "126i8", "(seen(n) as i8)"]).into())
+                    }
+                    (Type::I64, _) => {
+                        let to = self.random.pick(&["9223372036854775807i64", "9223372036854775805i64"]);
+                        ("9223372036854775803i64".into(), to.into())
                     }
                     _ => (self.operand(ty, 1), self.operand(ty, 1)),
                 };
@@ -456,7 +505,7 @@ impl Writer<'_> {
                 let prelude =
                     format!("let mut {fixed} = {}; let p{fixed} = RAW {fixed}; ", self.literal(Type::Array));
                 self.variables.push(Variable { name: fixed.clone(), ty: Type::Array, can_change: true });
-                (prelude, format!("{name} in EACH p{fixed}"), format!("*{name}"))
+                (prelude, format!("{name} in EACH(p{fixed})"), format!("*{name}"))
             }
             8 | 9 => {
                 // Both ends change after the loop has read them, and the first one already in the second.
@@ -483,6 +532,29 @@ impl Writer<'_> {
                 let change =
                     format!("{{ {array}[({name} & 3) as usize] = 77; {array}[3] = seen({name}); {name} }}");
                 (prelude, format!("{is_mut}{name} in {array}"), change)
+            }
+            11 => {
+                // Only a pointer or another function changes the array.
+                let array = format!("w{}", self.names);
+                let prelude =
+                    format!("let mut {array} = {}; let p{array} = RAW {array}; ", self.literal(Type::Array));
+                self.variables.push(added);
+                let change = match self.one_in(2) {
+                    true => format!("(*p{array})[(seen({name}) & 3) as usize] = 55;"),
+                    false => format!("change(p{array}, {name} + 1);"),
+                };
+                (prelude, format!("{is_mut}{name} in {array}"), format!("{{ {change} {name} }}"))
+            }
+            12 => {
+                // The loop still goes through the first slice.
+                let slice = format!("s{}", self.names);
+                let [first, second] = [0; 2].map(|_| self.literal(Type::Array));
+                let [part, other] = [0; 2].map(|_| self.random.pick(&["[1..]", "[..2]", "[2..2]", "[..]"]));
+                let prelude = format!(
+                    "let f{slice} = {first}; let g{slice} = {second}; let mut {slice}: VIEW [i32] = &f{slice}{part}; "
+                );
+                let change = format!("{{ {slice} = &g{slice}{other}; mix({slice}.len() as i32); *{name} }}");
+                (prelude, format!("{name} in {slice}"), change)
             }
             _ => {
                 let [a, b, c, d] = [0; 4].map(|_| self.operand(Type::I32, depth));
@@ -599,6 +671,12 @@ fn compare_loops(folder: &Path, files: usize, count: usize, runs: bool) {
         if runs {
             let [in_crust, in_rust] = in_both_languages(&functions, &by_crust);
             problems.extend(compare_with_rust(folder, &name, &in_crust, &in_rust, &PROFILES));
+        } else {
+            // The file still has all functions that are right, and LLVM has to understand them.
+            let path = path.with_extension("crust");
+            let options = ["--release", "--dump", "llvm-ir"].map(OsStr::new);
+            let built = crust(["check".as_ref(), path.as_os_str()].into_iter().chain(options));
+            assert!(built.status.success(), "{}: {}", path.display(), text(&built.stderr));
         }
         (problems, by_crust.len())
     });

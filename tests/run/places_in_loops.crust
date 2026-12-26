@@ -1,0 +1,88 @@
+// stdout: 60 123 127 55 58 72 71
+
+extern "C" {
+    fn _rotl(n: u32, by: i32) -> u32;
+    fn putchar(c: i32) -> i32;
+}
+
+fn unknown(n: i32) -> i32 { _rotl(n as u32, 0) as i32 }
+
+fn digits(n: i32) {
+    if n >= 10 { digits(n / 10); }
+    putchar('0' as i32 + n % 10);
+}
+
+fn print(n: i32) {
+    if n < 0 { putchar('-' as i32); }
+    digits(if n < 0 { -n } else { n });
+    putchar(' ' as i32);
+}
+
+const GRID: [[i32; 3]; 2] = [[10, 20, 30], [1, 2, 3]];
+
+struct Z { }
+struct Item { tag: i32, pair: (i32, i32) }
+
+fn main() {
+    let mut i = unknown(0) as usize;
+    let mut s1 = 0;
+    for x in GRID[i] {
+        i = 1;
+        s1 += x;
+    }
+    print(s1);
+
+    let mut mat = [[unknown(1), 2, 3], [4, 5, 6]];
+    i = 0;
+    let mut s2 = 0;
+    for x in mat[i] {
+        i = 1;
+        mat[0][2] = 99;
+        mat[1][1] = 88;
+        s2 = s2 * 10 + x;
+    }
+    print(s2);
+
+    mat = [[unknown(1), 2, 3], [4, 5, 6]];
+    i = 0;
+    let mut s3 = 0;
+    for x in &mat[i] {
+        i = 1;
+        mat[0][2] = 7;
+        s3 = s3 * 10 + *x;
+    }
+    print(s3);
+
+    let zs = [Z { }; 5];
+    let mut s4 = 0;
+    for Z { } in zs { s4 += 1; }
+    for _ in &zs { s4 += 10; }
+    for _ in &zs[2..2] { s4 += 100; }
+    let empty: [i32; 0] = [];
+    for x in empty { s4 += x + 100; }
+    for _ in &empty { s4 += 100; }
+    print(s4);
+
+    let mut items = [
+        Item { tag: unknown(1), pair: (2, 3) },
+        Item { tag: 2, pair: (4, 5) },
+        Item { tag: 3, pair: (6, 7) },
+    ];
+    let mut s5 = 0;
+    'outer: for Item { tag: &t, pair: (a, &b) } in &items {
+        *a += t * 10;
+        if t == 2 { continue 'outer; }
+        s5 += *a + b;
+    }
+    print(s5);
+    print(items[0].pair.0 + items[1].pair.0 + items[2].pair.0);
+
+    let mut calls = 0;
+    let res = 'done: loop {
+        for x in { calls += 1; [unknown(3), 5, 7, 9] } {
+            if x == 7 { break 'done x * 10 + calls; }
+        }
+        break 'done 0;
+    };
+    print(res);
+}

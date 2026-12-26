@@ -1,0 +1,99 @@
+// stdout: 44 1 1 1 1 0 1 2 20 3 7 16 12 2
+
+extern "C" {
+    fn _rotl(n: u32, by: i32) -> u32;
+    fn putchar(c: i32) -> i32;
+}
+
+fn unknown(n: i32) -> i32 { _rotl(n as u32, 0) as i32 }
+
+fn digits(n: i32) {
+    if n >= 10 { digits(n / 10); }
+    putchar('0' as i32 + n % 10);
+}
+
+fn print(n: i32) {
+    if n < 0 { putchar('-' as i32); }
+    digits(if n < 0 { -n } else { n });
+    putchar(' ' as i32);
+}
+
+enum Solo { Only }
+enum Shape { Dot(), Box { }, Line }
+struct Cell { kind: Shape, weight: i32 }
+
+const BOX_NUM: usize = Shape::Box { } as usize;
+const LINE_EQ: bool = Shape::Line == Shape::Line;
+const DOT_NE: bool = Shape::Dot() != Shape::Box { };
+
+fn make_shape(n: i32) -> Shape {
+    match unknown(n) {
+        0 => Shape::Dot(),
+        1 => Shape::Box { },
+        _ => Shape::Line,
+    }
+}
+
+fn main() {
+    let solos = [Solo::Only; 4];
+    let mut n = 0;
+    for s in solos {
+        if s == Solo::Only { n += s as i32 + 1; }
+    }
+    for s in &solos {
+        if *s != Solo::Only { n += 100; } else { n += 10; }
+    }
+    print(n);
+    print(BOX_NUM as i32);
+    print(LINE_EQ as i32);
+    print(DOT_NE as i32);
+
+    let mut cur = make_shape(0);
+    let r1 = cur == { cur = Shape::Line; Shape::Dot() };
+    let r2 = cur != { cur = Shape::Box { }; Shape::Line };
+    let r3 = cur as i32;
+    print(r1 as i32);
+    print(r2 as i32);
+    print(r3);
+
+    let mut state = make_shape(0);
+    let found = loop {
+        if state == Shape::Line { break state; }
+        state = match state {
+            Shape::Dot() => Shape::Box { },
+            Shape::Box { } => Shape::Line,
+            Shape::Line => Shape::Dot(),
+        };
+    };
+    print(found as i32);
+
+    cur = make_shape(0);
+    let m = match cur {
+        Shape::Dot() if { cur = Shape::Line; false } => 10,
+        Shape::Line => 20,
+        Shape::Dot() => 30,
+        Shape::Box { } => 40,
+    };
+    print(m);
+
+    let cells = [
+        Cell { kind: make_shape(0), weight: 3 },
+        Cell { kind: make_shape(2), weight: 5 },
+        Cell { kind: make_shape(1), weight: 7 },
+        Cell { kind: make_shape(2), weight: 11 },
+    ];
+    let mut counts = [0; 3];
+    for Cell { kind, weight } in &cells {
+        counts[*kind as usize] += *weight;
+    }
+    for c in counts { print(c); }
+
+    let mut step = make_shape(0);
+    let mut w = 0;
+    while let Shape::Dot() | Shape::Box { } = step {
+        w = w * 10 + step as i32 + 1;
+        step = if step == Shape::Dot() { Shape::Box { } } else { Shape::Line };
+    }
+    print(w);
+    print(step as i32);
+}

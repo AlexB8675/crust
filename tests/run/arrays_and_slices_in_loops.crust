@@ -1,0 +1,88 @@
+// stdout: 123 90 456 187 188 1 30 12 33
+
+extern "C" {
+    fn _rotl(n: u32, by: i32) -> u32;
+    fn putchar(c: i32) -> i32;
+}
+
+fn unknown(n: i32) -> i32 { _rotl(n as u32, 0) as i32 }
+
+fn digits(n: i32) {
+    if n >= 10 { digits(n / 10); }
+    putchar('0' as i32 + n % 10);
+}
+
+fn print(n: i32) {
+    if n < 0 { putchar('-' as i32); }
+    digits(if n < 0 { -n } else { n });
+    putchar(' ' as i32);
+}
+
+static mut G: [i32; 3] = [10, 20, 30];
+static mut TARGET: *[i32; 3] = &G;
+
+fn clobber() {
+    TARGET[1] = 88;
+    TARGET[2] = 99;
+}
+
+fn main() {
+    let a = [unknown(1), 2, 3];
+    let mut s1 = 0;
+    for x in a {
+        let p = &a as *[i32; 3];
+        p[2] = 90;
+        s1 = s1 * 10 + x;
+    }
+    print(s1);
+    print(a[2]);
+
+    let mut arr = [unknown(4), 5, 6];
+    TARGET = &arr;
+    let cp: *const [i32; 3] = &arr;
+    let mut s2 = 0;
+    for x in *cp {
+        clobber();
+        s2 = s2 * 10 + x;
+    }
+    print(s2);
+    print(arr[1] + arr[2]);
+
+    arr = [unknown(1), 2, 3];
+    TARGET = &arr;
+    let mut s: *const [i32] = &arr[..];
+    let mut s3 = 0;
+    let mut step = 0;
+    for x in s {
+        s = &G[..1];
+        if step == 0 { clobber(); }
+        s3 += *x;
+        step += 1;
+    }
+    print(s3);
+    print(s.len() as i32);
+
+    let mut r0 = [unknown(2), 3];
+    let mut r1 = [4, 5];
+    let mut rows: [*[i32]; 2] = [&r0[..], &r1[..]];
+    let mut s4 = 0;
+    for row in &rows {
+        for v in *row {
+            *v *= 2;
+            s4 += *v;
+        }
+        rows[1] = &r0[..];
+    }
+    print(s4);
+    print(r0[0] + r1[0]);
+
+    r0 = [1, 2];
+    r1 = [10, 20];
+    rows = [&r0[..], &r1[..]];
+    let mut s5 = 0;
+    for row in rows {
+        rows[1] = &r0[..];
+        for &v in row { s5 += v; }
+    }
+    print(s5);
+}
