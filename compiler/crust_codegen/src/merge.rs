@@ -41,8 +41,8 @@ pub fn equal_phis(phis: &[Phi]) -> Vec<u32> {
     while let Some(group) = groups.waiting.pop() {
         groups.split(group);
     }
-    let mut first = FxHashMap::default();
-    (0..).zip(&groups.group_of).map(|(phi, group)| *first.entry(group).or_insert(phi)).collect()
+    let mut first = vec![None; groups.groups.len()];
+    (0..).zip(&groups.group_of).map(|(phi, &group)| *first[group as usize].get_or_insert(phi)).collect()
 }
 
 /// An input of a phi: the phi, and the place in its list.

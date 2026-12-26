@@ -302,6 +302,33 @@ fn loops_with_two_copies_vectorize() {
     }
 }
 
+/// A function looks much smaller to LLVM if it knows that a part of it never runs. So it has to know the values of the
+/// caller's variables before it decides what to inline.
+#[test]
+fn known_arguments_count_before_inlining() {
+    let calls = "*best = heavy(*best); ".repeat(10);
+    let source = format!(
+        "extern \"C\" {{ fn buffer() -> *Buffer; fn heavy(x: i32) -> i32; }}
+        struct Buffer {{ items: *[i32], used: usize }}
+        fn change(b: *const Buffer, best: *i32, is_slow: bool) {{
+            if is_slow {{ {calls} }}
+            let mut i = 0;
+            while i < b.used {{ if b.items[i] > *best {{ *best = b.items[i]; }} i += 1; }}
+        }}
+        fn main() -> i32 {{
+            let is_slow = false;
+            let (mut first, mut second) = (0, 0);
+            change(buffer(), &first, is_slow);
+            change(buffer(), &second, is_slow);
+            first + second
+        }}"
+    );
+    for profile in [Dev, Release] {
+        let text = ir(&source, profile);
+        assert!(text.contains("<8 x i32>") && !text.contains("@heavy("), "{profile:?}: {text}");
+    }
+}
+
 /// The memory for a large result is `noalias` only until the call is inlined. Before that, LLVM has to find out that
 /// nothing else changes in the loops of `times`.
 #[test]

@@ -864,12 +864,15 @@ impl Session {
         self.run(c"default<O3>")
     }
 
-    /// Inlines functions before anything else happens to them, and returns how many copies were merged after that.
+    /// Inlines functions before their loops are optimized, and returns how many copies were merged after that.
     ///
     /// Otherwise, LLVM keeps the same value twice: once in the function, which has it in a register while a loop runs, and
     /// once in the caller, whose variable gets a register of its own after inlining.
+    ///
+    /// Variables get their registers before that, except those with a pointer to them. So LLVM knows which arguments are
+    /// constants when it decides what to inline.
     pub fn inline_and_merge(&self) -> Result<usize, CodegenError> {
-        self.run(c"cgscc(inline,function(sroa,early-cse))")?;
+        self.run(c"function(sroa,early-cse),cgscc(inline,function(sroa,early-cse))")?;
         Ok(self.merge_copies())
     }
 

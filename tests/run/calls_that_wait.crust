@@ -1,0 +1,260 @@
+// stdout: 1009 9911 1205 3242 109 407 1386 3420 1418 1270 1425
+// Calls that return a large value or have `restrict` parameters are inlined later than others. The functions here mix
+// them with pointers to variables of the caller, with loops and with each other. Others have variables that are nearly
+// equal.
+
+extern "C" {
+    fn _rotl(n: u32, by: i32) -> u32;
+    fn putchar(c: i32) -> i32;
+    fn exit(code: i32);
+}
+
+fn unknown(n: i32) -> i32 { _rotl(n as u32, 0) as i32 }
+
+fn print(n: i32) {
+    if n >= 10 { print(n / 10); }
+    putchar('0' as i32 + n % 10);
+}
+
+struct Big { v: [i32; 8] }
+
+fn shift_big(src: *const Big, add: i32) -> Big {
+    Big {
+        v: [
+            src.v[1] + add, src.v[2] + add, src.v[3] + add, src.v[4] + add,
+            src.v[5] + add, src.v[6] + add, src.v[7] + add, src.v[0] + add,
+        ],
+    }
+}
+
+// The result goes to the variable that the function still reads.
+fn sret_with_aliasing_pointer() -> i32 {
+    let mut b = Big { v: [unknown(1), 2, 3, 4, 5, 6, 7, 8] };
+    let mut i = 0;
+    while i < 3 {
+        b = shift_big(&b, i + 1);
+        i += 1;
+    }
+    b.v[0] * 100 + b.v[7]
+}
+
+fn scan_to_big(items: *[i32], best: *i32, near: *i32) -> Big {
+    let mut kept = *best;
+    let mut i = 0;
+    while i < items.len() {
+        let x = items[i];
+        if x > kept { kept = x; *best = x; *near = x; }
+        if x == 7 { *near = 1; }
+        i += 1;
+    }
+    Big { v: [kept, *best, *near, 0, 0, 0, 0, 0] }
+}
+
+// The function returns a large value, and also changes variables of its caller, one of them in more cases.
+fn sret_and_caller_pointer_copies(items: *[i32]) -> i32 {
+    let (mut best, mut near) = (unknown(2), unknown(2));
+    let out = scan_to_big(items, &best, &near);
+    out.v[0] * 1000 + best * 100 + near * 10 + out.v[2]
+}
+
+fn pass_sret(src: *const Big, k: i32) -> Big {
+    if k == 0 {
+        return shift_big(src, 1);
+    }
+    shift_big(src, k + 2)
+}
+
+// A function hands on where its own large result goes, on two ways.
+fn sret_passed_through_wrapper() -> i32 {
+    let mut a = Big { v: [unknown(2), 4, 6, 8, 1, 3, 5, 7] };
+    let b = pass_sret(&a, unknown(0));
+    a = pass_sret(&b, unknown(3));
+    a.v[0] * 100 + b.v[0]
+}
+
+fn restrict_big(restrict items: *[i32], restrict acc: *i32, restrict alt: *i32) -> Big {
+    let mut i = 0;
+    while i < items.len() {
+        let x = items[i];
+        *acc += x;
+        *alt += x;
+        if x == 1 { *alt += 5; }
+        i += 1;
+    }
+    Big { v: [*acc, *alt, items[0], items[5], 0, 0, 0, 0] }
+}
+
+// There are both reasons to be inlined later, and the function changes two variables that are equal at first.
+fn restrict_plus_sret_and_copies() -> i32 {
+    let mut items = [unknown(3), unknown(6), unknown(2), unknown(1), unknown(9), unknown(7)];
+    let (mut acc, mut alt) = (unknown(4), unknown(4));
+    let res = restrict_big(&items, &acc, &alt);
+    res.v[0] * 100 + alt + res.v[1] - acc
+}
+
+fn step_restrict(restrict from: *[i32], restrict to: *[i32], k: usize) {
+    to[0] = 1;
+    to[k] += from[0];
+}
+
+fn call_step(from: *[i32], to: *[i32], k: usize) {
+    step_restrict(from, to, k);
+}
+
+// The function without `restrict` is inlined first. That copies the call in it into a loop that swaps both pointers.
+fn restrict_copied_by_early_inlining() -> i32 {
+    let mut a = [0, 0, 0, 0];
+    let mut b = [0, 0, 0, 0];
+    let (mut from, mut to) = (&a as *[i32; 4] as *[i32], &b as *[i32; 4] as *[i32]);
+    let k = unknown(0) as usize;
+    let mut i = 0;
+    while i < 10 {
+        call_step(from, to, k);
+        let old = from;
+        from = to;
+        to = old;
+        i += 1;
+    }
+    from[0] * 10 + to[0]
+}
+
+fn rec_plain(p: *i32, n: i32) -> i32 {
+    if n == 0 { return *p; }
+    let b = Big { v: [*p, 1, 2, 3, 4, 5, 6, 7] };
+    let shifted = shift_big(&b, 1);
+    *p += shifted.v[7];
+    rec_restrict(p, n - 1)
+}
+
+fn rec_restrict(restrict p: *i32, n: i32) -> i32 {
+    if n == 0 { return *p; }
+    *p += 2;
+    rec_plain(p, n - 1)
+}
+
+// Two functions call each other, one with `restrict`, and one that calls a function with a large result.
+fn mutual_recursion_with_restrict_and_sret() -> i32 {
+    let mut x = unknown(5);
+    let r = rec_restrict(&x, unknown(5));
+    r * 10 + x
+}
+
+// Three variables take turns and are equal for two rounds. Two others are always equal.
+fn three_way_rotation_and_split() -> i32 {
+    let (mut a, mut b, mut e) = (unknown(1), unknown(1), unknown(1));
+    let (mut c, mut d) = (unknown(2), unknown(2));
+    let (mut sum, mut i) = (0, 0);
+    while i < 6 {
+        let old_a = a;
+        a = b;
+        b = e;
+        e = old_a;
+        let old_c = c;
+        c = d;
+        d = old_c;
+        if i == 2 { e = 7; c = 5; d = 5; }
+        sum = sum + a * 100 + b * 10 + e + c + d;
+        i += 1;
+    }
+    sum
+}
+
+// `b` is only different after a `continue` in the inner loop.
+fn nested_loops_late_divergence() -> i32 {
+    let (mut a, mut b, mut c, mut d) = (unknown(1), unknown(1), unknown(1), unknown(1));
+    let (mut sum, mut i) = (0, 0);
+    while i < 4 {
+        let mut j = 0;
+        while j < 3 {
+            j += 1;
+            if i == 2 && j == 2 { b += 3; continue; }
+            a += 1; b += 1; c += 1; d += 1;
+            if i == 3 && j == 1 { break; }
+        }
+        sum += a * 100 + b * 10 + c + d;
+        i += 1;
+    }
+    sum
+}
+
+// Several patterns lead to the same arm. `fa` and `fb` are equal until the last one.
+fn switch_duplicate_edges_and_floats() -> i32 {
+    let (mut fa, mut fb, mut fc, mut fd) = (1.0, 1.0, 2.0, 2.0);
+    let (mut state, mut round) = (unknown(0), 0);
+    while round < 5 {
+        match state {
+            0 | 1 | 2 => {
+                fa += 2.0; fb += 2.0; fc += 1.0; fd += 1.0;
+                state = (state + 1) & 3;
+            }
+            3 => {
+                fa += 4.0; fb += 1.0; fc += 3.0; fd += 3.0;
+                state = 0;
+            }
+            _ => { break; }
+        }
+        round += 1;
+    }
+    (fa * 100.0 + fb * 10.0 + fc + fd) as i32
+}
+
+fn read_copy_mutate_source(copy: Big, src: *Big, extra: i32) -> i32 {
+    src.v[0] += extra;
+    src.v[1] += extra;
+    copy.v[0] * 10 + copy.v[1]
+}
+
+// The function gets a copy of a large value, and changes the original.
+fn stack_lifetimes_in_inlined_loop() -> i32 {
+    let mut b = Big { v: [unknown(1), unknown(2), 3, 4, 5, 6, 7, 8] };
+    let (mut sum, mut i) = (0, 0);
+    while i < 4 {
+        sum += read_copy_mutate_source(b, &b, i + 1);
+        i += 1;
+    }
+    sum + b.v[0] * 100 + b.v[1]
+}
+
+fn abort_now(code: i32) {
+    while true { exit(code); }
+}
+
+// A function that never returns, checks in dev builds, and one variable of four that differs in the end.
+fn cold_noreturn_and_checked_ops(items: *[i32]) -> i32 {
+    let (mut a, mut b, mut c, mut d) = (unknown(2), unknown(2), unknown(2), unknown(2));
+    let (mut sum, mut i) = (0, 0);
+    let trigger = unknown(0);
+    while i < items.len() {
+        let x = items[i];
+        if trigger != 0 { abort_now(x); }
+        let q = (x + 10) / (if x > 0 { x } else { 1 });
+        a += q; b += q; c += q; d += q;
+        if x == 9 { b += 4; }
+        sum += a * 10 + b + c + d;
+        i += 1;
+    }
+    sum
+}
+
+fn main() {
+    let mut items = [unknown(3), unknown(6), unknown(2), unknown(1), unknown(9), unknown(7)];
+    let results = [
+        sret_with_aliasing_pointer(),
+        sret_and_caller_pointer_copies(&items),
+        sret_passed_through_wrapper(),
+        restrict_plus_sret_and_copies(),
+        restrict_copied_by_early_inlining(),
+        mutual_recursion_with_restrict_and_sret(),
+        three_way_rotation_and_split(),
+        nested_loops_late_divergence(),
+        switch_duplicate_edges_and_floats(),
+        stack_lifetimes_in_inlined_loop(),
+        cold_noreturn_and_checked_ops(&items),
+    ];
+    let mut i = 0;
+    while i < results.len() {
+        if i > 0 { putchar(' ' as i32); }
+        print(results[i]);
+        i += 1;
+    }
+}

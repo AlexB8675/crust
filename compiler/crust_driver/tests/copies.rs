@@ -32,7 +32,8 @@ fn grow_both(restrict p: *i32, restrict q: *i32, x: i32) { if x > *p { *p = x; *
 enum Shape {
     /// In the test itself.
     Own,
-    /// In a function that changes the variables of the test through pointers.
+    /// In a function that changes the variables of the test through pointers. Some also return a struct that is written to
+    /// memory.
     Pointers,
     /// In a function that returns all variables in a struct, which is written to memory.
     Large,
@@ -85,10 +86,14 @@ impl Writer<'_> {
                     format!("{restrict}p{variable}: *i32")
                 };
                 let params = (0..count).map(&mut param).collect::<Vec<_>>().join(", ");
-                let inner = format!("let mut sum = 0; let mut seed = {seed}u32;\n{body}\nsum");
-                writeln!(source, "fn change{index}({params}) -> i32 {{ {inner} }}").unwrap();
+                let (ty, value, field) = match writer.random.below(3) {
+                    0 => ("Large", "Large { v: [sum; 8] }", ".v[7]"),
+                    _ => ("i32", "sum", ""),
+                };
+                let inner = format!("let mut sum = 0; let mut seed = {seed}u32;\n{body}\n{value}");
+                writeln!(source, "fn change{index}({params}) -> {ty} {{ {inner} }}").unwrap();
                 let args = list(&|variable| format!("&v{variable}"));
-                format!("{head}let sum = change{index}({args});\n{shows}show(sum);")
+                format!("{head}let sum = change{index}({args}){field};\n{shows}show(sum);")
             }
             Shape::Large => {
                 let inner = format!("{starts}let mut sum = 0; let mut seed = {seed}u32;\n{body}");

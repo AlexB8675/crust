@@ -152,13 +152,14 @@ sees every call, as with link-time optimization in C.
 
 In dev and release builds, `optimize` in `llvm.rs` runs these steps:
 
-1. Functions are inlined before anything else happens to them (`cgscc(inline,function(sroa,early-cse))`). Then equal
-   copies are merged, see "Two copies of one value".
+1. Variables get registers, except those with a pointer to them, and values that are calculated twice are only calculated
+   once (`function(sroa,early-cse)`). Then small functions are inlined, before their loops are optimized
+   (`cgscc(inline,function(sroa,early-cse))`), and equal copies are merged. See "Two copies of one value".
 2. Calls with a result in memory have waited for this, and are released. The memory for the result is `noalias`, and LLVM
    forgets that when it inlines a function. The function has to be optimized before, or it reads its arguments again
    after each write.
 3. If calls wait because of `restrict`, there is a first round (`thinlto-pre-link<O3>,function(slp-vectorizer)`). Then
-   they are released too, and step 1 runs again. See "`noalias` after inlining".
+   they are released too, and step 1 runs again. See "Mistakes of LLVM with `noalias`".
 4. LLVM's usual order, with inlining and vectorization (`default<O3>`).
 
 A call that waits is marked `noinline`. If it only waits for step 1, it also gets the attribute `crust-first-step`, which
@@ -186,7 +187,8 @@ it lists where the program can come from, and the value for each way.
 - `merge.rs` starts by taking all phis for equal, and tells apart those with a different input until nothing changes any
   more. What is left is equal, also if two phis depend on themselves or on each other.
 - Only phis of the same block, type and flags are compared. Any other value is equal only to itself.
-- For `n` inputs, the time grows like `n log n`, whatever the program looks like.
+- The time grows only a little faster than the number of inputs, whatever the program looks like: at most like
+  `n (log n)²`. For the shapes that we tried, 16 times as many took up to 25 times as long.
 - The first phi of each group replaces the others.
 
 This only finds values that are equal by the way they are calculated. So it can't merge two that are equal by chance, or
@@ -199,6 +201,11 @@ because of something that only the programmer knows.
 - A product of 4 x 4 matrices that a function without `restrict` writes through a pointer. LLVM unrolls its loops later
   than before, and then misses some values that it has already read. With `restrict`, it is twice as fast, and nothing
   gets lost.
+
+**What stays slow.** A function with a large result is still optimized before it is inlined, as in step 2. If it also
+changes a number through a pointer in a loop, there are two copies as before, and the loop isn't vectorized. Inlining it
+at once would repair that, but then a product of 4 x 4 matrices took 2.6 times as long. The program can avoid it by
+changing a local variable in the loop, and writing it through the pointer after that.
 
 ### Mistakes of LLVM with `noalias`
 
