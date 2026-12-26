@@ -107,10 +107,11 @@ well found nothing more in any of the loops with two copies, and it is easy to g
 - Merging later didn't work, since the copies look different by then. LLVM's own pass `newgvn` changes other things too,
   and made one program 47% slower.
 
-**Why some matrices get slower.** The large ones need more registers than there are, and LLVM's last step puts the wrong
-values into memory. With LLVM's simple register allocator, the same two loops got 20 and 5% faster. The small ones
-become a part of a larger block, and LLVM only looks back 100 instructions for values that it already knows. A longer
-look-back made other loops up to 2.8 times slower. So merging isn't the cause, and nothing is done about it here.
+**Why some matrices get slower.** With 64 columns, the step makes the loop tidier, and LLVM keeps the whole row in 16
+vectors. The CPU has 16 registers for them, so none is left for anything else, and LLVM moves one value to memory and
+back twice in each round. The small product is now unrolled after LLVM's pass that removes repeated reads, so 16 numbers
+are read twice. A repair for that made other loops up to 2.8 times slower. With `restrict`, the small product is twice
+as fast as before, with and without the step. So merging isn't the cause, and nothing is done about it here.
 
 ## 4. `for`, slices and the library
 
@@ -274,6 +275,15 @@ Each one is finished, reviewed and measured before the next one starts. **[decid
 Gemini suggests to measure the larger program before the pass is built. In all 12 loops measured, slices were as fast as
 `while` with ownership, or faster. So the pass only pays off if programs have many `while` loops that go through fields.
 **[open]** This can be decided when milestone 4 starts, since nothing before it depends on it.
+
+**Later: inlining on the MIR.** LLVM forgets `restrict` when it inlines a function, so such calls have to wait for a
+first round today. If Crust inlined functions itself, its own pass could use `restrict` before LLVM sees the code, and a
+part of that detour might go away. Nobody has tested this yet. It needs rules for what to inline, and debug information
+for inlined code. **[open]**
+
+**Passes of our own use facts that LLVM can't know,** such as `restrict`, ownership and fields. They don't bring code
+into a form that one version of LLVM happens to like, because that depends on the size, the code around it and the
+version. **[proposed]**
 
 **Done** means, with the best of five starts:
 
