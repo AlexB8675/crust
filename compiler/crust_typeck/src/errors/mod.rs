@@ -33,6 +33,7 @@ impl Checker<'_> {
     /// How a message refers to a type.
     fn describe(&mut self, ty: TypeId) -> String {
         match self.infer.look(ty) {
+            Look::Known(Type::Never) => "something that never has a value".into(),
             Look::Known(_) => format!("`{}`", self.name_of(ty)),
             Look::Open(Kind::Int) => "a whole number".into(),
             Look::Open(Kind::Float) => "a number with a decimal point".into(),
@@ -281,11 +282,22 @@ impl Checker<'_> {
         if self.infer.has_error(ty) {
             return;
         }
+        if ty == TypeId::NEVER {
+            return self.never_has_a_value(op, operand);
+        }
         let ty = self.name_of(ty);
         self.out.push(
             Diagnostic::error(Code::E0305, self.span(operand), format!("`{op}` doesn't work on `{ty}`"))
                 .label(format!("this is `{ty}`"))
                 .help(help),
+        );
+    }
+
+    /// Reports an operation on something like `return` or an endless loop.
+    pub fn never_has_a_value(&mut self, op: &str, operand: ExprId) {
+        let message = format!("`{op}` needs a value, and this never has one");
+        self.out.push(
+            Diagnostic::error(Code::E0305, self.span(operand), message).label("nothing after this runs"),
         );
     }
 

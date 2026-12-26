@@ -54,11 +54,11 @@ It also reports mistakes that need no types:
 - A label that no loop around it has (E0213). If several have it, the innermost one counts.
 - `break` with a value in a `while` or a `for` (E0324). The value stays in the tree, so that mistakes in it are found
   too, and the loop gets an unknown value, so that nothing says that one is missing.
-- A range that has no first number or no end (E0100), and one that isn't in a `for` or an index.
+- A range in a `for` that has no first number or no end (E0100), and one that stands neither in a `for` nor in
+  `&a[1..3]`. `a[1..3]` alone would be several values without a fixed size.
 - Assigning to something other than a place (E0100). A place is a variable, also a global one, `*p`, `p[i]` or
   `a.b`.
 - A `let` without a value whose name is that of a struct without fields, so that it isn't a variable (E0100).
-- A range anywhere but in `&a[1..3]` (E0100). `a[1..3]` alone would be several values without a fixed size.
 - A struct, a variant or a pattern for one with a field that is missing or given twice (E0314) or that doesn't exist
   (E0311), or with the wrong number of values (E0301).
 - A field in one of these that is private (E0207). Fields after a `.` need types, so the type checker looks at those.

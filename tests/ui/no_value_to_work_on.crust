@@ -1,0 +1,21 @@
+struct Point { x: i32 }
+
+fn f(p: *i32, text: str) -> i32 {
+    let a = 1 + (return 1);
+    let b = (return 2) << 1;
+    let c = p - (return 3);
+    let d = text == (loop { });
+    let e = &(return 4);
+    *(return 5) = 6;
+    let g = (return 7)[0];
+    let h = (return 8).x;
+    let i = (return 9)(10);
+    for x in (return 11) { }
+    // Each of these places says which type it needs.
+    let point = Point { x: return 12 };
+    let number: i32 = return 13;
+    for x in 0..(return 14) { }
+    f(return 15, text)
+}
+
+fn main() { }

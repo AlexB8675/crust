@@ -410,6 +410,11 @@ impl Types {
         &self.adts[id]
     }
 
+    /// Every type, in the order of the ids. The parts of a type come before it.
+    pub fn all(&self) -> impl Iterator<Item = Type> {
+        self.table.types.iter().copied()
+    }
+
     /// All types that the program and its libraries define.
     pub fn definitions(&self) -> impl Iterator<Item = (AdtId, TypeId)> {
         self.adts.iter_enumerated().map(|(id, _)| (id, self.adt_type(id)))

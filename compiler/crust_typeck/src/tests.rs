@@ -5,6 +5,8 @@ use crust_resolve::{ModuleId, ModuleTree, resolve};
 use crust_source::{Id, IdVec, Interner, SourceMap, Symbol};
 use crust_syntax::{lex, parse};
 
+use crate::check::BodyTypes;
+use crate::types::{Type, TypeId, TypeStore};
 use crate::{Typed, check};
 
 mod constants;
@@ -195,7 +197,7 @@ fn loops_over_ranges() {
         ("for i in S { x: 1 }.x { }", vec![E0100]),
         ("for i in s { i + 1; }", vec![E0323]),
         ("for i in nope { i; }", vec![E0200]),
-        ("for i in (return) { i; }", vec![]),
+        ("for i in (return) { i; }", vec![E0323]),
         ("let x: i32 = for i in 0..3 { };", vec![E0300]),
         ("let x: () = for i in 0..3 { };", vec![]),
         ("for i in 0..3 { return; } n + m;", vec![E0300]),
@@ -374,22 +376,103 @@ fn loops_that_are_never_reached() {
     }
 }
 
-/// A value that never arrives fits every type, but nothing works on all of them. The tests of the driver try everything.
+/// An unknown type must not get through, wherever it stands and however deep it is.
+#[test]
+fn the_verifier_finds_unknown_types() {
+    let source = "struct P { a: (i32, bool) } impl P { fn grow(*self) { } } const N: i32 = 1; static S: u8 = 2;
+        fn f(n: i32) -> i32 { let mut p = P { a: (n, true) }; p.grow(); let a = [n]; let s: *const [i32] = &a; for i in 0..n { } n }";
+    let (program, _, _, _) = check_source(source);
+    type Change<'a> = &'a dyn Fn(&mut Typed, TypeId);
+    let result = |change: Change| {
+        let mut typed = typed(source);
+        let array = typed.types.intern(Type::Array { of: TypeId::ERROR, len: 2 });
+        let pointer = typed.types.intern(Type::Pointer { to: array, mutable: true });
+        change(&mut typed, pointer);
+        crate::verify(&program, &typed)
+    };
+    fn body(typed: &mut Typed) -> &mut BodyTypes {
+        typed.bodies.iter_mut().flatten().find(|body| !body.for_values.is_empty()).unwrap()
+    }
+    assert_eq!(result(&|_, _| {}), Ok(()));
+    let changes: [Change; 13] = [
+        &|typed, ty| typed.types.adts.iter_mut().next().unwrap().variants[0].fields[0].ty = ty,
+        &|typed, ty| typed.consts.iter_mut().next().unwrap().ty = ty,
+        &|typed, _| typed.consts.iter_mut().next().unwrap().value = None,
+        &|typed, ty| typed.statics.iter_mut().next().unwrap().pointer = ty,
+        &|typed, ty| typed.signatures.iter_mut().next().unwrap().params[0] = ty,
+        &|typed, ty| typed.signatures.iter_mut().next().unwrap().ret = ty,
+        &|typed, ty| *body(typed).locals.iter_mut().next().unwrap() = ty,
+        &|typed, ty| *body(typed).exprs.iter_mut().next().unwrap() = ty,
+        // Only an expression can have the type of what never arrives, but no part of one.
+        &|typed, _| *body(typed).locals.iter_mut().next().unwrap() = TypeId::NEVER,
+        &|typed, _| {
+            let array = typed.types.intern(Type::Array { of: TypeId::NEVER, len: 2 });
+            *body(typed).exprs.iter_mut().next().unwrap() = array;
+        },
+        &|typed, ty| *body(typed).for_values.values_mut().next().unwrap() = ty,
+        &|typed, ty| *body(typed).array_pointers.values_mut().next().unwrap() = ty,
+        &|typed, ty| {
+            let mut addresses =
+                body(typed).adjustments.values_mut().filter_map(|found| found.address.as_mut());
+            *addresses.next().unwrap() = ty;
+        },
+    ];
+    for (index, change) in changes.iter().enumerate() {
+        assert!(result(change).is_err(), "change {index} isn't found");
+    }
+}
+
+/// The right side can say what the left one is, and that the operator doesn't work on it. This is one mistake.
+#[test]
+fn operands_whose_type_comes_from_the_right_side() {
+    for (line, want) in [
+        ("let d: i32 = x + 1; x = 2;", vec![]),
+        ("let d: bool = x == p; x = p;", vec![]),
+        ("let d: isize = x - p; x = p;", vec![E0304]),
+        ("let d: bool = x + p; x = p;", vec![E0304]),
+        ("let d: i32 = x * p; x = p;", vec![E0305]),
+        ("let d: i32 = x * c; x = c;", vec![E0305]),
+        ("let d: i32 = x & 1.5; x = 1.5;", vec![E0305]),
+        ("let d: i32 = 1.5 & 2.5; x = 1;", vec![E0305]),
+        ("let d: i32 = 1.5 << 2; x = 1;", vec![E0305]),
+        ("let d: i32 = !1.5; x = 1;", vec![E0305]),
+        ("let d: u8 = 2 << 1.5; x = 1;", vec![E0305]),
+        ("let d: i32 = x + 1; x = c;", vec![E0300]),
+    ] {
+        // The first round has no value for `x` yet, but only a later stage looks at that.
+        let source = format!("fn f(p: *i32, c: bool) {{ let x; loop {{ {line} }} }}");
+        assert_eq!(codes(&source), want, "{source}");
+    }
+}
+
+/// A value that never arrives fits where a place gives the type, but no operation works on it, as in Rust. The tests of
+/// the driver try everything.
 #[test]
 fn operations_on_values_that_never_arrive() {
     for (source, want) in [
-        ("(return 1) + false", vec![E0305]),
-        ("(return 1) == 'a' && (return 1) * 'a' == 'a'", vec![E0305]),
-        ("(return 1) + p", vec![E0305]),
-        ("(return 1) - p", vec![]),
-        ("(return 1).0 -= p", vec![E0305]),
-        ("(return 1)[true]", vec![E0300]),
-        ("(return 1)[0] = 5", vec![]),
-        ("(return 1)(2)", vec![E0309]),
-        ("let &v = (return 1)", vec![]),
-        ("match (return 1) { &(1, v) => { } _ => { } }", vec![]),
+        ("(return 1) + 2", E0305),
+        ("2 + (return 1)", E0305),
+        ("p + (return 1)", E0305),
+        ("p - (return 1)", E0305),
+        ("2 << (return 1)", E0305),
+        ("p == (return 1)", E0305),
+        ("i += (return 1)", E0305),
+        ("-(return 1)", E0305),
+        ("!(return 1)", E0305),
+        ("&(return 1)", E0305),
+        ("*(return 1)", E0305),
+        ("*(return 1) = 2", E0305),
+        ("(return 1)[0]", E0305),
+        ("(return 1)[0] = 'a'", E0305),
+        ("&(return 1)[0..]", E0305),
+        ("(return 1).a", E0311),
+        ("(return 1).a(2)", E0311),
+        ("(return 1)(2)", E0309),
+        ("for x in (return 1) { }", E0323),
+        ("let &x = (return 1)", E0304),
     ] {
-        assert_eq!(codes(&format!("fn f(p: *i32) -> i32 {{ {source}; }}")), want, "{source}");
+        let source = format!("fn f(p: *i32) -> i32 {{ let mut i = 1; {source}; 0 }}");
+        assert_eq!(codes(&source), [want], "{source}");
     }
 }
 
@@ -428,6 +511,8 @@ fn a_break_keeps_its_value() {
         ("let p; p = loop { if c { break &a; } break &1; };", vec![E0316]),
         ("let &p = loop { break &1; };", vec![E0316]),
         ("let (p, q) = loop { break (&a, &1); };", vec![E0316]),
+        ("let (1, p, _) | (_, _, p) = (2, &a, &1);", vec![E0316]),
+        ("let (p, 1) | (p, _) = (&1, 2);", vec![E0316]),
         ("let p = loop { break &a; };", vec![]),
     ] {
         assert_eq!(codes(&format!("fn f(c: bool) {{ let a = 1; {source} }}")), want, "{source}");
@@ -546,7 +631,6 @@ fn diverging_code_fits_any_type() {
     let unknown = "let n = if c { return; } else { return; };";
     assert_eq!(type_of(&format!("fn f(p: *i32, c: bool) {{ {unknown} p[n]; }}"), "n"), "isize");
     assert_eq!(type_of(&format!("fn f(p: *i32, c: bool) {{ {unknown} p - n; }}"), "n"), "isize");
-    assert_eq!(codes("fn f() { *(return) = 1; }"), []);
     for source in [
         "fn f(a: bool) -> i32 { if a { return 1; } else { 2 } }",
         "fn f() -> i32 { while true { } return 1; }",
@@ -554,8 +638,6 @@ fn diverging_code_fits_any_type() {
         "fn g(a: i32) { } fn f() -> i32 { g(return 1); }",
         "fn f() -> i32 { let x: i32 = return 1; x }",
         "fn f() -> i32 { let x = return 1; }",
-        "fn f() -> i32 { 1 + return 2 }",
-        "fn f() -> i32 { (return 2) + 1 }",
         "fn f(a: bool) { while a { let x = if a { break } else { 1u8 }; x + 1; } }",
         "fn f(a: bool) -> bool { a && return true }",
     ] {

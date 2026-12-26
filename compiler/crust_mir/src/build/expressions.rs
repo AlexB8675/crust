@@ -300,7 +300,7 @@ impl Builder<'_> {
             passed.push(self.operand_before(arg, last_write.is_some_and(|last| last > index)));
         }
         if self.current.is_none() {
-            // One of the arguments never finishes, and may not even have a type with the method.
+            // One of the arguments never finishes.
             return;
         }
         let callee = match (&self.body.exprs[callee].kind, self.body_types.members.get(&callee)) {
@@ -335,10 +335,11 @@ impl Builder<'_> {
                 self.mark_read(id);
                 Operand::Copy(slot_of(*local).into())
             }
-            ExprKind::Const(_) | ExprKind::Static(_) => Operand::Copy(self.place(id)),
-            ExprKind::Deref(_) | ExprKind::Index { .. } | ExprKind::Field { .. } if ty != TypeId::NEVER => {
-                Operand::Copy(self.place(id))
-            }
+            ExprKind::Const(_)
+            | ExprKind::Static(_)
+            | ExprKind::Deref(_)
+            | ExprKind::Index { .. }
+            | ExprKind::Field { .. } => Operand::Copy(self.place(id)),
             ExprKind::Block { stmts, tail: Some(tail) } => {
                 for &stmt in stmts {
                     self.expr_into(None, stmt);

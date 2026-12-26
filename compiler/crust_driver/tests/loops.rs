@@ -206,16 +206,14 @@ impl Writer<'_> {
                 Type::I64 => format!("(seen({}) as i64)", self.value(Type::I32, depth - 1)),
                 Type::Bool if self.one_in(3) => {
                     let op = if self.is_wrong() { "<" } else { self.random.pick(&["==", "!="]) };
-                    format!(
-                        "({} {op} {})",
-                        self.operand(Type::Kind, depth - 1),
-                        self.operand(Type::Kind, depth - 1)
-                    )
+                    let [left, right] = self.operands(Type::Kind, depth - 1, true);
+                    format!("({left} {op} {right})")
                 }
                 Type::Bool => {
                     let of = [Type::I32, Type::U8, Type::I8, Type::I64][self.random.below(4)];
                     let op = self.random.pick(&["<", "==", ">=", "!="]);
-                    format!("({} {op} {})", self.operand(of, depth - 1), self.operand(of, depth - 1))
+                    let [left, right] = self.operands(of, depth - 1, true);
+                    format!("({left} {op} {right})")
                 }
                 Type::Unit => format!("mix({})", self.value(Type::I32, depth - 1)),
                 Type::Array | Type::Kind => self.literal(ty),
@@ -225,6 +223,23 @@ impl Writer<'_> {
             Some(name) if !self.one_in(3) => name,
             _ => self.literal(ty),
         }
+    }
+
+    /// The two sides of an operator. As a mistake, one of them never has a value. In a comparison, that is always the
+    /// left one, because on the right Rust accepts it for some types.
+    fn operands(&mut self, ty: Type, depth: usize, is_comparison: bool) -> [String; 2] {
+        let mut sides = [0; 2].map(|_| self.operand(ty, depth));
+        if self.is_wrong() {
+            let side = if is_comparison { 0 } else { self.random.below(2) };
+            sides[side] = format!("({})", self.leave(0));
+        }
+        sides
+    }
+
+    /// A literal of this type, or of another one as a mistake.
+    fn given(&mut self, ty: Type) -> String {
+        let ty = if self.is_wrong() { TYPES[self.random.below(TYPES.len())] } else { ty };
+        self.literal(ty)
     }
 
     /// Any expression with a value of this type, or one that never finishes.
@@ -247,12 +262,17 @@ impl Writer<'_> {
             2..=4 => self.loop_with_value(ty, depth),
             5 => self.block(depth - 1, Some(ty)),
             6 => {
-                let of = self.operand(Type::I32, depth - 1);
+                let of =
+                    if self.is_wrong() { self.given(Type::I32) } else { self.operand(Type::I32, depth - 1) };
                 let [first, second, rest] = [0; 3].map(|_| self.value(ty, depth - 1));
                 match self.random.below(3) {
                     0 => format!("match {of} {{ 0..=2 => {first}, 3 | 5 => {{ {second} }} _ => {rest} }}"),
                     1 => {
-                        let guard = self.value(Type::Bool, depth - 1);
+                        // For Rust, the arms below can be reached even if the guard never finishes.
+                        let guard = match self.has_late_values {
+                            true => self.operand(Type::Bool, 0),
+                            false => self.value(Type::Bool, depth - 1),
+                        };
                         format!("match {of} {{ 0..=2 => {first}, _ if ({guard}) => {second}, _ => {rest} }}")
                     }
                     _ => format!("if let 1..=6 = {of} {{ {first} }} else {{ {second} }}"),
@@ -262,7 +282,8 @@ impl Writer<'_> {
             8 if ty == Type::I32 => {
                 let op = self.random.pick(&["+", "-", "*", "&", "^"]);
                 // With the type, since Rust only has a lint against a number that doesn't fit where it is wrong.
-                format!("(({} {op} {}) & 1023i32)", self.operand(ty, depth - 1), self.operand(ty, depth - 1))
+                let [left, right] = self.operands(ty, depth - 1, false);
+                format!("(({left} {op} {right}) & 1023i32)")
             }
             8 if ty == Type::Bool => {
                 let op = self.random.pick(&["&&", "||"]);
@@ -485,13 +506,13 @@ impl Writer<'_> {
             }
             5 => {
                 // The array can't change in there, because Rust doesn't allow it.
-                let array = self.literal(Type::Array);
+                let array = self.given(Type::Array);
                 let part = self.random.pick(&["", "[1..]", "[..2]", "[2..2]", "[..]"]);
                 let fixed = format!("w{}", self.names);
                 (format!("let {fixed} = {array}; "), format!("{name} in &{fixed}{part}"), format!("*{name}"))
             }
             6 => {
-                let (array, fixed) = (self.literal(Type::Array), format!("w{}", self.names));
+                let (array, fixed) = (self.given(Type::Array), format!("w{}", self.names));
                 let prelude = format!("let mut {fixed} = {array}; ");
                 (
                     prelude,
@@ -503,8 +524,13 @@ impl Writer<'_> {
                 // The array changes while the loop goes through it.
                 let fixed = format!("w{}", self.names);
                 let prelude =
-                    format!("let mut {fixed} = {}; let p{fixed} = RAW {fixed}; ", self.literal(Type::Array));
-                self.variables.push(Variable { name: fixed.clone(), ty: Type::Array, can_change: true });
+                    format!("let mut {fixed} = {}; let p{fixed} = RAW {fixed}; ", self.given(Type::Array));
+                // Only through the pointer, because Rust may not allow both ways at once.
+                self.variables.push(Variable {
+                    name: format!("(*p{fixed})"),
+                    ty: Type::Array,
+                    can_change: true,
+                });
                 (prelude, format!("{name} in EACH(p{fixed})"), format!("*{name}"))
             }
             8 | 9 => {
@@ -526,7 +552,7 @@ impl Writer<'_> {
             }
             10 => {
                 let array = format!("w{}", self.names);
-                let prelude = format!("let mut {array} = {}; ", self.literal(Type::Array));
+                let prelude = format!("let mut {array} = {}; ", self.given(Type::Array));
                 self.variables.push(added);
                 self.variables.push(Variable { name: array.clone(), ty: Type::Array, can_change: true });
                 let change =
@@ -537,18 +563,18 @@ impl Writer<'_> {
                 // Only a pointer or another function changes the array.
                 let array = format!("w{}", self.names);
                 let prelude =
-                    format!("let mut {array} = {}; let p{array} = RAW {array}; ", self.literal(Type::Array));
+                    format!("let mut {array} = {}; let p{array} = RAW {array}; ", self.given(Type::Array));
                 self.variables.push(added);
                 let change = match self.one_in(2) {
                     true => format!("(*p{array})[(seen({name}) & 3) as usize] = 55;"),
                     false => format!("change(p{array}, {name} + 1);"),
                 };
-                (prelude, format!("{is_mut}{name} in {array}"), format!("{{ {change} {name} }}"))
+                (prelude, format!("{is_mut}{name} in (*p{array})"), format!("{{ {change} {name} }}"))
             }
             12 => {
                 // The loop still goes through the first slice.
                 let slice = format!("s{}", self.names);
-                let [first, second] = [0; 2].map(|_| self.literal(Type::Array));
+                let [first, second] = [0; 2].map(|_| self.given(Type::Array));
                 let [part, other] = [0; 2].map(|_| self.random.pick(&["[1..]", "[..2]", "[2..2]", "[..]"]));
                 let prelude = format!(
                     "let f{slice} = {first}; let g{slice} = {second}; let mut {slice}: VIEW [i32] = &f{slice}{part}; "

@@ -40,7 +40,10 @@ the program is compiled: constants, the first values of global variables, and th
 - An expression of the type `Never` never finishes. One with another type can be like that too: `{ return; 6 }` is an
   integer, and only `diverges` says that nothing after it runs.
 - `Error` never appears without an error having been reported. In debug builds of the compiler, `verify` checks this
-  after every program without errors, and that only functions are called.
+  after every program without errors: in the types of all fields, constants, global variables, signatures and bodies,
+  and in the parts of these types. It also checks that only functions are called.
+- Only an expression can have the type `Never`. It is never the type of a variable or a part of another type, because
+  something like `[return]` or `let x = return;` gets a type variable there, which becomes `()`. `verify` checks this too.
 - Without errors, the arms of every `match` cover all values, and the pattern of every `let` and `for` fits all of them.
 - No type contains itself, and no type in the result contains a variable.
 - No type is nested more than 2,000 levels deep, so later stages can walk through types recursively.
@@ -73,10 +76,11 @@ checked now has a part that never finishes. It starts as false for every express
 change its type: after `return;` too, `if c { } else { 5 }` is an error. What it decides is whether a block without a
 value at the end may stand where one is needed, as in `{ return 1; }`.
 
-**A value that never arrives** fits every type. So an operation with one is an error only if it is wrong for every type:
-`(return 1) + 2` is fine, but nothing can be added to a `bool`, and only names of functions can be called. (Rust has a
-type of its own for such a value, and rejects nearly all operations on it.) The names after a `.` aren't looked up,
-because they mean something only with a type.
+**A value that never arrives** fits every place that says which type it needs: `let x: i32 = return 1;`, an argument, a
+field, the last value of a block, the end of a range. But it can't be worked with: operators, `&`, `[]`, `.`, calls and
+`for` need a value, so there it is an error (E0305, E0309, E0311 or E0323). So no operation has to know what comes out
+of a value without a type. Rust has nearly the same rule. It also accepts `!return` and `&return`, and `n == return` if
+the type on the left can be compared with only one type.
 
 **Overlays.** The ids of an overlay start where the shared ones end. When a function is finished, `absorb` adds
 its new types to the shared ones, in the order of the functions, and translates the ids. So the result is the

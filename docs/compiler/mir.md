@@ -64,7 +64,8 @@ them.
 - **Conditions** with `&&`, `||` and `!` become jumps, without storing a `bool`.
 - **Code that can't be reached** isn't built: after `return`, `break` and `continue`, and after
   `loop { … }` or `while true { … }` without a `break`. If a condition is a constant, only the branch that runs is built,
-  so `let x: i32; if true { x = 1; }` gives `x` a value. Rust looks at both branches there.
+  so `let x: i32; if true { x = 1; }` gives `x` a value. Rust looks at both branches there, and
+  also at the arms below an `if` in a `match` that never finishes, as in `_ if return => …`.
 - **Loops** remember where their next round starts, where they end, and where their value goes. `break 5` writes the
   value there and jumps to the end, so no loop needs a variable for its result.
 - **`for i in a..b`** has a counter of its own, so `i` can change without changing the next round. Both ends are read

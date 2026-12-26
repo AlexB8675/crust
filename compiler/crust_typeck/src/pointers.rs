@@ -86,7 +86,7 @@ impl Checker<'_> {
     /// Reports a place that is assigned to but can't change. Whole variables of the function are left to a later
     /// stage, which knows whether this is their first value.
     pub fn check_can_change(&mut self, place: ExprId) {
-        if matches!(self.type_of(place), TypeId::ERROR | TypeId::NEVER) {
+        if self.type_of(place) == TypeId::ERROR {
             return;
         }
         let is_local = matches!(self.body.exprs[place].kind, ExprKind::Local(_));
@@ -106,8 +106,13 @@ impl Checker<'_> {
         let to = self.addressed(place, expected);
         // With the known type instead of a variable, its depth is known too.
         let to = self.infer.shallow(to);
-        if to == TypeId::NEVER || to == TypeId::ERROR {
-            return to;
+        match to {
+            TypeId::ERROR => return to,
+            TypeId::NEVER => {
+                self.never_has_a_value("&", place);
+                return TypeId::ERROR;
+            }
+            _ => {}
         }
         let access = self.access(place);
         let mutable = self.is_mutable(access);
@@ -127,6 +132,9 @@ impl Checker<'_> {
     /// Reports the address of a temporary value where it would be kept after its statement. `id` is a value that
     /// a `let`, an assignment or a `return` keeps, or a part of it.
     pub fn check_kept_addresses(&mut self, id: ExprId) {
+        if !self.kept_values.insert(id) {
+            return;
+        }
         match self.body.exprs[id].kind {
             ExprKind::AddressOf(place) => self.check_kept_address(id, place),
             ExprKind::Slice { base, .. } => self.check_kept_values(id, base),
@@ -166,7 +174,7 @@ impl Checker<'_> {
 
     /// Checks an expression that gives the address of `place`.
     fn check_kept_address(&mut self, id: ExprId, place: ExprId) {
-        if matches!(self.type_of(id), TypeId::ERROR | TypeId::NEVER) {
+        if self.type_of(id) == TypeId::ERROR {
             return;
         }
         match self.access(place) {
@@ -210,7 +218,7 @@ impl Checker<'_> {
         let ty = self.expr(pointer, None);
         match self.infer.look(ty) {
             Look::Known(Type::Pointer { to, .. }) => to,
-            Look::Known(Type::Error | Type::Never) => ty,
+            Look::Known(Type::Error) => ty,
             Look::Open(Kind::Any | Kind::Diverging) => {
                 self.not_known_yet(pointer, "used as a pointer here", "*i32");
                 self.infer.unify(ty, TypeId::ERROR);
@@ -235,12 +243,12 @@ impl Checker<'_> {
         let same = Some(Expected { ty: first, because: Because::SameAs(left) });
         match op {
             BinaryOp::Add => {
-                let count = self.expr(right, None);
+                let Some(count) = self.right_operand(op, right, None) else { return TypeId::ERROR };
                 self.count(right, count);
                 first
             }
             BinaryOp::Sub => {
-                let second = self.expr(right, None);
+                let Some(second) = self.right_operand(op, right, None) else { return TypeId::ERROR };
                 if is_assignment || self.pointer(second).is_none() {
                     self.count(right, second);
                     return first;
@@ -251,8 +259,7 @@ impl Checker<'_> {
                 }
             }
             op if op.is_comparison() => {
-                self.expr(right, same);
-                TypeId::BOOL
+                self.right_operand(op, right, same).map_or(TypeId::ERROR, |_| TypeId::BOOL)
             }
             op => {
                 self.wrong_operand(op.symbol(), Needs::of(op), first, left);

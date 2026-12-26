@@ -64,10 +64,10 @@ ones ran without a change.
   and `let x: bool = { let y = loop { continue; break 6u8; }; y };` were accepted, because what came before an expression
   changed its type. The repair after Gemini's attack was a special case of this rule for loops, and is gone. *If wrong:*
   one line in `expr`.
-- Two differences to Rust stay. If a condition is a constant, only the branch that runs counts for whether a variable has
-  a value. And a variable whose value never arrives is a `()`, where Rust has the type `!`. Why: the first accepts more
-  programs that are right, and the second only matters in code that nothing reaches. *If wrong:* the generator avoids
-  both, so they can change on their own.
+- Three differences to Rust stay. If a condition is a constant, only the branch that runs counts for whether a variable
+  has a value. In a `match`, the arms below an `if` that never finishes don't count either. And a variable whose value
+  never arrives is a `()`, where Rust has the type `!`. Why: the first two accept more programs that are right, and the
+  third only matters in code that nothing reaches. *If wrong:* the generator avoids them, so they can change on their own.
 - `break || c` is `(break) || c`. Rust reads a closure there, and so will Crust once it has closures. Nobody writes this
   except a generator. *If wrong:* an error for it now.
 - The scanner's signs stay characters, although the plan wanted an enum for them. Why: `takes(')')` can't get clearer,
@@ -83,15 +83,20 @@ ones ran without a change.
 
 ## After Gemini's review of the branch
 
-- A value that never arrives fits every type, so an operation with one is an error only if it is wrong for every type:
-  `(return 1) + false` and `(return 1)(2)` are errors, `(return 1) + 2` isn't. Why: the first two were accepted or
-  crashed the compiler, already before this branch, and one rule covers them all. Rust rejects nearly all of these, with
-  a type of its own. A test tries 102 operations with values of all kinds of types. *If wrong:* `operands_after_never`
-  can reject everything.
-- The names after a `.` aren't looked up if the value never arrives. Why: a name means nothing without a type. *If
-  wrong:* they could be an error, as in Rust.
+- A value that never arrives, as in `(return 1) + 2`, fits every place that says which type it needs, but no operator,
+  `&`, `[]`, `.`, call or `for` works on it. Why: before, `(return 1)(2)` crashed the compiler and `(return 1) + false`
+  was accepted, both already without this branch. My first rule was that such an operation is an error only if it is
+  wrong for every type. Gemini broke it in both directions, because it needs sets of types: what is on the left of
+  `… + 1usize` can still be a pointer. The new rule needs none, and is Rust's, except that Rust also accepts `!return`,
+  `&return`, and `n == return` if the type on the left can be compared with only one type. *If wrong:* `right_operand`,
+  `accept` and `address_of` can let these through.
 - The compiler checks its own result after type checking, in debug builds, as it already did for the HIR and the MIR.
   Why: the crash happened because an unknown type without an error got through. *If wrong:* one line in `pipeline.rs`.
+- For addresses that a pattern keeps (E0316), all alternatives of an `a | b` count, and each address is reported once.
+  Why: they have the same variables, but not at the same places, so in `let (1, x, _) | (_, _, x) = (2, &a, &1)` only
+  the second one is wrong. *If wrong:* one line in `check_kept_parts`.
+- The random tests only change an array through its pointer while a loop goes through it. Why: the Rust side did both
+  at once, which Rust doesn't promise to allow, so it was no judge there. *If wrong:* two lines of the generator.
 - E0316 still looks only at the expression itself, so `for x in &[1, 2] { p = x; }` isn't found. Why: following
   pointers through variables needs what the ownership pass will know (milestone 4). It is documented instead. *If
   wrong:* a wrong program gets no error, like every other pointer to memory that is gone.

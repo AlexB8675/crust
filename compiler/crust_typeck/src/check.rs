@@ -298,7 +298,7 @@ impl Needs {
 
     pub fn accept(self, ty: Type, program: &Program) -> bool {
         match (self, ty) {
-            (_, Type::Error | Type::Never) => true,
+            (_, Type::Error) => true,
             (Needs::Equality | Needs::IntegerOrBool, Type::Bool) => true,
             (Needs::Equality, Type::Str) | (Needs::Equality | Needs::Order, Type::Char) => true,
             (Needs::Equality, Type::Adt(adt)) => program.adts[adt].is_plain_enum(),
@@ -380,6 +380,8 @@ pub(crate) struct Checker<'a> {
     pub loops: Vec<LoopType>,
     /// The private members that have been reported. Each is reported once in a function.
     pub private_members: FxHashSet<(AdtId, Member)>,
+    /// The values in which addresses that are gone have been looked for. Several patterns of a `let` can keep the same.
+    pub kept_values: FxHashSet<ExprId>,
 }
 
 impl<'a> Checker<'a> {
@@ -417,6 +419,7 @@ impl<'a> Checker<'a> {
             diverges: false,
             loops: Vec::new(),
             private_members: FxHashSet::default(),
+            kept_values: FxHashSet::default(),
         }
     }
 
@@ -786,7 +789,7 @@ impl<'a> Checker<'a> {
             }
             _ => Because::Place(place),
         };
-        let expected = (ty != TypeId::NEVER).then_some(Expected { ty, because });
+        let expected = Some(Expected { ty, because });
         match self.infer.look(ty) {
             // The whole value decides the type, as in a `let`, and not the first branch of an `if`.
             Look::Open(Kind::Any) => {
@@ -819,9 +822,6 @@ impl<'a> Checker<'a> {
         if self.pointer(first).is_some() {
             return self.pointer_operator(op, first, left, right, is_assignment);
         }
-        if first == TypeId::NEVER {
-            return self.operands_after_never(op, right, is_assignment);
-        }
         let fits = self.operand(op.symbol(), Needs::of(op), first, left);
         if op.is_shift() {
             // The amount can have any integer type.
@@ -833,40 +833,50 @@ impl<'a> Checker<'a> {
             self.expr(right, None);
             return TypeId::ERROR;
         }
-        match self.expr(right, Some(Expected { ty: first, because: Because::SameAs(left) })) {
-            TypeId::ERROR => TypeId::ERROR,
-            _ => first,
+        match self.right_operand(op, right, Some(Expected { ty: first, because: Because::SameAs(left) })) {
+            // The right side can say what the left one is. If that is wrong, it is reported at the end.
+            Some(_) if self.can_fit(Needs::of(op), first) => first,
+            _ => TypeId::ERROR,
         }
     }
 
-    /// The same if the left side never arrives. It fits every type, so the right side must be wrong for all of them to
-    /// be an error.
-    fn operands_after_never(&mut self, op: BinaryOp, right: ExprId, is_assignment: bool) -> TypeId {
-        let second = self.expr(right, None);
-        if op == BinaryOp::Sub && !is_assignment && self.pointer(second).is_some() {
-            // The distance between two pointers.
-            return TypeId::ISIZE;
-        }
-        match self.operand(op.symbol(), Needs::of(op), second, right) {
-            true if op.is_shift() => TypeId::NEVER,
-            true => second,
-            false => TypeId::ERROR,
+    /// Checks the right side of an operator, and returns its type, or `None` after an error.
+    pub fn right_operand(
+        &mut self,
+        op: BinaryOp,
+        right: ExprId,
+        expected: Option<Expected>,
+    ) -> Option<TypeId> {
+        match self.expr(right, expected) {
+            TypeId::ERROR => None,
+            // It would fit every type that is expected.
+            TypeId::NEVER => {
+                self.never_has_a_value(op.symbol(), right);
+                None
+            }
+            ty => Some(ty),
         }
     }
 
-    /// Checks that an operator works on a type, now or once the type is known.
+    /// Checks that an operator works on a type, now or once the type is known. If it certainly doesn't, this returns
+    /// `false`, and there is no result.
     pub fn operand(&mut self, op: &'static str, needs: Needs, ty: TypeId, operand: ExprId) -> bool {
+        let can_fit = self.can_fit(needs, ty);
+        if let Look::Open(..) = self.infer.look(ty) {
+            self.later.push(Later::Operator { op, needs, ty, operand });
+        } else if !can_fit {
+            let ty = self.infer.shallow(ty);
+            self.wrong_operand(op, needs, ty, operand);
+        }
+        can_fit
+    }
+
+    /// Whether an operator works on a type, as far as that is known.
+    fn can_fit(&mut self, needs: Needs, ty: TypeId) -> bool {
         match self.infer.look(ty) {
-            Look::Known(known) if needs.accept(known, self.program) => true,
-            Look::Known(_) => {
-                let ty = self.infer.shallow(ty);
-                self.wrong_operand(op, needs, ty, operand);
-                false
-            }
-            Look::Open(..) => {
-                self.later.push(Later::Operator { op, needs, ty, operand });
-                true
-            }
+            Look::Known(known) => needs.accept(known, self.program),
+            Look::Open(Kind::Float) => needs.accept(Type::Float(FloatType::F64), self.program),
+            Look::Open(_) => true,
         }
     }
 

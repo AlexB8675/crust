@@ -194,8 +194,10 @@ impl<'a> Checker<'a> {
             {
                 self.check_kept_parts(pattern, *left);
             }
-            // Each of them has the same variables.
-            (hir::PatternKind::Or(alternatives), _) => self.check_kept_parts(&alternatives[0], value),
+            // Any of them can be the one that fits.
+            (hir::PatternKind::Or(alternatives), _) => {
+                alternatives.iter().for_each(|inner| self.check_kept_parts(inner, value));
+            }
             // The variables get copies of what is behind the address.
             (hir::PatternKind::Pointer(inner), ExprKind::AddressOf(place)) => {
                 self.check_kept_parts(inner, *place);
@@ -391,14 +393,7 @@ impl<'a> Checker<'a> {
                 return self.pattern(inner, Matched { ty: to, ..matched });
             }
             Look::Known(Type::Error) => {}
-            Look::Open(Kind::Diverging) => {
-                // The value never arrives, so it can just as well be a pointer.
-                let to = self.infer.fresh(Kind::Diverging);
-                let pointer = self.infer.types.intern(Type::Pointer { to, mutable: false });
-                self.infer.unify(matched.ty, pointer);
-                return self.pattern(inner, Matched { ty: to, ..matched });
-            }
-            Look::Open(Kind::Any) => self.unknown_pointer(span),
+            Look::Open(Kind::Any | Kind::Diverging) => self.unknown_pointer(span),
             _ => self.not_a_pointer(span, matched),
         }
         self.unknown_pattern(inner, matched);

@@ -96,7 +96,7 @@ From tightest to loosest. Operators in one row group from left to right, except 
 | `==` `!=` `<` `<=` `>` `>=` | can't be chained |
 | `&&` | |
 | `\|\|` | |
-| `..` `..=` | can't be chained; both stand in a `for`, and `..` also in `&a[1..3]` |
+| `..` `..=` | can't be chained; both stand in a `for`, and `..` also in `&a[1..3]`. For `..=` in patterns, see below. |
 | `=` `+=` `-=` … | group from right to left |
 
 ### Loops

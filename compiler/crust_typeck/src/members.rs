@@ -294,7 +294,7 @@ impl Checker<'_> {
                 self.follows_pointer_in_constant(base);
                 Err(TypeId::ERROR)
             }
-            Look::Known(Type::Error | Type::Never) => Err(owner.ty),
+            Look::Known(Type::Error) => Err(owner.ty),
             Look::Open(Kind::Any | Kind::Diverging) => {
                 self.not_known_yet(base, "its type is needed here", "Point");
                 self.infer.unify(owner.ty, TypeId::ERROR);

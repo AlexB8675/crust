@@ -15,7 +15,7 @@ enum Indexed {
     /// A pointer to one of these values, or to several. Nobody knows how many.
     Pointer(TypeId),
     Text,
-    /// Something has been reported, or never finishes. This is the type of the whole expression.
+    /// Something has been reported. This is the type of the whole expression.
     Unknown(TypeId),
 }
 
@@ -138,11 +138,7 @@ impl Checker<'_> {
                 TypeId::ERROR
             }
             Indexed::Unknown(ty) => {
-                let count = self.expr(index, None);
-                if ty == TypeId::NEVER {
-                    // It could be a pointer or an array.
-                    self.count(index, count);
-                }
+                self.expr(index, None);
                 ty
             }
         }
@@ -175,7 +171,7 @@ impl Checker<'_> {
         let (known, open) = match self.infer.look(ty) {
             Look::Known(Type::Array { of, .. } | Type::Slice { of, .. }) => return Indexed::Values(of),
             Look::Known(Type::Str) => return Indexed::Text,
-            Look::Known(Type::Error | Type::Never) => return Indexed::Unknown(ty),
+            Look::Known(Type::Error) => return Indexed::Unknown(ty),
             Look::Known(Type::Pointer { to, .. }) => match self.infer.look(to) {
                 Look::Known(Type::Array { of, .. }) => return Indexed::Values(of),
                 // Whether it is an array decides what the index means.

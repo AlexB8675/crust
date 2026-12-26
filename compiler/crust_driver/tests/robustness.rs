@@ -238,33 +238,35 @@ fn random_programs_compile() {
 const VARIABLES: [&str; 16] =
     ["i", "u", "z", "w", "b", "d", "c", "t", "p", "q", "s", "a", "o", "e", "m", "y"];
 
-/// Everything that can be done with a value `H`. `X` is another one.
+/// What can be done with a value `H` where its type decides what happens. `X` is another value.
 #[rustfmt::skip]
-const USES: &[&str] = &[
-    "H + X", "H - X", "H * X", "H % X", "H & X", "H << X", "H == X", "H < X", "H && X", "X + H", "X - H",
-    "X * H", "X | H", "X >> H", "X != H", "X >= H", "X || H", "X = H", "X += H", "X -= H", "X /= H", "X ^= H",
-    "X <<= H", "*H = X", "*H += X", "H[0] = X", "H[X] = 1", "H.0 -= X", "H[X]", "X[H]", "&H[X..]", "&H[..X]",
-    "&H[X..=1]", "&X[H..]", "&X[1..H]", "H(X)", "H()", "X(H)", "take(H)", "take(H, X)", "H.0", "H.a", "H.len()",
-    "o.get(H)", "*H", "-H", "!H", "&H", "H as i32", "H as u8", "H as f32", "H as char", "H as bool", "H as *u8",
-    "H as usize", "H as S", "H as E", "H as str", "if H { }", "if b { H } else { X }", "if b { X } else { H }",
-    "while H { break; }", "for v in H { }", "for v in H..X { }", "for v in X..=H { }", "for &v in H { }",
-    "for (v, _) in H { }", "for mut v in H { v = X; }", "loop { break H; }",
-    "loop { if b { break X; } break H; }", "while b { break H; }", "match H { v => v }",
-    "match H { 1 => { } _ => { } }", "match H { true => { } false => { } }",
-    "match H { E::A => { } E::B => { } }", "match H { &v => { } }", "match H { V::N(v) => { } V::O => { } }",
-    "match X { _ if H => { } _ => { } }", "if let (1, v) = H { }", "if let \"a\" = H { }",
-    "while let V::N(v) = H { }", "let v = H", "let v: i32 = H", "let v: *const [i32] = H", "let S { a } = H",
-    "let (v, _) = H", "let &v = H", "S { a: H }", "S { a: 1, nope: H }", "[H; 2]", "[1; H]", "[H, X]", "[X, H]",
-    "(H, X)", "{ H }", "{ H; }", "return H",
+const OPERATIONS: &[&str] = &[
+    "H + X", "H - X", "H * X", "H % X", "H & X", "H << X", "H == X", "H < X", "X + H", "X - H", "X * H",
+    "X | H", "X >> H", "X != H", "X >= H", "X += H", "X -= H", "X /= H", "X ^= H", "X <<= H", "*H = X",
+    "*H += X", "H[0] = X", "H[X] = 1", "H.0 -= X", "H[X]", "&H[X..]", "&H[..X]", "&H[X..=1]", "H(X)", "H()",
+    "H.0", "H.a", "H.len()", "*H", "-H", "!H", "&H", "for v in H { }", "for &v in H { }", "for (v, _) in H { }",
+    "for mut v in H { v = X; }", "let &v = H", "match H { &v => { } }",
+    "H.a = X", "H.nope", "H.nope()", "H.len(X)", "H.get(X)",
 ];
 
-/// What a name after a `.` means depends on the type, so these are never an error with a value that never arrives.
-const NAMES: &[&str] = &["H.a = X", "H.nope", "H.nope()", "H.len(X)", "H.get(X)"];
+/// Places for a value `H` that say which type it needs, or don't care.
+#[rustfmt::skip]
+const PLACES: &[&str] = &[
+    "H && X", "X || H", "X = H", "X[H]", "&X[H..]", "&X[1..H]", "X(H)", "take(H)", "take(H, X)", "o.get(H)",
+    "H as i32", "H as u8", "H as f32", "H as char", "H as bool", "H as *u8", "H as usize", "H as S", "H as E",
+    "H as str", "if H { }", "if b { H } else { X }", "if b { X } else { H }", "while H { break; }",
+    "for v in H..X { }", "for v in X..=H { }", "loop { break H; }", "loop { if b { break X; } break H; }",
+    "while b { break H; }", "match H { v => v }", "match H { 1 => { } _ => { } }",
+    "match H { true => { } false => { } }", "match H { E::A => { } E::B => { } }",
+    "match H { V::N(v) => { } V::O => { } }", "match X { _ if H => { } _ => { } }", "if let (1, v) = H { }",
+    "if let \"a\" = H { }", "while let V::N(v) = H { }", "let v = H", "let v: i32 = H",
+    "let v: *const [i32] = H", "let S { a } = H", "let (v, _) = H", "S { a: H }",
+    "S { a: 1, nope: H }", "[H; 2]", "[1; H]", "[H, X]", "[X, H]", "(H, X)", "{ H }", "{ H; }", "return H",
+];
 
-/// A value that never arrives fits every type. So an operation with one must be an error exactly if it is one with
-/// every type.
+/// A value that never arrives fits into every place where a value of some type does, but no operation works on it.
 #[test]
-fn values_that_never_arrive_fit_every_type() {
+fn values_that_never_arrive_fit_every_place() {
     let is_correct = |usage: &str, value: &str, other: &str| {
         // `X` first, because it isn't in any of the values.
         let line = usage.replace('X', other).replace('H', value);
@@ -277,8 +279,6 @@ fn values_that_never_arrive_fit_every_type() {
                 let mut d = 1.5; let mut c = 'a'; let mut t = t; let mut p: *i32 = &i; let mut q = q;
                 let mut s = s; let mut a = [1, 2]; let mut o = S {{ a: 1 }}; let mut e = E::A;
                 let mut m = V::N(1); let mut y = (1, b);
-                let mut two = ({other}, {other}); let mut list = [{other}, {other}]; let mut pointer = &{other};
-                let pairs = [y, y];
                 {line};
                 0
             }}
@@ -287,17 +287,15 @@ fn values_that_never_arrive_fit_every_type() {
         catch_unwind(AssertUnwindSafe(|| compile(&source, Profile::Debug)))
             .unwrap_or_else(|_| panic!("`{line}` crashed the compiler"))
     };
-    let cases: Vec<_> = USES
-        .iter()
-        .chain(NAMES)
-        .flat_map(|usage| VARIABLES.iter().map(move |other| (usage, other)))
-        .filter(|(usage, other)| usage.contains('X') || **other == VARIABLES[0])
+    let uses = OPERATIONS.iter().map(|usage| (usage, true)).chain(PLACES.iter().map(|usage| (usage, false)));
+    let cases: Vec<_> = uses
+        .flat_map(|(usage, is_operation)| VARIABLES.iter().map(move |other| (usage, is_operation, other)))
+        .filter(|(usage, _, other)| usage.contains('X') || **other == VARIABLES[0])
         .collect();
     let wrong = Mutex::new(Vec::new());
     count_many(cases.len() as u64, |number| {
-        let (usage, other) = cases[number as usize];
-        let mut values = VARIABLES.iter().chain(&["two", "list", "pointer", "pairs"]);
-        let fits = NAMES.contains(usage) || values.any(|value| is_correct(usage, value, other));
+        let (usage, is_operation, other) = cases[number as usize];
+        let fits = !is_operation && VARIABLES.iter().any(|value| is_correct(usage, value, other));
         for never in ["(return 1)", "(loop { })"] {
             if is_correct(usage, never, other) != fits {
                 let line = usage.replace('X', other).replace('H', never);

@@ -73,7 +73,7 @@ impl<'a> Checker<'a> {
     fn one_of(&mut self, values: ExprId, all: TypeId) -> TypeId {
         let (open, pointer) = match self.infer.look(all) {
             Look::Known(Type::Array { of, .. }) => return of,
-            Look::Known(Type::Error | Type::Never) => return all,
+            Look::Known(Type::Error) => return all,
             Look::Known(Type::Slice { of, mutable }) => (None, Some((of, mutable))),
             Look::Known(Type::Pointer { to, mutable }) => match self.infer.look(to) {
                 Look::Known(Type::Array { of, .. }) => (None, Some((of, mutable))),
@@ -95,11 +95,11 @@ impl<'a> Checker<'a> {
         TypeId::ERROR
     }
 
-    /// Checks the ends of a range, and returns the type that both have.
+    /// Checks the ends of a range, and returns the type that both have. If one never arrives, the other decides.
     fn range(&mut self, from: ExprId, to: ExprId, inclusive: bool) -> TypeId {
         let op = if inclusive { "..=" } else { ".." };
         let first = self.expr(from, None);
-        let fits = self.operand(op, Needs::Integer, first, from);
+        let fits = first == TypeId::NEVER || self.operand(op, Needs::Integer, first, from);
         if fits && first != TypeId::NEVER {
             return match self.expr(to, Some(Expected { ty: first, because: Because::SameAs(from) })) {
                 TypeId::ERROR => TypeId::ERROR,
@@ -107,7 +107,7 @@ impl<'a> Checker<'a> {
             };
         }
         let second = self.expr(to, None);
-        let both_fit = fits && self.operand(op, Needs::Integer, second, to);
+        let both_fit = fits && (second == TypeId::NEVER || self.operand(op, Needs::Integer, second, to));
         if both_fit { second } else { TypeId::ERROR }
     }
 
