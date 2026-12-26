@@ -1,0 +1,285 @@
+// stdout: 10111 1025 1018 378 2831 9269 10201 706 3168
+// LLVM should see that the slow parts here never run, before it decides what to inline. The functions mix such
+// arguments with everything that decides about inlining and merging.
+
+extern "C" {
+    fn _rotl(n: u32, by: i32) -> u32;
+    fn putchar(c: i32) -> i32;
+}
+
+fn unknown(n: i32) -> i32 { _rotl(n as u32, 0) as i32 }
+
+fn print(n: i32) {
+    if n >= 10 { print(n / 10); }
+    putchar('0' as i32 + n % 10);
+}
+
+struct Big { v: [i32; 8] }
+struct State { best: i32, near: i32, slow: bool }
+
+fn heavy_step(x: i32) -> i32 {
+    let mut r = unknown(x);
+    r = (r * 3 + 7) & 1023;
+    r = (r * 5 + 11) & 1023;
+    r
+}
+
+fn scan_branch(items: *[i32], best: *i32, near: *i32, slow: bool) {
+    if slow {
+        *best = heavy_step(*best);
+        *best = heavy_step(*best);
+        *best = heavy_step(*best);
+        *best = heavy_step(*best);
+        *best = heavy_step(*best);
+        *best = heavy_step(*best);
+        *near = *best;
+    }
+    let mut i = 0;
+    while i < items.len() {
+        let x = items[i];
+        if x > *best { *best = x; *near = x; }
+        if x == 2 { *near += 1; }
+        i += 1;
+    }
+}
+
+// The constant is in a variable of the caller. `b1` and `n1` are nearly always equal.
+fn direct_local_const_and_near_copy(items: *[i32]) -> i32 {
+    let slow = false;
+    let (mut b1, mut n1) = (unknown(2), unknown(2));
+    let (mut b2, mut n2) = (unknown(10), unknown(10));
+    scan_branch(items, &b1, &n1, slow);
+    scan_branch(items, &b2, &n2, slow);
+    b1 * 1000 + n1 * 100 + b2 * 10 + n2
+}
+
+fn is_fast() -> bool { true }
+
+// The constants come from another function, and from a part that never runs.
+fn helper_computed_const_and_dead_branch(items: *[i32]) -> i32 {
+    let slow1 = !is_fast();
+    let flag = false;
+    let mut slow2 = false;
+    if flag { slow2 = true; }
+    let (mut b1, mut n1) = (unknown(3), unknown(3));
+    let (mut b2, mut n2) = (unknown(12), unknown(12));
+    scan_branch(items, &b1, &n1, slow1);
+    scan_branch(items, &b2, &n2, slow2);
+    b1 * 100 + n1 * 10 + b2 + n2
+}
+
+// The constant is in a struct, beside fields whose addresses are passed. `lp` never leaves the function.
+fn struct_sibling_pointer_and_local_ptr(items: *[i32]) -> i32 {
+    let mut s = State { best: unknown(1), near: unknown(1), slow: false };
+    let mut local_val = unknown(1);
+    let lp = &local_val;
+    *lp += 2;
+    let mut plain_val = local_val;
+    scan_branch(items, &s.best, &s.near, s.slow);
+    let mut i = 0;
+    while i < items.len() {
+        let x = items[i];
+        if x > *lp { *lp = x; plain_val = x; }
+        i += 1;
+    }
+    s.best * 100 + s.near * 10 + local_val + plain_val
+}
+
+fn ping(p: *i32, n: i32, slow: bool) -> i32 {
+    if n == 0 { return *p; }
+    if slow {
+        *p = heavy_step(*p);
+        *p = heavy_step(*p);
+        *p = heavy_step(*p);
+        *p = heavy_step(*p);
+    }
+    let step = n * 2;
+    *p += step;
+    pong(p, n - 1) + 1
+}
+
+fn pong(p: *i32, n: i32) -> i32 {
+    if n == 0 { return *p; }
+    let slow = false;
+    *p += 3;
+    ping(p, n - 1, slow) + 2
+}
+
+// Two functions call each other, and one gets a constant.
+fn mutual_recursion_const_branch(items: *[i32]) -> i32 {
+    let mut acc = items[0];
+    let slow = false;
+    let r = ping(&acc, unknown(5), slow);
+    r * 10 + acc
+}
+
+fn inner_restrict(restrict items: *[i32], restrict acc: *i32, restrict alt: *i32, slow: bool) {
+    if slow {
+        *acc = heavy_step(*acc);
+        *acc = heavy_step(*acc);
+        *acc = heavy_step(*acc);
+        *acc = heavy_step(*acc);
+        *acc = heavy_step(*acc);
+        *acc = heavy_step(*acc);
+    }
+    let mut i = 0;
+    while i < items.len() {
+        let x = items[i];
+        *acc += x;
+        *alt += x;
+        if x == 7 { *alt += 3; }
+        i += 1;
+    }
+}
+
+fn outer_restrict(restrict items: *[i32], restrict acc: *i32, restrict alt: *i32) {
+    let slow = false;
+    inner_restrict(items, acc, alt, slow);
+}
+
+// The outer function promises the same as the inner one, but `main` promises nothing.
+fn restrict_wrapper_with_const_branch(items: *[i32]) -> i32 {
+    let (mut acc, mut alt) = (unknown(2), unknown(2));
+    outer_restrict(items, &acc, &alt);
+    acc * 100 + alt
+}
+
+fn make_big_branch(items: *[i32], best: *i32, slow: bool) -> Big {
+    if slow {
+        *best = heavy_step(*best);
+        *best = heavy_step(*best);
+        *best = heavy_step(*best);
+        *best = heavy_step(*best);
+        *best = heavy_step(*best);
+        *best = heavy_step(*best);
+    }
+    let mut sum = 0;
+    let mut i = 0;
+    while i < items.len() {
+        let x = items[i];
+        sum += x;
+        if x > *best { *best = x; }
+        i += 1;
+    }
+    Big { v: [*best, sum, items[0], items[5], 0, 0, 0, 0] }
+}
+
+// The function has a large result.
+fn sret_const_branch_and_ptr(items: *[i32]) -> i32 {
+    let slow = false;
+    let mut best = unknown(3);
+    let b = make_big_branch(items, &best, slow);
+    b.v[0] * 1000 + b.v[1] * 10 + best
+}
+
+fn restrict_big_branch(
+    restrict items: *[i32],
+    restrict best: *i32,
+    restrict near: *i32,
+    slow: bool,
+) -> Big {
+    if slow {
+        *best = heavy_step(*best);
+        *best = heavy_step(*best);
+        *best = heavy_step(*best);
+        *best = heavy_step(*best);
+    }
+    let mut i = 0;
+    while i < items.len() {
+        let x = items[i];
+        if x > *best { *best = x; *near = x; }
+        if x == 2 { *near += 2; }
+        i += 1;
+    }
+    Big { v: [*best, *near, items[2], items[4], 0, 0, 0, 0] }
+}
+
+// The function has a large result and `restrict`.
+fn restrict_sret_const_branch(items: *[i32]) -> i32 {
+    let slow = false;
+    let (mut best, mut near) = (unknown(2), unknown(2));
+    let out = restrict_big_branch(items, &best, &near, slow);
+    out.v[0] * 1000 + out.v[1] * 100 + best * 10 + near
+}
+
+fn rec_shift(src: *const Big, n: i32, slow: bool) -> Big {
+    if slow {
+        let h = heavy_step(src.v[0]);
+        return Big { v: [h, h, h, h, h, h, h, h] };
+    }
+    if n == 0 {
+        return Big {
+            v: [src.v[0], src.v[1], src.v[2], src.v[3], src.v[4], src.v[5], src.v[6], src.v[7]],
+        };
+    }
+    let next = Big {
+        v: [
+            src.v[1] + 1, src.v[2] + 1, src.v[3] + 1, src.v[4] + 1,
+            src.v[5] + 1, src.v[6] + 1, src.v[7] + 1, src.v[0] + 1,
+        ],
+    };
+    let flag = false;
+    rec_shift(&next, n - 1, flag)
+}
+
+// The function calls itself, and its result goes to the variable that it still reads.
+fn direct_recursion_sret_and_alias() -> i32 {
+    let mut b = Big { v: [unknown(1), 2, 3, 4, 5, 6, 7, 8] };
+    let slow = false;
+    b = rec_shift(&b, unknown(3), slow);
+    b.v[0] * 100 + b.v[7]
+}
+
+fn bump_if(p: *i32, q: *i32, x: i32, slow: bool) {
+    if slow {
+        *p = heavy_step(*p);
+        *p = heavy_step(*p);
+        *p = heavy_step(*p);
+        *p = heavy_step(*p);
+    }
+    if x > 2 {
+        *p += x;
+        *q += x;
+    }
+}
+
+// `plain`, `ptr_a` and `ptr_b` are equal until the last round, and so are `fa` and `fb`.
+fn nearly_equal_ptr_and_plain_in_loop(items: *[i32]) -> i32 {
+    let slow = false;
+    let mut plain = unknown(5);
+    let mut ptr_a = plain;
+    let mut ptr_b = plain;
+    let (mut fa, mut fb) = (1.5, 1.5);
+    let mut i = 0;
+    while i < items.len() {
+        let x = items[i];
+        if x > 2 { plain += x; }
+        bump_if(&ptr_a, &ptr_b, x, slow);
+        fa += 2.0;
+        fb += 2.0;
+        if i == 5 { ptr_b += 4; fb += 1.0; }
+        i += 1;
+    }
+    plain * 100 + ptr_a * 10 + ptr_b + (fa * 2.0 + fb * 2.0) as i32
+}
+
+fn main() {
+    let mut items = [unknown(4), unknown(1), unknown(7), unknown(3), unknown(9), unknown(2)];
+    let results = [
+        direct_local_const_and_near_copy(&items),
+        helper_computed_const_and_dead_branch(&items),
+        struct_sibling_pointer_and_local_ptr(&items),
+        mutual_recursion_const_branch(&items),
+        restrict_wrapper_with_const_branch(&items),
+        sret_const_branch_and_ptr(&items),
+        restrict_sret_const_branch(&items),
+        direct_recursion_sret_and_alias(),
+        nearly_equal_ptr_and_plain_in_loop(&items),
+    ];
+    let mut i = 0;
+    while i < results.len() {
+        if i > 0 { putchar(' ' as i32); }
+        print(results[i]);
+        i += 1;
+    }
+}

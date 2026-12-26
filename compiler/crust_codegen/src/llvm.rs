@@ -708,7 +708,7 @@ impl Session {
         unsafe { list(LLVMGetFirstFunction(self.module), |function| LLVMGetNextFunction(function)) }
     }
 
-    /// Keeps LLVM from inlining a call in the first round of [`Self::optimize`].
+    /// Keeps LLVM from inlining a call before the end of the first round of [`Self::optimize`].
     pub fn hold_back(&self, call: Value) {
         // SAFETY: the call and the attribute belong to this session, and the kind is one that LLVM knows.
         unsafe {
@@ -819,7 +819,7 @@ impl Session {
             return self.run(c"default<O0>");
         }
         // LLVM has to know which arguments are constants before it decides what to inline. So variables get their registers
-        // first, except those with a pointer to them.
+        // first, except those whose address is passed on.
         self.run(c"function(sroa,early-cse)")?;
         self.inline_and_merge()?;
         if !self.held_back().is_empty() {

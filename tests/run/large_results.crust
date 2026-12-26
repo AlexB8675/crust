@@ -1,0 +1,215 @@
+// stdout: 1312 8054 2654 515 1005 788 10201 1106
+// Functions with large results get the address to write to. Here, that is often close to something that they still
+// read.
+
+extern "C" {
+    fn _rotl(n: u32, by: i32) -> u32;
+    fn putchar(c: i32) -> i32;
+}
+
+fn unknown(n: i32) -> i32 { _rotl(n as u32, 0) as i32 }
+
+fn print(n: i32) {
+    if n >= 10 { print(n / 10); }
+    putchar('0' as i32 + n % 10);
+}
+
+struct Big { v: [i32; 8] }
+struct Pair { a: Big, b: Big }
+
+impl Big {
+    fn shifted(*const self, add: i32) -> Big {
+        Big {
+            v: [
+                self.v[1] + add, self.v[2] + add, self.v[3] + add, self.v[4] + add,
+                self.v[5] + add, self.v[6] + add, self.v[7] + add, self.v[0] + add,
+            ],
+        }
+    }
+}
+
+// The result goes to the variable, the pointer or the element that the function reads.
+fn sret_alias_local_method_branch_and_ptr() -> i32 {
+    let mut b = Big { v: [unknown(1), 2, 3, 4, 5, 6, 7, 8] };
+    let flag = unknown(1);
+    b = if flag != 0 {
+        let d = 2;
+        b.shifted(d)
+    } else {
+        b.shifted(9)
+    };
+    let p = &b;
+    *p = p.shifted(3);
+    let mut arr = [b, Big { v: [10, 20, 30, 40, 50, 60, 70, 80] }];
+    let idx = unknown(0) as usize;
+    arr[idx] = arr[idx].shifted(4);
+    arr[0].v[0] * 100 + arr[0].v[7]
+}
+
+fn mix_copy_and_ptr(copy: Big, live: *Big, add: i32) -> Big {
+    live.v[0] += 100;
+    Big {
+        v: [
+            copy.v[0] + add, live.v[0], copy.v[1], copy.v[2],
+            copy.v[3], copy.v[4], copy.v[5], copy.v[7] + add,
+        ],
+    }
+}
+
+// The function gets a copy of `b` and a pointer to it, and its result goes there as well.
+fn copy_arg_and_alias_sret() -> i32 {
+    let mut b = Big { v: [unknown(1), 2, 3, 4, 5, 6, 7, 8] };
+    let mut i = 0;
+    while i < 3 {
+        b = mix_copy_and_ptr(b, &b, i + 1);
+        i += 1;
+    }
+    b.v[0] * 1000 + b.v[1] * 10 + b.v[7]
+}
+
+fn combine_temps(x: Big, y: Big, a: *Big, b: *Big) -> Big {
+    a.v[0] += 5;
+    b.v[0] += 7;
+    Big {
+        v: [
+            x.v[0] + y.v[0], y.v[7] + x.v[7], a.v[0], b.v[0],
+            x.v[1], y.v[1], 0, x.v[7] + 1,
+        ],
+    }
+}
+
+// Two results are arguments, and the function changes the variables that both were made from.
+fn chained_passed_temporaries_in_loop() -> i32 {
+    let mut a = Big { v: [unknown(1), 2, 3, 4, 5, 6, 7, 8] };
+    let mut b = Big { v: [unknown(2), 3, 4, 5, 6, 7, 8, 9] };
+    let mut i = 0;
+    while i < 3 {
+        a = combine_temps(a.shifted(1), b.shifted(2), &a, &b);
+        i += 1;
+    }
+    a.v[0] * 100 + a.v[1] + b.v[0]
+}
+
+fn forward_shift(src: *const Big, k: i32) -> Big {
+    if k == 0 { return src.shifted(1); }
+    src.shifted(k)
+}
+
+fn swap_pair(p: *const Pair, k: i32) -> Pair {
+    Pair { a: forward_shift(&p.b, k), b: forward_shift(&p.a, k + 1) }
+}
+
+// Each part of a result comes from another function, and goes back to where the arguments are.
+fn parts_into_pair_and_forwarded_sret() -> i32 {
+    let mut p = Pair {
+        a: Big { v: [unknown(1), 2, 3, 4, 5, 6, 7, 8] },
+        b: Big { v: [unknown(10), 11, 12, 13, 14, 15, 16, 17] },
+    };
+    let mut i = 0;
+    while i < 2 {
+        p = swap_pair(&p, i);
+        i += 1;
+    }
+    p.a.v[0] * 100 + p.b.v[0]
+}
+
+fn rec_even(src: *const Big, n: i32) -> Big {
+    if n == 0 { return src.shifted(0); }
+    let next = src.shifted(1);
+    rec_odd(&next, n - 1)
+}
+
+fn rec_odd(src: *const Big, n: i32) -> Big {
+    if n == 0 { return src.shifted(0); }
+    let mut mid = rec_even(src, n - 1);
+    mid.v[0] += n;
+    mid
+}
+
+// Two functions call each other.
+fn mutual_recursion_sret_and_alias() -> i32 {
+    let mut b = Big { v: [unknown(1), 2, 3, 4, 5, 6, 7, 8] };
+    b = rec_even(&b, unknown(4));
+    b.v[0] * 100 + b.v[7]
+}
+
+fn step_restrict(restrict from: *[i32], restrict to: *[i32], k: usize) {
+    to[0] = 1;
+    to[k] += from[0];
+}
+
+fn wrap_restrict_big(from: *[i32], to: *[i32], k: usize) -> Big {
+    step_restrict(from, to, k);
+    Big { v: [from[0], to[0], from[1], to[1], 0, 0, 0, 0] }
+}
+
+// The call with `restrict` waits, but the function around it doesn't, and is copied into the loop.
+fn sret_inlined_wrapper_around_waiting_restrict() -> i32 {
+    let mut a = [0, 2, 0, 0];
+    let mut b = [0, 3, 0, 0];
+    let (mut from, mut to) = (&a as *[i32; 4] as *[i32], &b as *[i32; 4] as *[i32]);
+    let k = unknown(0) as usize;
+    let mut last = Big { v: [0; 8] };
+    let mut i = 0;
+    while i < 8 {
+        last = wrap_restrict_big(from, to, k);
+        let old = from;
+        from = to;
+        to = old;
+        i += 1;
+    }
+    last.v[0] * 100 + last.v[1] * 10 + from[0]
+}
+
+fn scan_and_big(items: *[i32], best: *i32, near: *i32) -> Big {
+    let mut i = 0;
+    while i < items.len() {
+        let x = items[i];
+        if x > *best { *best = x; *near = x; }
+        if x == 2 { *near += 2; }
+        i += 1;
+    }
+    Big { v: [*best, *near, items[0], items[5], 0, 0, 0, 0] }
+}
+
+// `best` and `near` are nearly equal.
+fn sret_loop_with_pointer_copies_and_divergence(items: *[i32]) -> i32 {
+    let (mut best, mut near) = (unknown(2), unknown(2));
+    let out = scan_and_big(items, &best, &near);
+    out.v[0] * 1000 + out.v[1] * 100 + best * 10 + near
+}
+
+fn restrict_uses_sret(restrict p: *Big, restrict q: *const Big) -> Big {
+    let t = p.shifted(1);
+    *p = t.shifted(2);
+    q.shifted(3)
+}
+
+// A result is used for the next call right away, and a function with `restrict` calls others with large results.
+fn restrict_caller_calls_inlined_sret_and_temp_ptr() -> i32 {
+    let mut a = Big { v: [unknown(1), 2, 3, 4, 5, 6, 7, 8] };
+    let b = Big { v: [unknown(2), 3, 4, 5, 6, 7, 8, 9] };
+    a = a.shifted(1).shifted(2);
+    let c = restrict_uses_sret(&a, &b);
+    a.v[0] * 100 + c.v[0]
+}
+
+fn main() {
+    let mut items = [unknown(4), unknown(1), unknown(7), unknown(3), unknown(9), unknown(2)];
+    let results = [
+        sret_alias_local_method_branch_and_ptr(),
+        copy_arg_and_alias_sret(),
+        chained_passed_temporaries_in_loop(),
+        parts_into_pair_and_forwarded_sret(),
+        mutual_recursion_sret_and_alias(),
+        sret_inlined_wrapper_around_waiting_restrict(),
+        sret_loop_with_pointer_copies_and_divergence(&items),
+        restrict_caller_calls_inlined_sret_and_temp_ptr(),
+    ];
+    let mut i = 0;
+    while i < results.len() {
+        if i > 0 { putchar(' ' as i32); }
+        print(results[i]);
+        i += 1;
+    }
+}

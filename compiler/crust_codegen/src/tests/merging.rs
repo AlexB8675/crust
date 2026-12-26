@@ -379,7 +379,9 @@ fn no_call_stays_marked() {
         fn both(n: i32) -> i32 { n + added(number(), n) }
         extern \"C\" { fn number() -> *i32; }
         fn main() -> i32 { both(*number()) + both(*number()) }";
-    let is_marked = |text: &str| text.lines().any(|line| line.ends_with("= { noinline }"));
+    // The function that ends a program with a message is never inlined.
+    let is_mark = |line: &str| line.contains("noinline") && !line.contains("cold noinline noreturn");
+    let is_marked = |text: &str| text.lines().any(is_mark);
     let before = |profile| before_llvm(&compile(source, profile), &options(profile));
     assert!(!is_marked(&before(Debug)));
     for profile in [Dev, Release] {
