@@ -84,27 +84,33 @@ So one step comes before LLVM's usual order:
 1. **Inline,** and tidy each function only lightly before (`sroa` and `early-cse`). Nothing may rewrite comparisons yet.
 2. **Merge:** values that are always equal become one.
 3. Then LLVM does what it did before. Calls of functions with `restrict` still wait for the first round. After they are
-   inlined, the same merging runs again.
+   inlined, the same merging runs again. Calls of functions that return a large value aren't inlined by this step, but
+   later, as before. LLVM forgets when it inlines them that the memory for the result is separate, and a loop that
+   stored a returned 4 x 4 matrix took up to 2.6 times as long.
 
-**How it merges.** Only `phi` instructions of the same block are replaced, never anything else. All values of one type
-start as equal, `phi`s only within one block. Then groups are split until the members of each one have the same
-operation, exactly the same promises to LLVM (such as "never overflows") and equal inputs. The inputs of a `phi` are
-matched by the block that they come from. Instructions with undefined inputs and vectors are left out. Different
-operations are never treated as equal, not even a comparison with a choice and LLVM's own "larger of two": that isn't
-needed this early, and it would be wrong for pointers and undefined values.
+**How it merges.** Only `phi` instructions are compared, and only those of the same block. Every other value is equal
+only to itself. At first, all `phi`s of a block with the same type are taken for equal. Then those with different inputs
+are told apart until nothing changes. The inputs are matched by the block that they come from. Comparing calculations as
+well found nothing more in any of the loops with two copies, and it is easy to get wrong.
 
 **Measured** with a trial version:
 
 - All 15 loops with two copies became as fast as with one, and so did two more from Gemini that it expected to stay slow
   (8.8 ms to 0.5).
-- Of 36 other loops and programs, one got 3.2 times faster.
+- Of 36 other loops and programs, one got 3.5 times faster. Two with matrices got slower, by 13 to 20% and 5 to 7%.
+- A matrix multiplication with 8 to 100 columns got faster in 20 of 26 cases, by up to 3 times. Four stayed the same.
+  The other two, with 60 and 64 columns that are known while compiling, got 14 to 24% slower.
+- A product of two 4 x 4 matrices got 17 to 20% slower if the function writes it through a pointer, and stayed the same
+  if it returns it.
 - A program of 11,000 lines got 24% smaller, and building it took no longer: 12.1 to 13.4 seconds of computing time
   instead of 13.8 to 15.1. The computer was busy with something else, so only the direction counts.
 - Merging later didn't work, since the copies look different by then. LLVM's own pass `newgvn` changes other things too,
   and made one program 47% slower.
 
-**Open:** two of the 36, both with matrices, got 6 to 10% slower, because of the earlier inlining. That has to be
-understood before this is finished.
+**Why some matrices get slower.** The large ones need more registers than there are, and LLVM's last step puts the wrong
+values into memory. With LLVM's simple register allocator, the same two loops got 20 and 5% faster. The small ones
+become a part of a larger block, and LLVM only looks back 100 instructions for values that it already knows. A longer
+look-back made other loops up to 2.8 times slower. So merging isn't the cause, and nothing is done about it here.
 
 ## 4. `for`, slices and the library
 
@@ -242,10 +248,10 @@ soon as memory is reused. Escaping a text could go from 870 ns to 470 if it knew
 
 ## 7. How we know that it's right
 
-- **Merging:** every test program and the random programs for `restrict` give the same with and without it. Each
-  condition in section 3 gets a test with a pair that must not be merged, such as one with different inputs from one
-  block. Each of these tests also has a pair that has to be merged: a program of Gemini's that looked for wrong results
-  found none, but nothing was merged in it, so it showed nothing.
+- **Merging:** the search is compared with a slow, simple one, and its results with random runs through random
+  functions. Random programs with loops and copies print the same with and without it. Each condition in section 3 gets
+  a test with a pair that must not be merged, and one with a pair that has to be: a program of Gemini's that looked for
+  wrong results found none, but nothing was merged in it, so it showed nothing.
 - **The pass:** with `--check-aliasing`, it does all of this, but where it leaves out a read, the program still does it
   and compares the bits. Every test program also runs this way. Random programs move owners between places, reuse freed
   memory, take pointers to elements, keep pointers to their parent, leave loops early and panic in the first round.
@@ -274,7 +280,8 @@ Gemini suggests to measure the larger program before the pass is built. In all 1
 - The loops in section 2 that "by hand" makes fast take at most 1.1 times as long with `for`, except filters, escaping
   and the largest value.
 - `while` loops over one list take at most 1.1 times as long as with local variables.
-- No loop takes more than 1.1 times as long as before, unless its machine code is the same.
+- No loop takes more than 1.1 times as long as before, unless its machine code is the same, or it is one of the matrix
+  loops in section 3.
 
 ## 9. Approaches
 
