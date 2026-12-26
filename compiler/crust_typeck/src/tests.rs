@@ -374,6 +374,25 @@ fn loops_that_are_never_reached() {
     }
 }
 
+/// A value that never arrives fits every type, but nothing works on all of them. The tests of the driver try everything.
+#[test]
+fn operations_on_values_that_never_arrive() {
+    for (source, want) in [
+        ("(return 1) + false", vec![E0305]),
+        ("(return 1) == 'a' && (return 1) * 'a' == 'a'", vec![E0305]),
+        ("(return 1) + p", vec![E0305]),
+        ("(return 1) - p", vec![]),
+        ("(return 1).0 -= p", vec![E0305]),
+        ("(return 1)[true]", vec![E0300]),
+        ("(return 1)[0] = 5", vec![]),
+        ("(return 1)(2)", vec![E0309]),
+        ("let &v = (return 1)", vec![]),
+        ("match (return 1) { &(1, v) => { } _ => { } }", vec![]),
+    ] {
+        assert_eq!(codes(&format!("fn f(p: *i32) -> i32 {{ {source}; }}")), want, "{source}");
+    }
+}
+
 /// An expression is checked in the same way, whether what comes before it finishes or not.
 #[test]
 fn code_after_something_that_never_finishes() {
@@ -783,7 +802,9 @@ fn addresses_through_the_address_of_a_temporary_value() {
 #[test]
 fn pointer_help() {
     for (source, want) in [
-        ("fn g(p: *i32) { } fn f() { let a = 1; g(&a); }", "write `let mut a`"),
+        ("fn g(p: *i32) { } fn f() { let a = 1; g(&a); }", "declare it as `mut a`"),
+        ("fn g(p: *i32) { } fn f() { for i in 0..3 { g(&i); } }", "declare it as `mut i`"),
+        ("fn g(p: *i32) { } fn f(q: (i32, i32)) { let (a, _) = q; g(&a); }", "declare it as `mut a`"),
         ("fn g(p: *i32) { } fn f(a: i32) { g(&a); }", "copy it first: `let mut a = a;`"),
         ("fn f(p: *const i32) -> *i32 { p }", "convert it with `p as *i32`"),
         ("fn f(p: *i32) -> *i64 { p }", "convert it with `p as *i64`"),
@@ -794,7 +815,7 @@ fn pointer_help() {
         ("fn g(p: *i32) { } fn f() { let mut a = 1; g(a); }", "take its address with `&a`"),
         (
             "fn g(p: *i32) { } fn f() { let a = 1; g(a); }",
-            "write `let mut a`, and take its address with `&a`",
+            "declare it as `mut a`, and take its address with `&a`",
         ),
         (
             "fn g(p: *i32) { } fn f(a: i32) { g(a); }",
@@ -1004,7 +1025,7 @@ fn member_help() {
         ("P::mew();", "did you mean `new`?"),
         ("p.widht;", "did you mean `width`?"),
         ("Point { widht: 1, inner: P::new() };", "did you mean `width`?"),
-        ("let q = P::new(); q.x = 1.0;", "write `let mut q`"),
+        ("let q = P::new(); q.x = 1.0;", "declare it as `mut q`"),
         ("a.x = 1.0;", "copy it first: `let mut a = a;`"),
         ("a.grow();", "copy it first: `let mut a = a;`"),
         ("P::sum(a);", "take its address with `&a`"),
@@ -1054,7 +1075,7 @@ fn a_tuple_in_the_second_branch_fits_the_first_one() {
     };
     assert_eq!(type_of(&source("(&y, 1)", "(&x, 2)"), "t"), "(*const i32, i32)");
     for (first, second, wrong, help) in [
-        ("(&x, 1)", "(&y, 2)", "&y", "write `let mut y`"),
+        ("(&x, 1)", "(&y, 2)", "&y", "declare it as `mut y`"),
         ("(1, a)", "(2, b)", "b", "convert it with `b as i32`"),
         ("(1, b)", "(2, a)", "a", "convert it with `a as i64`"),
     ] {

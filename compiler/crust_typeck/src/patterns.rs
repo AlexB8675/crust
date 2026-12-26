@@ -391,7 +391,14 @@ impl<'a> Checker<'a> {
                 return self.pattern(inner, Matched { ty: to, ..matched });
             }
             Look::Known(Type::Error) => {}
-            Look::Open(Kind::Any | Kind::Diverging) => self.unknown_pointer(span),
+            Look::Open(Kind::Diverging) => {
+                // The value never arrives, so it can just as well be a pointer.
+                let to = self.infer.fresh(Kind::Diverging);
+                let pointer = self.infer.types.intern(Type::Pointer { to, mutable: false });
+                self.infer.unify(matched.ty, pointer);
+                return self.pattern(inner, Matched { ty: to, ..matched });
+            }
+            Look::Open(Kind::Any) => self.unknown_pointer(span),
             _ => self.not_a_pointer(span, matched),
         }
         self.unknown_pattern(inner, matched);

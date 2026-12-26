@@ -819,6 +819,9 @@ impl<'a> Checker<'a> {
         if self.pointer(first).is_some() {
             return self.pointer_operator(op, first, left, right, is_assignment);
         }
+        if first == TypeId::NEVER {
+            return self.operands_after_never(op, right, is_assignment);
+        }
         let fits = self.operand(op.symbol(), Needs::of(op), first, left);
         if op.is_shift() {
             // The amount can have any integer type.
@@ -826,13 +829,28 @@ impl<'a> Checker<'a> {
             let fits = self.operand(op.symbol(), Needs::Integer, amount, right) && fits;
             return if fits { first } else { TypeId::ERROR };
         }
-        if !fits || first == TypeId::NEVER {
-            let second = self.expr(right, None);
-            return if fits { second } else { TypeId::ERROR };
+        if !fits {
+            self.expr(right, None);
+            return TypeId::ERROR;
         }
         match self.expr(right, Some(Expected { ty: first, because: Because::SameAs(left) })) {
             TypeId::ERROR => TypeId::ERROR,
             _ => first,
+        }
+    }
+
+    /// The same if the left side never arrives. It fits every type, so the right side must be wrong for all of them to
+    /// be an error.
+    fn operands_after_never(&mut self, op: BinaryOp, right: ExprId, is_assignment: bool) -> TypeId {
+        let second = self.expr(right, None);
+        if op == BinaryOp::Sub && !is_assignment && self.pointer(second).is_some() {
+            // The distance between two pointers.
+            return TypeId::ISIZE;
+        }
+        match self.operand(op.symbol(), Needs::of(op), second, right) {
+            true if op.is_shift() => TypeId::NEVER,
+            true => second,
+            false => TypeId::ERROR,
         }
     }
 
@@ -907,7 +925,7 @@ impl<'a> Checker<'a> {
             ExprKind::TypeMember { ty, name } => self.type_member(callee, ty, name),
             _ => {
                 let ty = self.expr(callee, None);
-                if !matches!(self.infer.look(ty), Look::Known(Type::Error | Type::Never)) {
+                if !matches!(self.infer.look(ty), Look::Known(Type::Error)) {
                     self.not_a_function(callee, ty);
                 }
                 None

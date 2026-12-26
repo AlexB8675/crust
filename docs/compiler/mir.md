@@ -87,8 +87,8 @@ exit:                                           goto round
 ```
 
   `continue` goes to `step`. `next` is an addition that never overflows: in both loops, the counter is below `b` there.
-  So `0..=255u8` has 256 rounds, needs no check in any build, and LLVM may rely on it. For `i / 64` and `i % 64`, that
-  makes a loop over `i32` a quarter faster.
+  So `0..=255u8` has 256 rounds, needs no check in any build, and LLVM may rely on it. LLVM mostly finds this out by
+  itself: in four loops with `i / 64` and `i % 64`, the promise made no difference.
 - **`for x in s`** is `a..b` with a `usize` from 0 to the length. The pointer to the first value and the length are read
   before the first round, so nothing in the loop can change them. Each round starts with `offset(first, counter)`, which
   needs no check. For an array, the pattern looks at `array[counter]` instead, and copies only the parts that it names.

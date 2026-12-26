@@ -138,7 +138,11 @@ impl Checker<'_> {
                 TypeId::ERROR
             }
             Indexed::Unknown(ty) => {
-                self.expr(index, None);
+                let count = self.expr(index, None);
+                if ty == TypeId::NEVER {
+                    // It could be a pointer or an array.
+                    self.count(index, count);
+                }
                 ty
             }
         }

@@ -7,6 +7,7 @@ mod common;
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use crust_driver::{BuildError, BuildRequest, Dump, Project, Session, dump, open};
 use crust_syntax::with_deep_stack;
@@ -179,17 +180,17 @@ fn compile_project(mut session: Session, project: &Project, profile: Profile) ->
 
 /// Compiles `count` programs on all processors, and returns how many of them have no errors.
 fn compile_many(count: u64, profile: Profile, generate: impl Fn(&mut Random, u64) -> String + Sync) -> usize {
+    count_many(count, |seed| {
+        let source = generate(&mut Random(seed), seed);
+        let result = catch_unwind(AssertUnwindSafe(|| compile(&source, profile)));
+        result.unwrap_or_else(|_| panic!("seed {seed} crashed the compiler:\n{source}"))
+    })
+}
+
+/// For how many of the numbers below `count` the test is true, which runs on all processors.
+fn count_many(count: u64, test: impl Fn(u64) -> bool + Sync) -> usize {
     let threads = std::thread::available_parallelism().map_or(4, |count| count.get() as u64);
-    let work = |thread| {
-        let mut correct = 0;
-        for seed in (thread..count).step_by(threads as usize) {
-            let source = generate(&mut Random(seed), seed);
-            let result = catch_unwind(AssertUnwindSafe(|| compile(&source, profile)));
-            correct +=
-                usize::from(result.unwrap_or_else(|_| panic!("seed {seed} crashed the compiler:\n{source}")));
-        }
-        correct
-    };
+    let work = |thread| (thread..count).step_by(threads as usize).filter(|&number| test(number)).count();
     std::thread::scope(|scope| {
         let work = &work;
         let running: Vec<_> =
@@ -231,6 +232,86 @@ fn random_programs_compile() {
         // Otherwise this test says nothing about the later stages.
         assert!(correct > 500, "only {correct} programs have no errors");
     }
+}
+
+/// A variable of every kind of type.
+const VARIABLES: [&str; 16] =
+    ["i", "u", "z", "w", "b", "d", "c", "t", "p", "q", "s", "a", "o", "e", "m", "y"];
+
+/// Everything that can be done with a value `H`. `X` is another one.
+#[rustfmt::skip]
+const USES: &[&str] = &[
+    "H + X", "H - X", "H * X", "H % X", "H & X", "H << X", "H == X", "H < X", "H && X", "X + H", "X - H",
+    "X * H", "X | H", "X >> H", "X != H", "X >= H", "X || H", "X = H", "X += H", "X -= H", "X /= H", "X ^= H",
+    "X <<= H", "*H = X", "*H += X", "H[0] = X", "H[X] = 1", "H.0 -= X", "H[X]", "X[H]", "&H[X..]", "&H[..X]",
+    "&H[X..=1]", "&X[H..]", "&X[1..H]", "H(X)", "H()", "X(H)", "take(H)", "take(H, X)", "H.0", "H.a", "H.len()",
+    "o.get(H)", "*H", "-H", "!H", "&H", "H as i32", "H as u8", "H as f32", "H as char", "H as bool", "H as *u8",
+    "H as usize", "H as S", "H as E", "H as str", "if H { }", "if b { H } else { X }", "if b { X } else { H }",
+    "while H { break; }", "for v in H { }", "for v in H..X { }", "for v in X..=H { }", "for &v in H { }",
+    "for (v, _) in H { }", "for mut v in H { v = X; }", "loop { break H; }",
+    "loop { if b { break X; } break H; }", "while b { break H; }", "match H { v => v }",
+    "match H { 1 => { } _ => { } }", "match H { true => { } false => { } }",
+    "match H { E::A => { } E::B => { } }", "match H { &v => { } }", "match H { V::N(v) => { } V::O => { } }",
+    "match X { _ if H => { } _ => { } }", "if let (1, v) = H { }", "if let \"a\" = H { }",
+    "while let V::N(v) = H { }", "let v = H", "let v: i32 = H", "let v: *const [i32] = H", "let S { a } = H",
+    "let (v, _) = H", "let &v = H", "S { a: H }", "S { a: 1, nope: H }", "[H; 2]", "[1; H]", "[H, X]", "[X, H]",
+    "(H, X)", "{ H }", "{ H; }", "return H",
+];
+
+/// What a name after a `.` means depends on the type, so these are never an error with a value that never arrives.
+const NAMES: &[&str] = &["H.a = X", "H.nope", "H.nope()", "H.len(X)", "H.get(X)"];
+
+/// A value that never arrives fits every type. So an operation with one must be an error exactly if it is one with
+/// every type.
+#[test]
+fn values_that_never_arrive_fit_every_type() {
+    let is_correct = |usage: &str, value: &str, other: &str| {
+        // `X` first, because it isn't in any of the values.
+        let line = usage.replace('X', other).replace('H', value);
+        let source = format!(
+            "struct S {{ a: i32 }} enum E {{ A, B }} enum V {{ N(i32), O }}
+            impl S {{ fn get(self, n: i32) -> i32 {{ n }} }}
+            fn take(n: i32) {{ }}
+            fn f(b: bool, t: str, s: *[i32], q: *const bool) -> i32 {{
+                let mut i = 1; let mut u = 1usize; let mut z = 1isize; let mut w = 1u8; let mut b = b;
+                let mut d = 1.5; let mut c = 'a'; let mut t = t; let mut p: *i32 = &i; let mut q = q;
+                let mut s = s; let mut a = [1, 2]; let mut o = S {{ a: 1 }}; let mut e = E::A;
+                let mut m = V::N(1); let mut y = (1, b);
+                let mut two = ({other}, {other}); let mut list = [{other}, {other}]; let mut pointer = &{other};
+                let pairs = [y, y];
+                {line};
+                0
+            }}
+            fn main() {{ }}"
+        );
+        catch_unwind(AssertUnwindSafe(|| compile(&source, Profile::Debug)))
+            .unwrap_or_else(|_| panic!("`{line}` crashed the compiler"))
+    };
+    let cases: Vec<_> = USES
+        .iter()
+        .chain(NAMES)
+        .flat_map(|usage| VARIABLES.iter().map(move |other| (usage, other)))
+        .filter(|(usage, other)| usage.contains('X') || **other == VARIABLES[0])
+        .collect();
+    let wrong = Mutex::new(Vec::new());
+    count_many(cases.len() as u64, |number| {
+        let (usage, other) = cases[number as usize];
+        let mut values = VARIABLES.iter().chain(&["two", "list", "pointer", "pairs"]);
+        let fits = NAMES.contains(usage) || values.any(|value| is_correct(usage, value, other));
+        for never in ["(return 1)", "(loop { })"] {
+            if is_correct(usage, never, other) != fits {
+                let line = usage.replace('X', other).replace('H', never);
+                wrong
+                    .lock()
+                    .unwrap()
+                    .push(format!("{line} {}", if fits { "is an error" } else { "has no error" }));
+            }
+        }
+        fits
+    });
+    let mut wrong = wrong.into_inner().unwrap();
+    wrong.sort();
+    assert!(wrong.is_empty(), "{} are wrong:\n{}", wrong.len(), wrong.join("\n"));
 }
 
 /// The files of a project, each with its path and its content.

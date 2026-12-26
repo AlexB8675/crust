@@ -41,8 +41,8 @@ only works if the range is known. So the language itself has to say it, at the p
 
 Section 3 is separate from that. It repairs a weakness of LLVM that makes some loops slow although everything is known.
 
-Measured by hand, in nanoseconds for 1,000 elements or one multiplication, with functions that aren't inlined. There is
-no `for` yet, so its column was measured with loops over slices, which is what it will become:
+Measured by hand, in nanoseconds for 1,000 elements or one multiplication, with functions that aren't inlined. The
+column of `for` was measured with loops over slices, before there was a `for`. The finished one is as fast (section 4):
 
 | Loop | Today | `while` with ownership | `for` with ownership | By hand |
 |---|---|---|---|---|
@@ -153,6 +153,17 @@ self.items.extend(other);
 - **`for i in 0..list.len()`** reads the length once, but `list[i]` still reads the list's pointer in every round. That
   is where ownership helps.
 - Changing the length of a list inside a `for` over it stays undefined, as in 3.5 of the language design.
+
+**Measured** with the finished compiler, on 2026-12-26: the twelve loops of section 2, and 17 others that count with
+`usize`, `u32` and `i32`, up to the last number with `..=`, with `continue` and with labels. Each was written with `for`
+and by hand, with data that changes, best of 5 to 11 starts:
+
+- In release builds, `for` takes 0.8 to 1.07 times as long as by hand, and in dev builds 0.9 to 1.07 times. A loop with
+  `continue` only takes 0.23 and 0.6 times as long, because by hand the counter is moved on in two places.
+- In debug builds, it takes 0.5 to 1.05 times as long. Going through a slice has no checks of indexes, since there is
+  nothing to check.
+- An array of 4,096 numbers behind a pointer takes 1.9 times as long by value, because it is copied first, and 1.15
+  times in a dev build. `for &x in &p.numbers` is as fast as by hand.
 - Functions that calculate a whole value return it: `fn multiply(a: *const Mat4, b: *const Mat4) -> Mat4`.
 
 ## 5. Ownership **[proposed]**

@@ -25,6 +25,7 @@ mod sizes;
 #[cfg(test)]
 mod tests;
 mod types;
+mod verify;
 
 pub use check::{BodyTypes, Signature, Typed, check};
 pub use constants::{Address, ConstValue, Global, Step};
@@ -33,3 +34,4 @@ pub use layout::{Layout, Layouts, Scalar, Tag, ValueKind};
 pub use members::{Adjustment, Builtin, Member};
 pub use patterns::{Pattern, PatternKind};
 pub use types::{Adt, Field, FloatType, IntType, ListId, Type, TypeId, Types, Variant};
+pub use verify::verify;

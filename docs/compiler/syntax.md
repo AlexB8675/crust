@@ -22,7 +22,7 @@ expressions, patterns, types, `use` lines and recovery.
 | `ast::GlobalItem` | A `const`, a `static` or a `static mut`, with its name, type and value. |
 | `ast::Expr` | An expression with a `NodeId`, a kind and a span. |
 | `ast::TypeExpr` | A type as it is written, such as `*const i32`, `[i32; 3]` or `(Point, bool)`. `*[T]` is one type, a slice, and not a pointer to something. |
-| `ast::Pattern` | What a `let`, an arm of a `match` or an `if let` compares a value with, and the variables it defines. |
+| `ast::Pattern` | What a `let`, a `for`, an arm of a `match` or an `if let` compares a value with, and the variables it defines. |
 | `ast::Arm` | One line of a `match`: a pattern, maybe an `if` with a condition, and an expression. |
 | `ast::Path` | One or more names with `::` in between, as in `shapes::Point::new`. |
 | `ast::Receiver` | The `self`, `*self` or `*const self` at the start of a method's parameters, and where its `restrict` is, if it has one. |
@@ -96,7 +96,7 @@ From tightest to loosest. Operators in one row group from left to right, except 
 | `==` `!=` `<` `<=` `>` `>=` | can't be chained |
 | `&&` | |
 | `\|\|` | |
-| `..` `..=` | can't be chained; only `..` has a meaning so far, in `&a[1..3]` |
+| `..` `..=` | can't be chained; both stand in a `for`, and `..` also in `&a[1..3]` |
 | `=` `+=` `-=` … | group from right to left |
 
 ### Loops
@@ -124,8 +124,8 @@ own.
 | `V::Null`, `V::Number(p)`, `V::Pair { a, .. }` | this variant of an enum, with fitting fields |
 | `p \| q` | whatever fits `p` or `q` |
 
-They are read in `match v { pattern if condition => value, … }`, `if let pattern = v { … }`, `while let` and `let`.
-The comma after an arm can be left out if its value is a block. In a `let` without a value, there can only be a
+They are read in `match v { pattern if condition => value, … }`, `if let pattern = v { … }`, `while let`, `for` and
+`let`. The comma after an arm can be left out if its value is a block. In a `let` without a value, there can only be a
 name, since nothing is there yet to take apart.
 
 ### Struct literals in conditions

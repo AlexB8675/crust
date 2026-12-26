@@ -149,6 +149,7 @@ pub fn check(session: &mut Session, project: &Project, profile: Profile) -> Opti
     if diagnostics.has_errors() {
         return None;
     }
+    assert_valid(|| crust_typeck::verify(&hir, &typed));
     let options = BuildOptions { checks: profile.has_checks() };
     let mut program = mir::build(&hir, &typed, names, options);
     let Typed { types, layouts, bodies, .. } = typed;

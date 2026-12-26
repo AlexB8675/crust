@@ -368,7 +368,7 @@ mod tests {
     #[test]
     fn immutable_help() {
         let changed = error("fn f() { let x = 1; x = 2; }");
-        assert_eq!(changed.help.as_deref(), Some("write `let mut x`"));
+        assert_eq!(changed.help.as_deref(), Some("declare it as `mut x`"));
         assert_eq!((changed.primary.span.start, changed.primary.span.end), (20, 25));
         assert_eq!(changed.secondary[0].span.start, 13);
         assert_eq!(changed.message, "`x` can't be changed");

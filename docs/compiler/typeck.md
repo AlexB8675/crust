@@ -39,8 +39,9 @@ the program is compiled: constants, the first values of global variables, and th
 - Without errors, every expression and variable has a type other than `Error`, and every constant has a value.
 - An expression of the type `Never` never finishes. One with another type can be like that too: `{ return; 6 }` is an
   integer, and only `diverges` says that nothing after it runs.
-- `Error` never appears without an error having been reported.
-- Without errors, the arms of every `match` cover all values, and the pattern of every `let` fits all of them.
+- `Error` never appears without an error having been reported. In debug builds of the compiler, `verify` checks this
+  after every program without errors, and that only functions are called.
+- Without errors, the arms of every `match` cover all values, and the pattern of every `let` and `for` fits all of them.
 - No type contains itself, and no type in the result contains a variable.
 - No type is nested more than 2,000 levels deep, so later stages can walk through types recursively.
 - For every slice type there is also the type of a pointer to its first value (`Types::pointer_in`). The MIR needs it.
@@ -60,8 +61,8 @@ does. A type that ends up too deep is E0105, once for each function.
 
 **Loops.** The checker keeps a list of the loops around an expression, each with the type that its value needs and the
 one that its `break`s have so far. They agree on a type like the arms of a `match`, and a `break` without a value counts
-as `()`. A `loop` is `Never` if no `break` has a value, as in `loop { break return; }`. A `while` or a `for` is always
-`()`, because it can end without a `break`.
+as `()`. A `loop` is `Never` if no `break` in it gets that far, as in `loop { }` and `loop { break return; }`. A
+`while` or a `for` is always `()`, because it can end without a `break`.
 
 - The value of a `break` can have another `break` for the same loop, as in `break { if c { break 1; } 2 }`. The inner one
   comes first, so what is known about the loop is read again after the value.
@@ -71,6 +72,11 @@ as `()`. A `loop` is `Never` if no `break` has a value, as in `loop { break retu
 checked now has a part that never finishes. It starts as false for every expression, so what comes before one can't
 change its type: after `return;` too, `if c { } else { 5 }` is an error. What it decides is whether a block without a
 value at the end may stand where one is needed, as in `{ return 1; }`.
+
+**A value that never arrives** fits every type. So an operation with one is an error only if it is wrong for every type:
+`(return 1) + 2` is fine, but nothing can be added to a `bool`, and only names of functions can be called. (Rust has a
+type of its own for such a value, and rejects nearly all operations on it.) The names after a `.` aren't looked up,
+because they mean something only with a type.
 
 **Overlays.** The ids of an overlay start where the shared ones end. When a function is finished, `absorb` adds
 its new types to the shared ones, in the order of the functions, and translates the ids. So the result is the
@@ -170,9 +176,12 @@ allowed, and whether a number fits. They are collected during the walk and check
 - **A `*T` becomes a `*const T`** by itself wherever one is needed. Only the outermost pointer does: a `**T` is no
   `**const T`, because someone could store a `*const T` through it and then change what that points to. If the
   two branches of an `if` differ only in this, the result is `*const T`. `convert.rs` has these rules.
-- **Keeping the address of a temporary value** is E0316: in a `let`, an assignment or a returned value, also
+- **Keeping the address of a temporary value** is E0316: in a `let`, an assignment, a `break` or a returned value, also
   through the last expression of a block, the branches of an `if`, conversions, and `+` and `-`. Each use of a
   constant is such a value. A `let` with a pattern only keeps what its variables get, so `let &x = &1;` is fine.
+  Only the expression itself is looked at. In `for x in &[1, 2] { p = x; }`, the address was in a variable before, so
+  nothing finds out that `p` leads nowhere after the loop. Using it is undefined, like any other pointer to memory that
+  is gone.
 - **A variable without a type yet** gets the type of the whole value assigned to it, not that of the first
   branch of an `if`. A suggestion in an error never decides a type: `could_unify` only tries.
 

@@ -68,7 +68,8 @@ division, and get their own small plan.
 Four ways to count were measured, for `usize`, `u32` and `i32`, with three loop bodies:
 
 - **`a..b`:** `counter = a; while counter < b { … counter += 1; }`. The step can't overflow, and the compiler tells
-  LLVM so. That makes loops with `i / 64` and `i % 64` 25% faster when `i` is an `i32`, and changes nothing else.
+  LLVM so. That made loops with `i / 64` and `i % 64` 25% faster when `i` is an `i32`, and changed nothing else.
+  (The finished compiler doesn't show this gain, see the decisions.)
 - **`a..=b`:** `if a <= b { counter = a; loop { … if counter == b { break; } counter += 1; } }`. It is right for the
   largest number too, and as fast as `a..b`. `while counter <= b` never ends there, and took up to 7 times as long.
   With a flag, as in Rust's `RangeInclusive`, the hint about overflow has no effect.

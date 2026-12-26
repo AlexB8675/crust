@@ -752,7 +752,8 @@ as a whole, and are built. Smaller ones are on the pages with decisions beside t
 
 **Loops**
 
-- A range can only stand behind `in`, until there are generics. `a..=b` can end with the largest number of its type.
+- Until there are generics, a range isn't a value: it can only stand behind `in`, in an index as in `&a[1..3]`, and in a
+  pattern. `a..=b` can end with the largest number of its type.
 - What follows `in` is read once. Changing the ends, the slice or the array inside the loop changes nothing for it.
 - An array by value is copied before the loop if the loop has an assignment or a call. LLVM removes most of these
   copies, but not that of a large array behind a pointer. `for &x in &array` never copies it.

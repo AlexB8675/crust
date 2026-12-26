@@ -73,3 +73,26 @@ ones ran without a change.
 - The scanner's signs stay characters, although the plan wanted an enum for them. Why: `takes(')')` can't get clearer,
   and each sign would be written down twice. The parser compares `Binary::Power` instead. *If wrong:* a small change to a
   test program.
+
+## Speed
+
+- The step of a counter keeps its promise to LLVM that it never overflows, although it gains nothing: four loops with
+  `i / 64` and `i % 64` take as long without it, also with ends that LLVM can't know. The plan had measured 25%, before
+  there was a `for`. Why: it is true, and debug and dev builds need no check there. *If wrong:* one function in
+  `llvm.rs`.
+
+## After Gemini's review of the branch
+
+- A value that never arrives fits every type, so an operation with one is an error only if it is wrong for every type:
+  `(return 1) + false` and `(return 1)(2)` are errors, `(return 1) + 2` isn't. Why: the first two were accepted or
+  crashed the compiler, already before this branch, and one rule covers them all. Rust rejects nearly all of these, with
+  a type of its own. A test tries 102 operations with values of all kinds of types. *If wrong:* `operands_after_never`
+  can reject everything.
+- The names after a `.` aren't looked up if the value never arrives. Why: a name means nothing without a type. *If
+  wrong:* they could be an error, as in Rust.
+- The compiler checks its own result after type checking, in debug builds, as it already did for the HIR and the MIR.
+  Why: the crash happened because an unknown type without an error got through. *If wrong:* one line in `pipeline.rs`.
+- E0316 still looks only at the expression itself, so `for x in &[1, 2] { p = x; }` isn't found. Why: following
+  pointers through variables needs what the ownership pass will know (milestone 4). It is documented instead. *If
+  wrong:* a wrong program gets no error, like every other pointer to memory that is gone.
+- The help for a variable that can't change is "declare it as `mut i`", since `let mut i` is wrong in a `for`.

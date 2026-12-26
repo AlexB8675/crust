@@ -32,7 +32,8 @@ Statements are expressions too: a `let` is `ExprKind::Let` with a pattern, and a
 | `while c { … }` | `loop { if c { … } else { break; } }`, marked as `LoopSource::While` |
 | `if let p = v { … } else { … }` | `match v { p => { … }, _ => { … } }`, marked as `MatchSource::IfLet`. Without `else`, there is only one arm, and nothing happens if it doesn't fit. |
 | `while let p = v { … }` | `loop { if let p = v { … } else { break; } }` |
-| `for i in a..b { … }` | `For`, with `ForValues::Range`. It stays a loop of its own, since its counter is a promise to LLVM that `while` can't give. |
+| `for i in a..b { … }` | `For`, with `ForValues::Range`. It stays a loop of its own, since its counter can't overflow and needs no check. A `while` can't say that. |
+| `for x in s { … }` | `For`, with `ForValues::Each`. What `s` is gets clear only with its type. |
 | `'rows: loop { … break 'rows; … }` | Every loop has a `LoopId`, and `break` and `continue` have that of their loop. The labels are gone. |
 | `a && b` | `if a { b } else { false }` |
 | `a \|\| b` | `if a { true } else { b }` |

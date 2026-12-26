@@ -34,7 +34,7 @@ error[E0300]: expected `*i32`, found `*const i32`
 9 |     change(&a);
   |            ^^ this is `*const i32`
   |
-  = help: write `let mut a`
+  = help: declare it as `mut a`
 
 error[E0300]: expected `*i32`, found `*const i32`
   --> pointers.crust:10:12

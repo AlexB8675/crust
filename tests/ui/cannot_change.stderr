@@ -16,7 +16,7 @@ error[E0307]: `x` can't be changed
 7 |     x = 2;
   |     ^^^^^ changed here
   |
-  = help: write `let mut x`
+  = help: declare it as `mut x`
 
 error[E0307]: `once` might already have a value here, and can't be changed
  --> cannot_change.crust:9:19
@@ -26,6 +26,6 @@ error[E0307]: `once` might already have a value here, and can't be changed
 9 |     while x > 0 { once = 3; }
   |                   ^^^^^^^^ changed here
   |
-  = help: write `let mut once`
+  = help: declare it as `mut once`
 
 3 errors

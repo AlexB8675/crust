@@ -39,7 +39,7 @@ pub enum VariableKind {
 fn how_to_make_mutable(variable: Ident, kind: VariableKind, names: &Interner) -> String {
     let name = names.get(variable.name);
     match kind {
-        VariableKind::Local => format!("write `let mut {name}`"),
+        VariableKind::Local => format!("declare it as `mut {name}`"),
         VariableKind::Static => format!("write `static mut {name}`"),
         VariableKind::Parameter { is_pointer } if variable.name == Symbol::SELF_VALUE => {
             let copy = "copy it first: `let mut copy = self;`";
