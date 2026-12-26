@@ -1,0 +1,295 @@
+# Fast loops without marks
+
+Status: proposed on 2026-12-26. Belongs to section 4 of the [language design](2026-12-22-crust-design.md). Choices are
+marked **[decided]** (by the owner) or **[proposed]** (by Claude, open to change).
+
+It comes before [strict aliasing with a pass of our own](2026-12-25-strict-aliasing-design.md). That one is set aside,
+and only comes back if a larger program shows that it is still needed. **[decided]**
+
+## 1. Intent
+
+```crust
+while i < self.used { self.items[i] *= by; i += 1; }
+```
+
+This loop reads `used` and `items` again in every round, since `items` could lead to `used` itself. It is 5 times slower
+than it could be, and appending bytes 86 times. The compiler isn't wrong: the code never says that the two don't
+overlap.
+
+Every attempt to prove it afterwards has gaps. Types say nothing about bytes or equal types. A check before the loop
+only works if the range is known. So the language itself has to say it, at the places where it is known anyway.
+**[decided]**
+
+**Goals**
+
+- Loops over lists, buffers and slices are as fast as with local variables, for every type, without a mark.
+- Nothing is checked while the program runs, and no loop gets a second copy.
+- One simple habit makes every loop fast: take what it needs before it starts.
+
+**Not goals**
+
+- Two plain pointers of which nothing is known. That stays the job of `restrict`.
+- Loops that write a field in every round, such as a sum in `self.sum`. A local variable is the way.
+
+## 2. Who knows it
+
+| Where the knowledge comes from | What it covers | Section |
+|---|---|---|
+| `for` and slices | The pointer and the length are read once, because that is what the loop means. | 4 |
+| Ownership | The fields of an object can't be changed through memory that it owns. | 5 |
+| `restrict` | Everything else: only the author knows. | 4 of the language design |
+
+Section 3 is separate from that. It repairs a weakness of LLVM that makes some loops slow although everything is known.
+
+Measured by hand, in nanoseconds for 1,000 elements or one multiplication, with functions that aren't inlined. There is
+no `for` yet, so its column was measured with loops over slices, which is what it will become:
+
+| Loop | Today | `while` with ownership | `for` with ownership | By hand |
+|---|---|---|---|---|
+| Scale a list of `f64` | 370 | 80 | 80 | 75 |
+| Append bytes | 865 | 10 | 10 | 10 |
+| Add to a list of `usize` | 390 | 75 | 75 | 75 |
+| XOR bytes into another buffer | 445 | 250 | 15 | 20 |
+| `push` that may grow, or `extend` | 700 | 520 | 135 | 140 |
+| A field that only some rounds use | 3,735 | 3,215 | 330 | 330 |
+| Multiply 4 x 4 matrices, result returned | 13.4 | | 2.5 | 2.5 |
+| Filter, half pass / most pass | 4,130 / 1,035 | 3,485 / 825 | 3,530 / 830 | 3,270 / 710 |
+| Escape a text | 1,105 | 875 | 865 | 470 |
+| Largest value into a field | 230 | 225 | 235 | 95 |
+
+**A `while` loop stays slow if it**
+
+- reads a field of a second object, as in `d.items[i] = s.items[i]`,
+- reads a field only behind an `if`,
+- calls a C function, or one that may change the object,
+- writes a field in every round.
+
+The first three get fast with a slice that is taken before the loop, the last one with a local variable. A compiler
+message that points this out can come later. **[open]**
+
+## 3. Merging equal copies **[proposed]**
+
+```crust
+if x > *best { *best = x; }                    // in every round
+```
+
+LLVM often optimizes this function before it inlines it, and keeps `*best` in a register. If the caller passes the
+address of a local variable, that variable gets a register as well. Now there are two copies of the same value. LLVM
+changes the code of one of them, no longer sees that they are equal, and gives up on vectorizing. The largest of 4,096
+numbers then takes 1,890 ns instead of 170. This happens without any mark, with `restrict`, and with values that our
+pass keeps.
+
+So one step comes before LLVM's usual order:
+
+1. **Inline,** and tidy each function only lightly before (`sroa` and `early-cse`). Nothing may rewrite comparisons yet.
+2. **Merge:** values that are always equal become one.
+3. Then LLVM does what it did before. Calls of functions with `restrict` still wait for the first round. After they are
+   inlined, the same merging runs again.
+
+**How it merges.** Only `phi` instructions of the same block are replaced, never anything else. All values of one type
+start as equal, `phi`s only within one block. Then groups are split until the members of each one have the same
+operation, exactly the same promises to LLVM (such as "never overflows") and equal inputs. The inputs of a `phi` are
+matched by the block that they come from. Instructions with undefined inputs and vectors are left out. Different
+operations are never treated as equal, not even a comparison with a choice and LLVM's own "larger of two": that isn't
+needed this early, and it would be wrong for pointers and undefined values.
+
+**Measured** with a trial version:
+
+- All 15 loops with two copies became as fast as with one, and so did two more from Gemini that it expected to stay slow
+  (8.8 ms to 0.5).
+- Of 36 other loops and programs, one got 3.2 times faster.
+- A program of 11,000 lines got 24% smaller, and building it took no longer: 12.1 to 13.4 seconds of computing time
+  instead of 13.8 to 15.1. The computer was busy with something else, so only the direction counts.
+- Merging later didn't work, since the copies look different by then. LLVM's own pass `newgvn` changes other things too,
+  and made one program 47% slower.
+
+**Open:** two of the 36, both with matrices, got 6 to 10% slower, because of the earlier inlining. That has to be
+understood before this is finished.
+
+## 4. `for`, slices and the library
+
+What follows `in` is evaluated once, before the loop. So the pointer and the length are values of the loop, and no write
+can change them. This needs no pass and no rule. `for` itself is in 3.5 of the language design. **[decided]**
+
+```crust
+for x in &self.items { *x *= by; }
+for (out, c) in zip(&target, text) { *out = *c ^ key; }
+for x in &self.items[0..n] { ... }
+self.items.extend(other);
+```
+
+- **`zip`** goes over two or more slices at once and stops at the end of the shortest one. It covers loops over several
+  objects, and fields that only some rounds use. **[proposed]**
+- **`extend`** makes room once and writes the length once. **[proposed]**
+- **A loop that needs the index** takes slices first. That works for any pattern, such as `b[i - 1] + b[i + 1]`:
+
+  ```crust
+  let out = &d.items[0..d.used];
+  let text = &s.items[0..out.len()];
+  while i < out.len() { out[i] = text[i] ^ key; i += 1; }
+  ```
+
+- **`for i in 0..list.len()`** reads the length once, but `list[i]` still reads the list's pointer in every round. That
+  is where ownership helps.
+- Changing the length of a list inside a `for` over it stays undefined, as in 3.5 of the language design.
+- Functions that calculate a whole value return it: `fn multiply(a: *const Mat4, b: *const Mat4) -> Mat4`.
+
+## 5. Ownership **[proposed]**
+
+> What a `Box` or a `Buffer` owns belongs to it alone, and never contains the owner itself.
+
+So ownership always forms a tree. `Buffer<T>` is a new type in the standard library: a pointer to room for a number of
+`T`, which it frees at the end. It doesn't know which elements are in use. `List`, `String` and hash maps are built on
+it, and so are containers that people write themselves. Its memory always comes from the allocator, never from another
+`Buffer`. What an arena hands out are plain pointers and slices. A struct with a plain `*T` gets nothing from this.
+
+```crust
+struct List<T> { items: Buffer<T>, used: usize }
+```
+
+### 5.1 What follows from it
+
+A write through an owner, such as `self.items[i] = x`, can't change
+
+- the object that the owner is in: `self.used`, and the pointer in `self.items`,
+- the objects that own this one, as far as the path goes: in `a.b.items[i]` with a `b: Box<...>`, also every field of
+  `a`,
+- what an owner in another field of the same object owns: `self.flags[i]`.
+
+The same holds the other way round: writing `self.used` changes no element.
+
+**Only the part of the path behind its last plain pointer counts.** In a tree whose nodes know their parent,
+`child.parent.children[k].value = 1` may well change `child.value`, since `child` lies in the memory that its parent
+owns. `parent` is a plain pointer, so nothing follows for what is in front of it.
+
+**The path has to go through the owner itself.** Nothing follows for a pointer that was taken from it earlier. The
+memory could have a new owner since, for example after `replace`.
+
+### 5.2 What doesn't follow
+
+- **Other objects.** In `d.items[i] = s.items[i]`, the struct that `s` leads to could lie in the memory that `d` owns.
+  `for`, a slice, or `restrict s` say more.
+- **Plain pointers.** A `p: *u8` could lead to an element of the list, also if it was taken from the list itself.
+- **Two elements** of the same list, unless their indexes surely differ, and two variants of an enum, which share their
+  memory.
+- **Calls** that may write the object, see 6.3.
+
+### 5.3 What becomes undefined
+
+One new entry for the list in section 5 of the language design:
+
+> 12\. Two live owners whose memory overlaps, or a live owner in memory that it owns itself, directly or through others.
+> An owner is live from when it gets its value until that is moved out, freed or overwritten.
+
+Two owners would free the memory twice, which is undefined already. An owner inside itself is new. It needs pointers and
+a mistake that also leaks the memory forever, such as swapping a node of a tree with its own child:
+
+```crust
+swap(node, &node.children[0]);        // the child's place now owns the memory that it is in
+```
+
+Copying the bytes of an owner is fine if the old one is never used or freed afterwards, since it isn't live any more.
+That is what moving does, and what a list does when it grows.
+
+## 6. The pass that rewrites loops **[proposed]**
+
+Ownership only helps if something uses it. A pass on the MIR does, in dev and release builds:
+
+```crust
+let used = self.used;
+if i < used {
+    let items = self.items;
+    while i < used { items[i] *= by; i += 1; }
+}
+```
+
+### 6.1 What it does
+
+- **It keeps values that were read,** and uses them instead of reading again: numbers, `bool`, `char`, pointers and
+  slices, never whole structs or arrays.
+- **It never moves, adds or removes a write.**
+- **A write to exactly this place** makes its value known. A write to a part of it, or to something around it, makes it
+  unknown.
+- **A place depends on everything on the way to it:** for `(*(*p).next).a[i]`, that is `p`, `next` and `i`. If one of
+  them could have changed, nothing is known about the place.
+- **A read moves in front of a loop** only if the first round surely gets to it, and nothing could change it before. A
+  check, a panic, an inner loop or a call on the way there means "not surely", unless the call is known to always come
+  back. The loop is only turned around for this if a read then really moves.
+- **Values that the loop writes** are kept too, even if only some rounds write them. The copies that this makes are
+  merged in section 3.
+
+### 6.2 When a kept value is still good
+
+After each write, one of these has to say that it can't have changed the value. Otherwise it is read again.
+
+1. **Place:** both are parts of the same object that can't overlap, such as two fields of a struct through the same
+   pointer. Two variants of an enum do overlap.
+2. **Ownership,** as in 5.1.
+3. **`restrict`:** one of the two surely is in the object or the elements that a `restrict` parameter leads to, and the
+   other one surely isn't reached from it. As in 4.1 of the language design, this ends at pointers that are stored in
+   the object.
+
+### 6.3 Calls
+
+A call may write anything that the function and those it calls may write. For each function, the pass collects what it
+writes and whether it always comes back. A C function writes everything. The functions with which a `Buffer` gets and
+frees its memory are known: they only write the buffer itself and its memory.
+
+### 6.4 LLVM
+
+LLVM isn't told about ownership. The rule holds while the owner exists, and LLVM only knows "never", which goes wrong as
+soon as memory is reused. Escaping a text could go from 870 ns to 470 if it knew. **[open]**
+
+## 7. How we know that it's right
+
+- **Merging:** every test program and the random programs for `restrict` give the same with and without it. Each
+  condition in section 3 gets a test with a pair that must not be merged, such as one with different inputs from one
+  block. Each of these tests also has a pair that has to be merged: a program of Gemini's that looked for wrong results
+  found none, but nothing was merged in it, so it showed nothing.
+- **The pass:** with `--check-aliasing`, it does all of this, but where it leaves out a read, the program still does it
+  and compares the bits. Every test program also runs this way. Random programs move owners between places, reuse freed
+  memory, take pointers to elements, keep pointers to their parent, leave loops early and panic in the first round.
+- **Mistakes are planted** on purpose for each reason in 6.2 and each point in 6.1. The tests have to find all of them.
+- **Gemini** attacks each stage with programs of its own, which run unchanged.
+
+For speed, the rules are those in section 4 of the strict aliasing design: compare the machine code first, align loops
+and data, one program for each version, five starts, new data for every measured call.
+
+## 8. Stages
+
+Each one is finished, reviewed and measured before the next one starts. **[decided]**
+
+1. **Merging,** now. It repairs something that is slow today.
+2. **`for`, `zip` and slices,** with milestone 3.
+3. **`Box`, `Buffer`, `List` and `extend`, and the pass with entry 12,** with milestone 4.
+4. **A larger program,** about 1,000 lines with lists and structs that hold them, measured as written and with values
+   kept by hand. It shows whether more is worth it: the rule about types, inlining on the MIR, or following pointers.
+
+Gemini suggests to measure the larger program before the pass is built. In all 12 loops measured, slices were as fast as
+`while` with ownership, or faster. So the pass only pays off if programs have many `while` loops that go through fields.
+**[open]** This can be decided when milestone 4 starts, since nothing before it depends on it.
+
+**Done** means, with the best of five starts:
+
+- The loops in section 2 that "by hand" makes fast take at most 1.1 times as long with `for`, except filters, escaping
+  and the largest value.
+- `while` loops over one list take at most 1.1 times as long as with local variables.
+- No loop takes more than 1.1 times as long as before, unless its machine code is the same.
+
+## 9. Approaches
+
+| Approach | Why, or why not |
+|---|---|
+| **`for`, ownership, `restrict`** | Each says what its author knows anyway. Works for every type. **[decided]** |
+| A rule about types | Nothing for bytes and equal types, and new undefined behaviour in ordinary code. Set aside. |
+| A check for overlap before the loop | Only works if the range is known, slows short loops, doubles the code. Rejected. **[decided]** |
+| `restrict` on everything | A wrong one silently gives wrong results. Rust can do it, since its borrow checker proves it. |
+| Following every pointer through the program | No rule and no mark, but one more call elsewhere can make a loop slow. |
+| Rewriting every loop | Changes what correct programs do. |
+
+## 10. Left to the builder
+
+The names of files and functions, the limits for the first inlining, the methods of `Buffer`, and the text of messages.
+
+What changes elsewhere: `docs/compiler/codegen.md` for the merging, `docs/compiler/mir.md` for the pass, a page for the
+new undefined behaviour, and sections 4.5, 6.6 and 9 of the language design.

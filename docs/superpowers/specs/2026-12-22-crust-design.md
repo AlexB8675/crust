@@ -426,9 +426,10 @@ parameter restrict, which was the rule before.
 
 ### 4.5 Strict aliasing, perhaps later **[open]**
 
-A pass of our own that reorganizes the code comes next, before generics, so that LLVM needn't know anything about
-types. **[decided]** What exactly the rule says is proposed in [a design of its own](2026-12-25-strict-aliasing-design.md).
-The rest of this section is what led to it.
+Loops first get fast [without a mark and without a rule about types](2026-12-26-fast-loops-design.md): through `for`,
+ownership, and a repair for LLVM. **[decided]** Only if a larger program still needs more afterwards, a pass of our own
+gets the rule as well, so that LLVM needn't know anything about types. What the rule would say exactly is in [a design
+of its own](2026-12-25-strict-aliasing-design.md). The rest of this section is what led to it.
 
 The rule would be: memory has the type that it was last written as, and may only be read as that type.
 Bytes are the exception, in both directions. So a write of one type can't change what is read as another
@@ -456,16 +457,18 @@ The rule is left out because LLVM 23 has no reliable way to express it:
 - Random tests only find this if they write neighbouring values as several types and use what they read
   later. 112,000 functions that used one address found nothing. With better tests, 1 in 90 was wrong.
 - Keeping the notes for LLVM only until vectorization still leaves LICM: 4 of 52,800 functions were wrong.
-- A pass of our own on the MIR could use the rule, so that LLVM needn't know it. **[open]** A trial made 3 of 24
-  loops 5 to 7 times faster. Three others got slower, two of them for unknown reasons. More loops would gain if
-  small functions such as `push` were inlined on the MIR first. Five small whole programs gained nothing. A
-  review found four mistakes in the trial, two of which silently gave wrong results. They are repaired, but
-  nobody except the author has tested that. The other two rows of the table haven't been tried.
+- A pass of our own on the MIR could use the rule, so that LLVM needn't know it. It is set aside for now. A
+  trial made 3 of 24 loops 5 to 7 times faster. Three others got slower, two of them for unknown reasons. More
+  loops would gain if small functions such as `push` were inlined on the MIR first. Five small whole programs
+  gained nothing. A review found four mistakes in the trial, two of which silently gave wrong results. They
+  are repaired, but nobody except the author has tested that. The other two rows of the table haven't been
+  tried.
 - A pass could also do without a rule: it makes two versions of a loop, and checks once before it whether the
-  object and the elements of its slice overlap. **[open]** Nothing new is undefined then, and it works for bytes
-  and equal types too. Written by hand, scaling 1,000 elements of a list took 50 ns instead of 331, and copying
-  1,000 bytes into a buffer 8 instead of 846. The code gets larger, and it can't work for plain pointers, whose
-  length is unknown. There is no such pass yet, and the times were only measured by the author.
+  object and the elements of its slice overlap. Rejected, since it is fragile: it only works if the range is
+  known. **[decided]** Nothing new would be undefined, and it would work for bytes and equal types too.
+  Written by hand, scaling 1,000 elements of a list took 50 ns instead of 331, and copying 1,000 bytes into a
+  buffer 8 instead of 846. The code gets larger, and it can't work for plain pointers, whose length is
+  unknown. The times were only measured by the author.
 - The last way is a marker where memory changes its type, such as `mem::reuse`. Then LLVM's TBAA is
   right, but a forgotten marker gives wrong results in arenas and free lists.
 
@@ -701,10 +704,11 @@ works end to end. **[proposed]**
    Every name and source position carries its macro expansion from the start, even though
    expansion does nothing yet.
 2. **Data:** structs, enums, `match`, pointers, arrays, slices, `str`, modules, `panic!`, the
-   aliasing rule, and debug information for Visual Studio. After it, and before generics, come passes of our
-   own for aliasing (4.5). **[decided]**
+   aliasing rule, and debug information for Visual Studio. After it, and before generics, comes the
+   merging of equal copies (4.5). **[decided]**
 3. **Abstraction:** generics, traits, operators, iterators, `for`, `Option` and `Result`.
-4. **Ownership:** moves, destructors, `take` and `replace`, `?`, `Box`, `List`, `String`.
+4. **Ownership:** moves, destructors, `take` and `replace`, `?`, `Box`, `List`, `String`, and the pass that uses
+   ownership to make loops fast (4.5).
 5. **Macros and attributes:** expansion, derives, formatted printing.
 6. **Closures and `dyn`.**
 7. **Standard library and the JSON tool,** the first real program. **[decided]**

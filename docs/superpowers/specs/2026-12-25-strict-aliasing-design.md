@@ -1,7 +1,11 @@
 # Strict aliasing with a pass of our own
 
-Status: proposed on 2026-12-25. Belongs to section 4.5 of the [language design](2026-12-22-crust-design.md). Choices are
-marked **[decided]** (by the owner) or **[proposed]** (by Claude, open to change).
+Status: set aside on 2026-12-26. First come [`for`, ownership and merging](2026-12-26-fast-loops-design.md), which need
+no rule about types. This only comes back if a larger program shows that it is still needed. **[decided]** Section 3.6
+and the stages here are replaced by the ones there.
+
+Proposed on 2026-12-25. Belongs to section 4.5 of the [language design](2026-12-22-crust-design.md). Choices are marked
+**[decided]** (by the owner) or **[proposed]** (by Claude, open to change).
 
 ## 1. Intent
 
