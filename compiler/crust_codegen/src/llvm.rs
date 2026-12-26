@@ -243,7 +243,7 @@ impl<T: Eq + Hash> Numbers<T> {
 /// The function must be alive, and follow LLVM's rules.
 unsafe fn merge_copies_in(function: LLVMValueRef) -> usize {
     // SAFETY: nothing changes until `same` is finished. Phis are always the first instructions of their block. After that,
-    // each phi is deleted at most once, and `equal_phis` never replaces the first phi of a group, so it stays alive.
+    // each phi is deleted at most once, and only used in place of others if it stays itself.
     unsafe {
         let is_phi = |instruction: &LLVMValueRef| !LLVMIsAPHINode(*instruction).is_null();
         let phis: Vec<_> =
@@ -270,6 +270,7 @@ unsafe fn merge_copies_in(function: LLVMValueRef) -> usize {
 
         let mut count = 0;
         for (&phi, &first) in phis.iter().zip(&same) {
+            assert_eq!(same[first as usize], first, "a phi that others are replaced by must stay");
             let first = phis[first as usize];
             if first != phi {
                 LLVMReplaceAllUsesWith(phi, first);

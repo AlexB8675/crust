@@ -125,6 +125,42 @@ end:
     assert!(ir.contains("%result = sub i32 %c, %c"), "{ir}");
 }
 
+/// Three variables that take turns are only copies if all three start the same. Those of two groups are mixed here.
+#[test]
+fn three_that_take_turns() {
+    let text = |last_start: &str| {
+        loop_with(
+            &format!(
+                "  %a = phi i32 [ 1, %start ], [ %b, %loop ], [ %b, %again ]
+  %x = phi i32 [ 2, %start ], [ %y, %loop ], [ %y, %again ]
+  %b = phi i32 [ 1, %start ], [ %c, %loop ], [ %c, %again ]
+  %y = phi i32 [ 2, %start ], [ %x, %loop ], [ %x, %again ]
+  %c = phi i32 [ {last_start}, %start ], [ %a, %loop ], [ %a, %again ]"
+            ),
+            "  %sum = add i32 %b, %c
+  %sum.2 = add i32 %sum, %y
+  store i32 %sum.2, ptr %out",
+        )
+    };
+    let (count, ir) = merge(&text("1"));
+    assert_eq!(count, 3, "{ir}");
+    assert!(ir.contains("%sum = add i32 %a, %a") && ir.contains("%sum.2 = add i32 %sum, %x"), "{ir}");
+    let (count, ir) = merge(&text("3"));
+    assert_eq!(count, 1, "{ir}");
+}
+
+/// LLVM has no flags for structs and arrays with floats in them.
+#[test]
+fn values_with_floats_in_them() {
+    let phi = |name: &str, ty: &str| {
+        format!("  %{name} = phi {ty} [ zeroinitializer, %start ], [ poison, %loop ], [ undef, %again ]\n")
+    };
+    let phis = ["{ float, double }", "[2 x float]", "<2 x float>", "<vscale x 2 x float>"];
+    let two = |(number, ty): (usize, &&str)| phi(&format!("a{number}"), ty) + &phi(&format!("b{number}"), ty);
+    let (count, ir) = merge(&loop_with(&phis.iter().enumerate().map(two).collect::<String>(), ""));
+    assert_eq!(count, phis.len(), "{ir}");
+}
+
 #[test]
 fn one_block_twice() {
     let (count, ir) = merge(
@@ -160,6 +196,27 @@ fn undefined_inputs() {
     assert_eq!(merge(&phis("poison", "poison")).0, 1);
     assert_eq!(merge(&phis("undef", "poison")).0, 0);
     assert_eq!(merge(&phis("undef", "0")).0, 0);
+
+    // Each `freeze` chooses a number of its own.
+    let phis = |other: &str| {
+        format!(
+            "define i32 @f(i1 %again) {{
+start:
+  br label %loop
+loop:
+  %a = phi i32 [ undef, %start ], [ %one, %loop ]
+  %b = phi i32 [ undef, %start ], [ {other}, %loop ]
+  %one = freeze i32 %a
+  %two = freeze i32 %b
+  br i1 %again, label %loop, label %end
+end:
+  %result = sub i32 %one, %two
+  ret i32 %result
+}}"
+        )
+    };
+    assert_eq!(merge(&phis("%one")).0, 1);
+    assert_eq!(merge(&phis("%two")).0, 0);
 }
 
 #[test]

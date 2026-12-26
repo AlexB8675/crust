@@ -5,9 +5,8 @@
 //!
 //! See `docs/compiler/codegen.md`. Nothing here knows about LLVM.
 
-use std::collections::VecDeque;
+use std::hash::Hash;
 use std::mem;
-use std::ops::Range;
 
 use rustc_hash::FxHashMap;
 
@@ -30,80 +29,171 @@ pub struct Phi {
     pub inputs: Vec<(u32, Input)>,
 }
 
-/// For each phi, the first one that always has the same value, which can be itself. The phis of a block are next to
-/// each other.
+/// For each phi, the first one that always has the same value, which can be itself.
+///
+/// Phis in one group are still taken for equal. A group is split if its phis get their values from different groups, and
+/// that can split others.
+///
+/// The largest part stays the old group. So whenever a phi gets a new group, that has at most half the size, which can
+/// happen no more than 20 times if there are a million phis. Only then do the phis that read it have to be compared again.
 pub fn equal_phis(phis: &[Phi]) -> Vec<u32> {
-    let blocks = blocks(phis);
-    let readers = readers(phis, &blocks);
+    let mut groups = Groups::new(phis);
+    while let Some(group) = groups.waiting.pop() {
+        groups.split(group);
+    }
+    let mut first = FxHashMap::default();
+    (0..).zip(&groups.group_of).map(|(phi, group)| *first.entry(group).or_insert(phi)).collect()
+}
 
-    // For each phi, the first one that is still taken for equal. At the start, that is the first of all: each block is
-    // looked at at least once, which tells apart different blocks and kinds.
-    let mut same = vec![0; phis.len()];
-    let mut waiting: VecDeque<usize> = (0..blocks.len()).collect();
-    let mut waits = vec![true; blocks.len()];
-    while let Some(block) = waiting.pop_front() {
-        waits[block] = false;
-        // All new numbers come before the first change. Otherwise some phis would be compared by old numbers, and others
-        // by new ones.
-        let next = tell_apart(phis, blocks[block].clone(), &same);
-        for (phi, next) in blocks[block].clone().zip(next) {
-            if mem::replace(&mut same[phi], next) == next {
-                continue;
-            }
-            for &reader in &readers[phi] {
-                if !mem::replace(&mut waits[reader], true) {
-                    waiting.push_back(reader);
+/// An input of a phi: the phi, and the place in its list.
+type Place = (u32, u32);
+
+struct Groups<'a> {
+    phis: &'a [Phi],
+    /// The inputs that get their value from each phi.
+    readers: Vec<Vec<Place>>,
+    group_of: Vec<u32>,
+    /// Where each phi is in the list of its group.
+    index: Vec<u32>,
+    groups: Vec<Group>,
+    /// The groups with inputs that have changed.
+    waiting: Vec<u32>,
+}
+
+struct Group {
+    phis: Vec<u32>,
+    /// The inputs whose own group is a new one since this group was split for the last time.
+    changed: Vec<Place>,
+}
+
+impl<'a> Groups<'a> {
+    /// The groups as they are if all phis have the same value: only the kind, the block and the other inputs count.
+    fn new(phis: &'a [Phi]) -> Self {
+        let mut readers = vec![Vec::new(); phis.len()];
+        let mut parts = Parts::new();
+        for (place, phi) in (0..).zip(phis) {
+            let mut inputs = phi.inputs.clone();
+            for (index, (_, input)) in (0..).zip(&mut inputs) {
+                if let Input::Phi(from) = input {
+                    readers[*from as usize].push((place, index));
+                    *from = 0;
                 }
             }
+            parts.add(place, (phi.block, phi.kind, without_order(inputs)));
         }
+        let count = phis.len();
+        let (group_of, index) = (vec![0; count], vec![0; count]);
+        let mut groups = Self { phis, readers, group_of, index, groups: Vec::new(), waiting: Vec::new() };
+        groups.add(parts.lists);
+        groups
     }
-    same
-}
 
-/// The phis of each block.
-fn blocks(phis: &[Phi]) -> Vec<Range<usize>> {
-    let mut start = 0;
-    let ranges = phis.chunk_by(|a, b| a.block == b.block).map(|block| {
-        let range = start..start + block.len();
-        start = range.end;
-        range
-    });
-    ranges.collect()
-}
+    /// Splits a group whose phis don't all get their values from the same groups any more.
+    fn split(&mut self, group: u32) {
+        let mut changed = mem::take(&mut self.groups[group as usize].changed);
+        changed.sort_unstable();
+        // All inputs were equal before, and a new group is never equal to an old one. So the changes are enough to compare
+        // phis, and those without any stay together.
+        let mut parts = Parts::new();
+        for changed in changed.chunk_by(|(a, _), (b, _)| a == b) {
+            let phi = changed[0].0;
+            let inputs = changed.iter().map(|&(_, index)| {
+                let (from, input) = self.phis[phi as usize].inputs[index as usize];
+                let Input::Phi(input) = input else { unreachable!("only phis have groups") };
+                (from, self.group_of[input as usize])
+            });
+            parts.add(phi, without_order(inputs.collect()));
+            self.take_out(phi);
+        }
+        let mut parts = parts.lists;
+        let rest = &mut self.groups[group as usize].phis;
+        if let Some(largest) = parts.iter_mut().max_by_key(|part| part.len())
+            && largest.len() > rest.len()
+        {
+            let rest = mem::replace(rest, mem::take(largest));
+            self.enter(group);
+            parts.push(rest);
+        }
+        self.add(parts);
+    }
 
-/// For each phi, the blocks with phis that read it, as places in `blocks`.
-fn readers(phis: &[Phi], blocks: &[Range<usize>]) -> Vec<Vec<usize>> {
-    let mut readers = vec![Vec::new(); phis.len()];
-    for (block, range) in blocks.iter().enumerate() {
-        for (_, input) in phis[range.clone()].iter().flat_map(|phi| &phi.inputs) {
-            if let Input::Phi(phi) = *input {
-                readers[phi as usize].push(block);
+    /// Makes a new group of each list that isn't empty.
+    fn add(&mut self, lists: Vec<Vec<u32>>) {
+        let first = self.groups.len();
+        for phis in lists.into_iter().filter(|phis| !phis.is_empty()) {
+            self.groups.push(Group { phis, changed: Vec::new() });
+            self.enter(self.groups.len() as u32 - 1);
+        }
+        // All phis have their new groups by now, so each change goes to the right one.
+        for group in first..self.groups.len() {
+            for index in 0..self.groups[group].phis.len() {
+                self.tell_readers(self.groups[group].phis[index]);
             }
         }
     }
-    readers
+
+    /// Notes in which group its phis are, and where.
+    fn enter(&mut self, group: u32) {
+        for (index, &phi) in (0..).zip(&self.groups[group as usize].phis) {
+            self.group_of[phi as usize] = group;
+            self.index[phi as usize] = index;
+        }
+    }
+
+    /// Removes a phi from the list of its group.
+    fn take_out(&mut self, phi: u32) {
+        let index = self.index[phi as usize];
+        let phis = &mut self.groups[self.group_of[phi as usize] as usize].phis;
+        phis.swap_remove(index as usize);
+        if let Some(&moved) = phis.get(index as usize) {
+            self.index[moved as usize] = index;
+        }
+    }
+
+    /// Notes that a phi has a new group in the groups of all phis that read it.
+    fn tell_readers(&mut self, phi: u32) {
+        for &place in &self.readers[phi as usize] {
+            let group = self.group_of[place.0 as usize];
+            let changed = &mut self.groups[group as usize].changed;
+            if changed.is_empty() {
+                self.waiting.push(group);
+            }
+            changed.push(place);
+        }
+    }
 }
 
-/// Compares the phis of one block by their inputs. For each one, the first with the same kind and equal inputs.
-fn tell_apart(phis: &[Phi], block: Range<usize>, same: &[u32]) -> Vec<u32> {
-    let mut first = FxHashMap::default();
-    let next = block.map(|place| {
-        let phi = &phis[place];
-        let known = |&(from, input): &(u32, Input)| match input {
-            Input::Phi(phi) => (from, Input::Phi(same[phi as usize])),
-            Input::Other(_) => (from, input),
-        };
-        let mut inputs: Vec<_> = phi.inputs.iter().map(known).collect();
-        // The order says nothing, and a `switch` can lead to the same block several times, with the same value.
-        inputs.sort_unstable();
-        inputs.dedup();
-        *first.entry((phi.kind, inputs)).or_insert(place as u32)
-    });
-    next.collect()
+/// Lists of phis with the same key, in the order in which the keys are first seen.
+struct Parts<K> {
+    lists: Vec<Vec<u32>>,
+    list_of: FxHashMap<K, usize>,
+}
+
+impl<K: Eq + Hash> Parts<K> {
+    fn new() -> Self {
+        Self { lists: Vec::new(), list_of: FxHashMap::default() }
+    }
+
+    fn add(&mut self, phi: u32, key: K) {
+        let list = *self.list_of.entry(key).or_insert(self.lists.len());
+        if list == self.lists.len() {
+            self.lists.push(Vec::new());
+        }
+        self.lists[list].push(phi);
+    }
+}
+
+/// The order of inputs says nothing, and a `switch` can lead to the same block several times, with the same value.
+fn without_order<T: Ord>(mut inputs: Vec<T>) -> Vec<T> {
+    inputs.sort_unstable();
+    inputs.dedup();
+    inputs
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::Input::{Other, Phi as Of};
     use super::*;
 
@@ -178,14 +268,73 @@ mod tests {
         }
     }
 
-    /// If the time grew with the square of the length, this would take minutes.
+    /// The time must not grow with the square of the size. If it did, each of these would take minutes.
+    const LARGE: u32 = 50_000;
+
+    fn equal_phis_in_time(phis: &[Phi]) -> Vec<u32> {
+        let start = Instant::now();
+        let same = equal_phis(phis);
+        assert!(start.elapsed().as_secs() < 5, "took {:?}", start.elapsed());
+        same
+    }
+
     #[test]
     fn long_rows_are_fast() {
-        const COUNT: u32 = 50_000;
-        for order in [(0..COUNT).collect::<Vec<_>>(), (0..COUNT).rev().collect()] {
-            let same = equal_phis(&loops_in_a_row(&order));
+        for order in [(0..LARGE).collect::<Vec<_>>(), (0..LARGE).rev().collect()] {
+            let same = equal_phis_in_time(&loops_in_a_row(&order));
             assert!(same.iter().zip(0..).all(|(&same, phi)| same == phi / 2 * 2));
         }
+    }
+
+    /// In each round of a loop, every variable gets the value of the next one. Only the last one gets a new value, and
+    /// each step of the search tells apart one more.
+    #[test]
+    fn values_that_move_through_many_variables() {
+        let next = |variable| if variable == LARGE - 1 { Other(1) } else { Of(variable + 1) };
+        let phis: Vec<_> = (0..LARGE).map(|variable| phi(1, &[(0, Other(0)), (1, next(variable))])).collect();
+        assert!(equal_phis_in_time(&phis).into_iter().eq(0..LARGE));
+    }
+
+    /// Two chains of phis, the last ones first, that start with different values. So each step of the search tells apart
+    /// two more. Block 0 comes before both. The phis in it read one phi after the other.
+    fn read_by_block_0(reader: impl Fn(&dyn Fn(u32) -> Input) -> Vec<Phi>) -> Vec<Phi> {
+        let count = reader(&|_| Other(0)).len() as u32;
+        // The phi of the second chain in block `step + 1`. That of the first one comes before it.
+        let place = |step: u32| Of(count + 2 * (LARGE - 1 - step) + 1);
+        let mut phis = reader(&place);
+        for step in (0..LARGE).rev() {
+            let before = |chain| match step.checked_sub(1) {
+                Some(step) => Of(count + 2 * (LARGE - 1 - step) + chain),
+                None => Other(chain),
+            };
+            phis.extend([0, 1].map(|chain| phi(step + 1, &[(step, before(chain))])));
+        }
+        phis
+    }
+
+    #[test]
+    fn one_block_that_reads_a_long_chain() {
+        // All different, or two of each.
+        for copies in [1, 2] {
+            let phis = read_by_block_0(|place| {
+                let reader = |number| phi(0, &[(1, Other(number / copies)), (2, place(number / copies))]);
+                (0..LARGE).map(reader).collect()
+            });
+            let same = equal_phis_in_time(&phis);
+            let expected = |phi: u32| if phi < LARGE { phi / copies * copies } else { phi };
+            assert!(same.into_iter().eq((0..phis.len() as u32).map(expected)), "{copies}");
+        }
+    }
+
+    #[test]
+    fn one_phi_that_reads_a_long_chain() {
+        let phis = read_by_block_0(|place| {
+            let inputs: Vec<_> = (0..LARGE).map(|step| (step, place(step))).collect();
+            vec![phi(0, &inputs); 2]
+        });
+        let same = equal_phis_in_time(&phis);
+        assert_eq!(same[..2], [0, 0]);
+        assert!(same[2..].iter().copied().eq(2..phis.len() as u32));
     }
 
     /// Two copies in each loop. `order` tells which loop comes where in the list.
@@ -253,7 +402,14 @@ mod tests {
                     0 => Other(random.below(homes.len() as u32)),
                     _ => Of(random.below(count)),
                 };
-                let inputs = sources[block as usize].iter().map(|&from| (from, input(random))).collect();
+                let mut inputs: Vec<_> =
+                    sources[block as usize].iter().map(|&from| (from, input(random))).collect();
+                // The order says nothing, and one block can come twice.
+                let turn = random.below(inputs.len() as u32);
+                inputs.rotate_left(turn as usize);
+                if random.below(4) == 0 {
+                    inputs.push(inputs[0]);
+                }
                 Phi { block, kind: u32::from(random.below(9) == 0), inputs }
             });
             let phis = phis.collect();
