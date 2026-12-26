@@ -3,9 +3,9 @@
 Crust is a low-level language between C and Rust. It has Rust's syntax and modern features, and C's freedom:
 there is no borrow checker and there are no lifetimes. Programs are compiled to fast machine code with LLVM.
 
-This is an early version. It has functions, structs, enums, `match`, methods, arrays, slices, text, pointers,
-constants, global variables, calls to C, modules and libraries. Generics, destructors and a standard library are
-still missing. The full language is described in the [design](docs/superpowers/specs/2026-12-22-crust-design.md).
+This is an early version. It has functions, structs, enums, `match`, loops, methods, arrays, slices, text,
+pointers, constants, global variables, calls to C, modules and libraries. Generics, destructors and a standard library
+are still missing. The full language is described in the [design](docs/superpowers/specs/2026-12-22-crust-design.md).
 
 ```crust
 extern "C" {
@@ -19,10 +19,8 @@ impl Step {
         match *self {
             Step::Letter(letter) => { putchar(letter as i32); }
             Step::Repeat { letter, times } => {
-                let mut left = times;
-                while left > 0 {
+                for _ in 0..times {
                     putchar(letter as i32);
-                    left -= 1;
                 }
             }
         }
@@ -31,10 +29,8 @@ impl Step {
 
 fn main() {
     let steps = [Step::Letter('h'), Step::Repeat { letter: 'm', times: 5 }, Step::Letter('!')];
-    let mut i = 0;
-    while i < steps.len() {
-        steps[i].print();
-        i += 1;
+    for step in &steps {
+        step.print();
     }
 }
 ```

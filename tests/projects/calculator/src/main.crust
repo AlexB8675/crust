@@ -45,9 +45,7 @@ fn main() -> i32 {
     let mut variables = Variables::new();
     let mut tree = Tree::new();
     let mut problems = 0;
-    let mut index = 0;
-    while index < LINES.len() {
-        let line = LINES[index];
+    for line in LINES {
         tree.clear();
         output::text("> ");
         output::text(line);
@@ -67,7 +65,6 @@ fn main() -> i32 {
                 problems += 1;
             }
         }
-        index += 1;
     }
     problems
 }
@@ -100,13 +97,11 @@ fn run(line: str, tree: *Tree, variables: *Variables) -> Done {
 // How many characters a text has.
 fn width(text: str) -> usize {
     let mut count = 0;
-    let mut end = 0;
-    while end < text.len() {
+    for byte in text.as_bytes() {
         // Every byte that doesn't start with the bits 10 starts a character.
-        if text.as_bytes()[end] & 0xC0 != 0x80 {
+        if *byte & 0xC0 != 0x80 {
             count += 1;
         }
-        end += 1;
     }
     count
 }

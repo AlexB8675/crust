@@ -66,12 +66,10 @@ impl Scanner {
         if bytes.len() - self.end < text.len() {
             return false;
         }
-        let mut index = 0;
-        while index < text.len() {
+        for index in 0..text.len() {
             if bytes[self.end + index] != text.as_bytes()[index] {
                 return false;
             }
-            index += 1;
         }
         self.end += text.len();
         true

@@ -186,7 +186,7 @@ match self {                               // `self` is a pointer, so names bind
   contents, so inspecting an object never moves out of it.
 - `&name` in a pattern matches a pointer and copies what it points to.
 
-Details **[proposed]**:
+Details **[proposed]**. The first, `loop`, labels and what follows `in` are built, see section 11:
 
 - `for` works on ranges of integers, slices, arrays and pointers to arrays without a trait, which is also fast in debug
   builds. An array gives copies, and is only copied as a whole if the loop could change it.
@@ -749,6 +749,16 @@ as a whole, and are built. Smaller ones are on the pages with decisions beside t
 - A `static` without `mut` is in read-only memory.
 - A struct literal in a condition needs parentheses.
 - A calculation with only constants that overflows is an error.
+
+**Loops**
+
+- A range can only stand behind `in`, until there are generics. `a..=b` can end with the largest number of its type.
+- What follows `in` is read once. Changing the ends, the slice or the array inside the loop changes nothing for it.
+- An array by value is copied before the loop if the loop has an assignment or a call. LLVM removes most of these
+  copies, but not that of a large array behind a pointer. `for &x in &array` never copies it.
+- `break` has a value only in a `loop`. `break` and `continue` in the condition of a `while` need a label.
+- Code that nothing reaches is checked like all other code, as in Rust.
+- `==` compares enums whose variants have no fields, and `as` gives the number of the variant.
 
 **Modules and libraries**
 

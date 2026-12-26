@@ -11,12 +11,10 @@ impl Variables {
     pub fn new() -> Variables { Variables { list: [Variable { name: "", value: 0.0 }; MOST], used: 0 } }
 
     pub fn find(*const self, name: str) -> Found {
-        let mut index = 0;
-        while index < self.used {
-            if self.list[index].name == name {
-                return Found::Some(&self.list[index].value as *f64);
+        for variable in &self.list[..self.used] {
+            if variable.name == name {
+                return Found::Some(&variable.value as *f64);
             }
-            index += 1;
         }
         Found::None
     }

@@ -67,7 +67,7 @@ impl Parser {
     // Reads operators that bind at least this strong.
     fn binary(*self, least: i32) -> *const Node {
         let mut left = self.unary();
-        while true {
+        loop {
             let (operator, strength) = match self.token {
                 Token::Sign('+') => (Binary::Add, 1),
                 Token::Sign('-') => (Binary::Subtract, 1),
@@ -83,10 +83,9 @@ impl Parser {
             let at = self.scanner.start();
             self.advance();
             // `2 ^ 3 ^ 2` is `2 ^ (3 ^ 2)`, but `1 - 2 - 3` is `(1 - 2) - 3`.
-            let right = self.binary(if strength == 4 { 4 } else { strength + 1 });
+            let right = self.binary(if operator == Binary::Power { strength } else { strength + 1 });
             left = self.node(Kind::Binary { operator, left, right }, at);
         }
-        left
     }
 
     fn unary(*self) -> *const Node {

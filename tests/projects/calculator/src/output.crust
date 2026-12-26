@@ -2,19 +2,14 @@
 extern "C" { fn putchar(c: i32) -> i32; }
 
 pub fn text(text: str) {
-    let bytes = text.as_bytes();
-    let mut index = 0;
-    while index < bytes.len() {
-        putchar(bytes[index] as i32);
-        index += 1;
+    for byte in text.as_bytes() {
+        putchar(*byte as i32);
     }
 }
 
 pub fn spaces(count: usize) {
-    let mut left = count;
-    while left > 0 {
+    for _ in 0..count {
         text(" ");
-        left -= 1;
     }
 }
 
