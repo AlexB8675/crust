@@ -13,7 +13,7 @@ pub(crate) use members::{declared_differently, not_for_c};
 use crust_diagnostics::{Code, Diagnostic};
 use crust_hir::{AdtKind, ExprId, ExprKind};
 use crust_resolve::FnId;
-use crust_source::{Ident, Span};
+use crust_source::Span;
 
 use crate::check::{Because, Checker, Expected, Needs, larger_type};
 use crate::infer::{Kind, Look};
@@ -236,10 +236,9 @@ impl Checker<'_> {
         );
     }
 
-    pub fn unknown_type(&mut self, local: Ident) {
-        let name = self.names.get(local.name);
+    pub fn unknown_type(&mut self, name: &str, at: Span) {
         self.out.push(
-            Diagnostic::error(Code::E0304, local.span, format!("the type of `{name}` can't be worked out"))
+            Diagnostic::error(Code::E0304, at, format!("the type of `{name}` can't be worked out"))
                 .label("never given a value")
                 .help(format!("write its type, such as `let {name}: i32`")),
         );

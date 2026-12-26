@@ -156,8 +156,13 @@ impl<'a> Checker<'a> {
         let matched = match (declared, found) {
             (Some(Expected { ty, because }), _) => Matched { ty, through: None, because },
             (None, Some((init, ty))) => self.matched(ty, Because::Place(init)),
-            // The first value that the variable gets decides its type.
-            (None, None) => return,
+            (None, None) => {
+                // The first value that a variable gets decides its type, but this never gets one.
+                if let hir::PatternKind::Any = pattern.kind {
+                    self.unknown_type("_", pattern.span);
+                }
+                return;
+            }
         };
         self.pattern_for_all(id, pattern, matched);
         // What other patterns keep is looked at once all types are known.

@@ -483,7 +483,7 @@ impl<'a> Checker<'a> {
         for (id, local) in self.body.locals.iter_enumerated() {
             let ty = self.locals[id];
             if self.finish(ty, local.name.span).is_none() {
-                self.unknown_type(local.name);
+                self.unknown_type(self.names.get(local.name.name), local.name.span);
                 self.infer.unify(ty, TypeId::ERROR);
             }
         }
